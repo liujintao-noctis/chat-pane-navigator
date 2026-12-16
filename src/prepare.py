@@ -26,6 +26,7 @@ RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
+    "code-visibility.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
 ASAR_BLOCK_SIZE = 4 * 1024 * 1024
@@ -35,6 +36,13 @@ CODEMIRROR_DIGEST = "c7247a426da9714396028161a606aa00375197476d21438f95edd6fd3fe
 EDITOR_FONT_READY = (
     b"(null==(e=document.fonts)?void 0:e.ready)&&document.fonts.ready.then("
     b'()=>{this.viewState.mustMeasureContent="refresh",this.requestMeasure()})'
+)
+CHAT_CODE_ASSET = "334777.31cbc7366e.js"
+CHAT_CODE_DIGEST = "b16e6ee16e43938d97838204f8f56e606c380f2a183f1a5ea3fddbf58f38bd18"
+CHAT_CODE_EDITOR = b"function ee(e){let t,a,s,o,i,l,d,m=(0,r.c)(30),"
+CHAT_CODE_FALLBACK = b'children:[(0,n.jsx)("span",{hidden:!0,"data-search-result-pending":!0}),A]'
+CHAT_CODE_RENDER = (
+    b"children:(0,n.jsx)(Q,{autoFocus:!1,code:g,language:p,editorStateRef:x,wrapLines:b,onChange:w,onBlur:y})"
 )
 REPLY_MATH_ASSET = "897833.49f453380e.js"
 REPLY_MATH_DIGEST = "7f0be053ee4c1887c9ca3b56f5dc029f642368926bdee5eb8925ede7d16621c0"
@@ -229,6 +237,21 @@ def build(source, destination, archive, assets):
             editor_import = b'import { refreshEditorFonts } from "../chat-pane-navigator/editor-fonts.js";\n'
             patched = editor.replace(EDITOR_FONT_READY, b"refreshEditorFonts(this)", 1)
             register(modules, CODEMIRROR_ASSET, editor_import + patched)
+
+        # Keep historical code available as text and mount the existing editable
+        # surface only as its code pane approaches the conversation viewport.
+        code = recognized_module(CHAT_CODE_ASSET, CHAT_CODE_DIGEST)
+        if code.count(CHAT_CODE_EDITOR) == code.count(CHAT_CODE_FALLBACK) == code.count(CHAT_CODE_RENDER) == 1:
+            preview = b'f?A:(0,n.jsx)("div",{className:"cpn-code-editor-preview",children:A})'
+            mount = (
+                b"children:(0,n.jsx)(cpnCodeEditor,{anchor:k,eager:f,"
+                b"editorProps:{autoFocus:!1,code:g,language:p,editorStateRef:x,wrapLines:b,onChange:w,onBlur:y}})"
+            )
+            code = code.replace(CHAT_CODE_EDITOR, b"const cpnCodeEditor=createNearCodeEditor(u,Q);" + CHAT_CODE_EDITOR, 1)
+            code = code.replace(CHAT_CODE_FALLBACK, CHAT_CODE_FALLBACK[:-2] + preview + b"]", 1)
+            code = code.replace(CHAT_CODE_RENDER, mount, 1)
+            code_import = b'import { createNearCodeEditor } from "../chat-pane-navigator/code-visibility.js";\n'
+            register(modules, CHAT_CODE_ASSET, code_import + code)
 
         # Scope MathML output to this Markdown renderer's formula calls.
         reply_math = recognized_module(REPLY_MATH_ASSET, REPLY_MATH_DIGEST)

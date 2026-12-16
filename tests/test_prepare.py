@@ -193,6 +193,28 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
         self.assertEqual(source, package.read_bytes())
 
+    def test_code_preview_patch_keeps_the_streaming_and_editor_properties(self):
+        path = f"webview/assets/async/{prepare.CHAT_CODE_ASSET}"
+        original = b"\n".join((prepare.CHAT_CODE_EDITOR, prepare.CHAT_CODE_FALLBACK, prepare.CHAT_CODE_RENDER))
+        package = self.system / "webview.asar"
+        for suffix in (b"", b"\n// different native build"):
+            with self.subTest(suffix=suffix):
+                packaged = original + suffix
+                package.write_bytes(fixture_archive({
+                    "webview/index.html": b"<html><body></body></html>",
+                    path: packaged,
+                }))
+                with patch.object(prepare, "CHAT_CODE_DIGEST", sha256(original).hexdigest()):
+                    updated, entry = self.read(self.build(), "webview.asar", path)
+                if suffix:
+                    self.assertEqual(packaged, updated)
+                else:
+                    self.assertIn(b'const cpnCodeEditor=createNearCodeEditor(u,Q)', updated)
+                    self.assertIn(b'anchor:k,eager:f', updated)
+                    self.assertIn(b'editorStateRef:x,wrapLines:b,onChange:w,onBlur:y', updated)
+                    self.assertIn(b'f?A:(0,n.jsx)("div",{className:"cpn-code-editor-preview",children:A})', updated)
+                    self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
+
     def test_widget_patches_match_the_recognized_resources_and_keep_animation_tail(self):
         cases = (
             (prepare.FLUID_ANIMATION_ASSET, "FLUID_ANIMATION_DIGEST", prepare.FLUID_ANIMATION_PATCH,

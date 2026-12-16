@@ -58,6 +58,27 @@ html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-cont
     content-visibility: auto;
     contain-intrinsic-block-size: auto 6em;
 }
+/* Match the native editor's minimum height, text metrics and block padding. */
+.cpn-code-editor-preview {
+    box-sizing: border-box;
+    min-block-size: calc(var(--spacing) * 24);
+    padding-block-start: calc(var(--spacing) * 3);
+}
+.cpn-code-editor-preview pre {
+    font-family: var(--font-code-family, var(--font-mono-default));
+    line-height: max(1.5em, calc(var(--spacing) * 5));
+    padding-inline: calc(var(--spacing) * 5);
+    tab-size: 4;
+}
+.cpn-code-editor-preview .cpn-editor-code {
+    margin: 0;
+    padding-block-end: calc(var(--spacing) * 3);
+    white-space: pre;
+}
+.cpn-code-editor-preview .cpn-editor-code-wrap {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
 .local-chat-ui {
     --nav-base: var(--color-surface, Canvas);
     --nav-fg: var(--color-text, CanvasText);
