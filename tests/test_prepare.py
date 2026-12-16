@@ -264,6 +264,32 @@ class OverlayTests(unittest.TestCase):
                 else:
                     self.assertEqual(packaged, updated)
 
+    def test_sidebar_context_menu_scrollbar_patch_requires_the_full_native_chain(self):
+        path = f"webview/assets/async/{prepare.SIDEBAR_MENU_ASSET}"
+        original = b"\n".join(marker for marker, _ in prepare.SIDEBAR_MENU_PATCH)
+        digest = sha256(original).hexdigest()
+        incomplete = original.rsplit(b"\n", 1)[0]
+        cases = (
+            (original, digest, True),
+            (original + b"\n// different native build", digest, False),
+            (incomplete, sha256(incomplete).hexdigest(), False),
+        )
+        for packaged, expected_digest, applies in cases:
+            with self.subTest(size=len(packaged), applies=applies):
+                (self.system / "webview.asar").write_bytes(fixture_archive({
+                    "webview/index.html": b"<html><body></body></html>",
+                    path: packaged,
+                }))
+                with patch.object(prepare, "SIDEBAR_MENU_DIGEST", expected_digest):
+                    updated, entry = self.read(self.build(), "webview.asar", path)
+                if applies:
+                    self.assertIn(b'closest?.("#app-shell-sidebar .sidebar-item")', updated)
+                    self.assertIn(b"cpnRemoveScrollBar:!o.cpnSidebarTrigger.current", updated)
+                    self.assertIn(b"allowPinchZoom:!0,removeScrollBar:cpnRemoveScrollBar", updated)
+                    self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
+                else:
+                    self.assertEqual(packaged, updated)
+
     def test_widget_patches_match_the_recognized_resources_and_keep_animation_tail(self):
         cases = (
             (prepare.FLUID_ANIMATION_ASSET, "FLUID_ANIMATION_DIGEST", prepare.FLUID_ANIMATION_PATCH,

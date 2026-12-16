@@ -127,6 +127,37 @@ MENU_PRESENCE_INIT = (
     b'd.current=e.hasAttribute("data-radix-menu-content")&&e.getAttribute("data-state")==="open"'
     b'&&e.style.animationName==="none"?"none":p(t)}else a.current=null;n(e)'
 )
+SIDEBAR_MENU_ASSET = "829970.476db8ed4d.js"
+SIDEBAR_MENU_DIGEST = "1642d53f8bfb87d725928b57ea1bc36d5f3749122c9734c2001b7cecd60ced17"
+SIDEBAR_MENU_PATCH = (
+    (
+        b"defaultProp:!1,onChange:o,caller:p}),m=f(t);",
+        b"defaultProp:!1,onChange:o,caller:p}),m=f(t),cpnSidebarTrigger=i.useRef(false);",
+    ),
+    (
+        b"hasInteractedRef:_,children:",
+        b"hasInteractedRef:_,cpnSidebarTrigger,children:",
+    ),
+    (
+        b"c.hasInteractedRef.current=!0,E({x:e.clientX,y:e.clientY})",
+        b'c.cpnSidebarTrigger.current=!!(document.getElementById("secondary-chat-tools")'
+        b'&&e.target?.closest?.("#app-shell-sidebar .sidebar-item")),'
+        b"c.hasInteractedRef.current=!0,E({x:e.clientX,y:e.clientY})",
+    ),
+    (
+        b'{...a,...r,ref:t,side:"right",sideOffset:2,align:"start"',
+        b'{...a,...r,cpnRemoveScrollBar:!o.cpnSidebarTrigger.current,'
+        b'ref:t,side:"right",sideOffset:2,align:"start"',
+    ),
+    (
+        b"disableOutsideScroll:v,...D",
+        b"disableOutsideScroll:v,cpnRemoveScrollBar=true,...D",
+    ),
+    (
+        b"children:(0,I.jsx)(q,{...v?{as:ee,allowPinchZoom:!0}:void 0",
+        b"children:(0,I.jsx)(q,{...v?{as:ee,allowPinchZoom:!0,removeScrollBar:cpnRemoveScrollBar}:void 0",
+    ),
+)
 DIL_RESPONSIVE_ASSET = "512623.49fc04485c.js"
 DIL_RESPONSIVE_DIGEST = "d96549c537f2f04376b1b896da8605710faf6202c6a468d51d77d4fc9f707dbf"
 DIL_TEXT_PROPS = (
@@ -357,6 +388,15 @@ def build(source, destination, archive, assets):
             updated_popover = updated_popover.replace(MENU_PRESENCE_REF, MENU_PRESENCE_INIT, 1)
         if updated_popover != popover:
             register(modules, POPOVER_SIZE_ASSET, updated_popover)
+
+        # The desktop sidebar and transcript scroll inside the fixed app
+        # shell. Its context menu still traps focus and intercepts outside
+        # scrolling. It does not need to install a body scrollbar stylesheet.
+        sidebar_menu = recognized_module(SIDEBAR_MENU_ASSET, SIDEBAR_MENU_DIGEST)
+        if all(sidebar_menu.count(marker) == 1 for marker, _ in SIDEBAR_MENU_PATCH):
+            for marker, replacement in SIDEBAR_MENU_PATCH:
+                sidebar_menu = sidebar_menu.replace(marker, replacement, 1)
+            register(modules, SIDEBAR_MENU_ASSET, sidebar_menu)
 
         responsive = recognized_module(DIL_RESPONSIVE_ASSET, DIL_RESPONSIVE_DIGEST)
         original_responsive = responsive
