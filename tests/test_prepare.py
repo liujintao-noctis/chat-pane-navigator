@@ -217,6 +217,37 @@ class OverlayTests(unittest.TestCase):
         self.assertIn(b'cpnPermit.current=e;cpnResume()', patched)
         self.assertEqual(sha256(patched).hexdigest(), entry["integrity"]["hash"])
 
+    def test_reply_size_patches_are_scoped_and_hash_every_archive_block(self):
+        popover_path = f"webview/assets/async/{prepare.POPOVER_SIZE_ASSET}"
+        responsive_path = f"webview/assets/async/{prepare.DIL_RESPONSIVE_ASSET}"
+        popover = prepare.POPOVER_SIZE_READ + b" " * prepare.ASAR_BLOCK_SIZE
+        responsive = prepare.DIL_RESPONSIVE_INIT + b"\n" + prepare.DIL_RESPONSIVE_OBSERVER
+        package = self.system / "webview.asar"
+        for suffix in (b"", b"\n// different native build"):
+            with self.subTest(suffix=suffix):
+                package.write_bytes(fixture_archive({
+                    "webview/index.html": b"<html><body></body></html>",
+                    popover_path: popover + suffix,
+                    responsive_path: responsive + suffix,
+                }))
+                with (patch.object(prepare, "POPOVER_SIZE_DIGEST", sha256(popover).hexdigest()),
+                      patch.object(prepare, "DIL_RESPONSIVE_DIGEST", sha256(responsive).hexdigest())):
+                    overlay = self.build()
+                updated_size, entry = self.read(overlay, "webview.asar", popover_path)
+                updated_breakpoints, _ = self.read(overlay, "webview.asar", responsive_path)
+                if suffix:
+                    self.assertEqual(popover + suffix, updated_size)
+                    self.assertEqual(responsive + suffix, updated_breakpoints)
+                else:
+                    scope = b'"main .thread-scroll-container [data-dil-response]"'
+                    self.assertIn(b'!e.closest(' + scope + b')', updated_size)
+                    self.assertIn(b'e?.closest(' + scope + b')', updated_breakpoints)
+                    self.assertIn(b'if(first){first=false;read()}else t()', updated_breakpoints)
+                    size = entry["integrity"]["blockSize"]
+                    self.assertEqual(entry["integrity"]["blocks"], [
+                        sha256(updated_size[:size]).hexdigest(), sha256(updated_size[size:]).hexdigest(),
+                    ])
+
     def test_failed_webview_build_publishes_no_incomplete_installation(self):
         broken = fixture_archive({
             "webview/index.html": b"unrecognized document",

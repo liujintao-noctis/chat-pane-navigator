@@ -28,6 +28,7 @@ RENDERER_FILES = (
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
+ASAR_BLOCK_SIZE = 4 * 1024 * 1024
 NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
 CODEMIRROR_ASSET = "473403.79cff65f58.js"
 CODEMIRROR_DIGEST = "c7247a426da9714396028161a606aa00375197476d21438f95edd6fd3fee6881"
@@ -90,6 +91,23 @@ SVG_VISIBILITY_PATCH = (
         b"return{source:t,width:r,height:i,viewBox:n,aspectRatio:function(e)",
     ),
 )
+DIL_SIZE_SCOPE = b'"main .thread-scroll-container [data-dil-response]"'
+POPOVER_SIZE_ASSET = "785732.ecbab5eec2.js"
+POPOVER_SIZE_DIGEST = "fe1a68eb16b647c5affffbddddf2470e3bfbb4abe2f7e2275f8d57f2796ffa51"
+POPOVER_SIZE_READ = b"()=>{if(e){n({width:e.offsetWidth,height:e.offsetHeight});let t=new ResizeObserver(t=>"
+DIL_RESPONSIVE_ASSET = "512623.49fc04485c.js"
+DIL_RESPONSIVE_DIGEST = "d96549c537f2f04376b1b896da8605710faf6202c6a468d51d77d4fc9f707dbf"
+DIL_RESPONSIVE_INIT = (
+    b"[o,u]=(0,r.useState)(()=>l(i(e,{fallbackToWindow:n})));"
+    b"return(0,r.useLayoutEffect)(()=>{if(!a||!e)return;"
+)
+DIL_RESPONSIVE_OBSERVER = (
+    b'},[e,n,a]),(0,r.useEffect)(()=>{if(!e||"u"<typeof ResizeObserver)return;'
+    b"let t=function(e){let t=null;function n(){t&&clearTimeout(t),t=window.setTimeout(()=>{e(),t=null},100)}"
+    b"return n.cancel=()=>{t&&(clearTimeout(t),t=null)},n"
+    b"}(()=>{let t=l(i(e,{fallbackToWindow:n}));u(e=>e.length===t.length&&e.every((e,n)=>e===t[n])?e:t)});"
+    b"t();let r=new ResizeObserver(t);return r.observe(e),()=>{r.disconnect(),t.cancel()}},[e,n]),o"
+)
 
 
 class ArchiveError(ValueError):
@@ -136,14 +154,19 @@ def build(source, destination, archive, assets):
     def register(files, name, data):
         nonlocal length
         digest = sha256(data).hexdigest()
+        buffer = memoryview(data)
+        blocks = [
+            sha256(buffer[offset:offset + ASAR_BLOCK_SIZE]).hexdigest()
+            for offset in range(0, len(buffer), ASAR_BLOCK_SIZE)
+        ] if len(buffer) > ASAR_BLOCK_SIZE else [digest]
         files[name] = {
             "offset": str(length),
             "size": len(data),
             "integrity": {
                 "algorithm": "SHA256",
                 "hash": digest,
-                "blockSize": 4194304,
-                "blocks": [digest],
+                "blockSize": ASAR_BLOCK_SIZE,
+                "blocks": blocks,
             },
         }
         length += len(data)
@@ -237,6 +260,38 @@ def build(source, destination, archive, assets):
                     svg = svg.replace(marker, replacement, 1)
                 svg = b'import { watchNearConversation } from "../chat-pane-navigator/viewport-work.js";\n' + svg
             register(modules, DIL_SVG_ASSET, svg)
+
+        # Replies already observe the border box of embedded popover controls.
+        # Wait for that first notification rather than flushing layout at mount.
+        popover_size = recognized_module(POPOVER_SIZE_ASSET, POPOVER_SIZE_DIGEST)
+        if popover_size.count(POPOVER_SIZE_READ) == 1:
+            measured = (
+                b"()=>{if(e){if(!e.closest(" + DIL_SIZE_SCOPE + b"))"
+                b"n({width:e.offsetWidth,height:e.offsetHeight});let t=new ResizeObserver(t=>"
+            )
+            register(modules, POPOVER_SIZE_ASSET, popover_size.replace(POPOVER_SIZE_READ, measured, 1))
+
+        # Keep the native breakpoint calculation, reading the first width from
+        # the observer callback where the browser has laid out the reply.
+        responsive = recognized_module(DIL_RESPONSIVE_ASSET, DIL_RESPONSIVE_DIGEST)
+        if responsive.count(DIL_RESPONSIVE_INIT) == responsive.count(DIL_RESPONSIVE_OBSERVER) == 1:
+            init = (
+                b"[o,u]=(0,r.useState)(()=>l(i(e,{fallbackToWindow:n}))),"
+                b"deferSize=!!(a&&e?.closest(" + DIL_SIZE_SCOPE + b')&&typeof ResizeObserver==="function");'
+                b"return(0,r.useLayoutEffect)(()=>{if(!a||!e||deferSize)return;"
+            )
+            observer = (
+                b'},[e,n,a,deferSize]),(0,r.useEffect)(()=>{if(!e||"u"<typeof ResizeObserver)return;'
+                b"let read=()=>{let t=l(i(e,{fallbackToWindow:n}));u(e=>e.length===t.length&&e.every((e,n)=>e===t[n])?e:t)},"
+                b"t=function(e){let t=null;function n(){t&&clearTimeout(t),t=window.setTimeout(()=>{e(),t=null},100)}"
+                b"return n.cancel=()=>{t&&(clearTimeout(t),t=null)},n"
+                b"}(read),first=deferSize;first||t();let r=new ResizeObserver(()=>{"
+                b"if(first){first=false;read()}else t()});return r.observe(e),()=>{r.disconnect(),t.cancel()}},[e,n,deferSize]),o"
+            )
+            responsive = responsive.replace(DIL_RESPONSIVE_INIT, init, 1).replace(
+                DIL_RESPONSIVE_OBSERVER, observer, 1,
+            )
+            register(modules, DIL_RESPONSIVE_ASSET, responsive)
 
         base = f"/assets/{RENDERER_DIR}"
         include = (
