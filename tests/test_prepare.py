@@ -176,6 +176,23 @@ class OverlayTests(unittest.TestCase):
                     self.assertIn(b"height:eK,minHeight:eT,...eR", chart)
                     self.assertEqual(sha256(chart).hexdigest(), entry["integrity"]["hash"])
 
+    def test_axis_patch_keeps_native_width_calculation_for_observed_bounds(self):
+        path = f"webview/assets/async/{prepare.CHART_AXIS_ASSET}"
+        original = b"\n".join(marker for marker, _ in prepare.CHART_AXIS_PATCH)
+        source = fixture_archive({
+            "webview/index.html": b"<html><body></body></html>",
+            path: original,
+        })
+        package = self.system / "webview.asar"
+        package.write_bytes(source)
+        with patch.object(prepare, "CHART_AXIS_DIGEST", sha256(original).hexdigest()):
+            updated, entry = self.read(self.build(), "webview.asar", path)
+        self.assertIn(b'import { measureChartAxis }', updated)
+        self.assertIn(b'getCalculatedWidth:(cpnRead=e=>e.getBoundingClientRect().width)', updated)
+        self.assertIn(b'var l=r?cpnRead(r):0', updated)
+        self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
+        self.assertEqual(source, package.read_bytes())
+
     def test_widget_patches_match_the_recognized_resources_and_keep_animation_tail(self):
         cases = (
             (prepare.FLUID_ANIMATION_ASSET, "FLUID_ANIMATION_DIGEST", prepare.FLUID_ANIMATION_PATCH,

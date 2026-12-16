@@ -25,7 +25,7 @@ ELECTRON_ENTRIES = (
 RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
-    "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js",
+    "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
 ASAR_BLOCK_SIZE = 4 * 1024 * 1024
@@ -43,6 +43,24 @@ CHAT_CHART_ASSET = "721120.294d28b665.js"
 CHAT_CHART_DIGEST = "932903306c2cb5e2c04c6afbd96b451a599f6d971289080cc91dea9cb9c358c1"
 CHAT_CHART_ENTRY = b"function H(e){let{data:t=[],series:n=[]"
 CHAT_CHART_BOX_PROPS = b"}=i.c(e),eD=w&&E"
+CHART_AXIS_ASSET = "325944.bf8d2b5c0c.js"
+CHART_AXIS_DIGEST = "a23a40fbe27f857ea1da1e506310db041108819a6f35e59a19631a9c8861100e"
+CHART_AXIS_PATCH = (
+    (
+        b"getCalculatedWidth:()=>{var t;return(e=>{var t=e.ticks,r=e.label,",
+        b"getMeasurementElements:()=>[...Array.from(I.current||[]),e.labelRef?.current].filter(Boolean),"
+        b"getCalculatedWidth:(cpnRead=e=>e.getBoundingClientRect().width)=>{var t;"
+        b"return(e=>{var t=e.ticks,r=e.label,",
+    ),
+    (
+        b"var t=e.getBoundingClientRect();t.width>o&&(o=t.width)}});var l=r?r.getBoundingClientRect().width:0;",
+        b"var t=cpnRead(e);t>o&&(o=t)}});var l=r?cpnRead(r):0;",
+    ),
+    (
+        b"var e=h.current;if(e){var r=e.getCalculatedWidth();Math.round(E.width)!==Math.round(r)&&w((0,o.Q)({id:t,width:r}))}",
+        b"return measureChartAxis(()=>h.current,r=>{Math.round(E.width)!==Math.round(r)&&w((0,o.Q)({id:t,width:r}))});",
+    ),
+)
 FLUID_ANIMATION_ASSET = "373554.899c1e1319.js"
 FLUID_ANIMATION_DIGEST = "15212ca802215fdd8c5b5f653aad5324440607c9a0651c58b5d0c458cbadc4ac"
 FLUID_ANIMATION_PATCH = (
@@ -238,6 +256,15 @@ def build(source, destination, archive, assets):
             )
             native = CHAT_CHART_ENTRY.replace(b"function H(", b"function cpnNativeChart(", 1)
             register(modules, CHAT_CHART_ASSET, chart_import + chart.replace(CHAT_CHART_ENTRY, wrapper + native, 1))
+
+        # Auto-width axes in the transcript can use geometry from the browser's
+        # layout pass while keeping the native tick, label and margin calculation.
+        axes = recognized_module(CHART_AXIS_ASSET, CHART_AXIS_DIGEST)
+        if all(axes.count(marker) == 1 for marker, _ in CHART_AXIS_PATCH):
+            for marker, replacement in CHART_AXIS_PATCH:
+                axes = axes.replace(marker, replacement, 1)
+            chart_axis_import = b'import { measureChartAxis } from "../chat-pane-navigator/chart-axis.js";\n'
+            register(modules, CHART_AXIS_ASSET, chart_axis_import + axes)
 
         # The word-reveal observer can follow the existing lifetime of streaming
         # and its trailing animation. Completed replies can render without it.
