@@ -1,10 +1,16 @@
-"""Watch and restack only the X11 children of the ChatGPT host window."""
+"""Keep the embedded ChatGPT window mapped above the host's drawing surfaces."""
 
 from ctypes import CDLL, POINTER, Structure, c_int, c_uint8, c_uint16, c_uint32, c_void_p, cast
 
 
 class Cookie(Structure):
     _fields_ = [("sequence", c_uint32)]
+
+
+class WindowNotify(Structure):
+    # Common prefix of X11 map, unmap, reparent and configure notifications.
+    _fields_ = [("type", c_uint8), ("pad", c_uint8), ("sequence", c_uint16),
+                ("event", c_uint32), ("window", c_uint32)]
 
 
 def bind(library, name, result, *arguments):
@@ -39,6 +45,7 @@ flush = bind(xcb, "xcb_flush", c_int, c_void_p)
 
 EVENT_MASK = 1 << 11
 SUBSTRUCTURE_NOTIFY = 1 << 19
+UNMAP_NOTIFY = 18
 STACK_MODE = 1 << 6
 ABOVE = 0
 REVERT_TO_PARENT = 2
@@ -46,19 +53,23 @@ CURRENT_TIME = 0
 
 
 class PaneConnection:
-    def __init__(self, host):
+    def __init__(self, host, clip, peer):
         self.host = host
+        self.clip = clip
+        self.peer = peer
         self.connection = connect(None, None)
         if has_error(self.connection):
             self.close()
             raise OSError("Could not connect to the X11 display")
         # Use a separate X connection so the event mask does not change GTK's.
-        subscription = change_attributes(self.connection, host, EVENT_MASK, c_uint32(SUBSTRUCTURE_NOTIFY))
-        error = request_error(self.connection, subscription)
-        if error:
-            free(error)
-            self.close()
-            raise OSError("Could not observe the ChatGPT host window")
+        for window in (host, clip):
+            subscription = change_attributes(self.connection, window, EVENT_MASK,
+                                             c_uint32(SUBSTRUCTURE_NOTIFY))
+            error = request_error(self.connection, subscription)
+            if error:
+                free(error)
+                self.close()
+                raise OSError("Could not observe the ChatGPT pane windows")
         self.fd = file_descriptor(self.connection)
 
     def close(self):
@@ -67,13 +78,18 @@ class PaneConnection:
             self.connection = None
 
     def read_events(self):
-        received = False
+        stack_changed = False
+        unmapped = False
         while event := poll_event(self.connection):
+            notice = cast(event, POINTER(WindowNotify)).contents
+            if notice.type & 0x7f:
+                stack_changed |= notice.event == self.host
+                unmapped |= (notice.type == UNMAP_NOTIFY and notice.event == self.clip
+                             and notice.window == self.peer)
             free(event)
-            received = True
-        return received
+        return stack_changed, unmapped
 
-    def keep_on_top(self, clip):
+    def keep_on_top(self):
         # A replacement Chromium compositor window can be mapped over the
         # clip. The child list is bottom-to-top. Raising an already-top child
         # would create an unnecessary stream of notifications.
@@ -82,14 +98,14 @@ class PaneConnection:
             return
         try:
             siblings = children(reply)[:children_count(reply)]
-            if siblings and siblings[-1] != clip and clip in siblings:
-                configure(self.connection, clip, STACK_MODE, c_uint32(ABOVE))
+            if siblings and siblings[-1] != self.clip and self.clip in siblings:
+                configure(self.connection, self.clip, STACK_MODE, c_uint32(ABOVE))
                 flush(self.connection)
         finally:
             free(reply)
 
-    def remap(self, peer):
-        map_window(self.connection, peer)
+    def remap(self):
+        map_window(self.connection, self.peer)
         flush(self.connection)
 
     def focused_window(self):

@@ -65,12 +65,6 @@ class SplitView:
         if not self.inner or not self.outer:
             Gtk.main_quit()
             return False
-        try:
-            self.x11 = PaneConnection(self.host_id)
-        except OSError as error:
-            print(f"Chat Pane Navigator: {error}", file=sys.stderr)
-            Gtk.main_quit()
-            return False
         attrs = Gdk.WindowAttr()
         attrs.window_type = Gdk.WindowType.CHILD
         attrs.wclass = Gdk.WindowWindowClass.INPUT_OUTPUT
@@ -79,6 +73,13 @@ class SplitView:
         attrs.event_mask = Gdk.EventMask.STRUCTURE_MASK
         self.clip = Gdk.Window.new(self.outer, attrs, Gdk.WindowAttributesType.X | Gdk.WindowAttributesType.Y)
         self.clip.ensure_native()
+        self.display.sync()
+        try:
+            self.x11 = PaneConnection(self.host_id, self.clip.get_xid(), self.peer_id)
+        except OSError as error:
+            print(f"Chat Pane Navigator: {error}", file=sys.stderr)
+            Gtk.main_quit()
+            return False
         active = host.is_active() or peer.is_active()
         self.inner.reparent(self.clip, 0, 0)
         self.inner.show()
@@ -89,30 +90,26 @@ class SplitView:
         self.restack()
         if active:
             self.host.activate(Gdk.CURRENT_TIME)
-        # Some WMs issue a delayed Unmap while withdrawing the old top-level.
-        # Map just the embedded child again after the WM has processed Reparent.
-        GLib.timeout_add(110, self.ensure_mapped)
         self.host.connect("geometry-changed", self.resized)
-        return False
-
-    def ensure_mapped(self):
-        if not self.inner.is_destroyed() and not self.clip.is_destroyed():
-            self.x11.remap(self.peer_id)
-            self.restack()
         return False
 
     def stack_changed(self, _fd, condition):
         if condition & (GLib.IO_HUP | GLib.IO_ERR):
             Gtk.main_quit()
             return False
-        if self.x11.read_events() and not self.restack_timer:
+        changed, unmapped = self.x11.read_events()
+        # A delayed window-manager unmap can arrive after the embed, for example
+        # during a resize. Repair only while the pane is meant to be visible.
+        if unmapped and self.layout and not self.inner.is_destroyed():
+            self.x11.remap()
+        if changed and not self.restack_timer:
             self.restack_timer = GLib.idle_add(self.restack)
         return True
 
     def restack(self):
         self.restack_timer = None
         if self.layout and not self.clip.is_destroyed():
-            self.x11.keep_on_top(self.clip.get_xid())
+            self.x11.keep_on_top()
         return False
 
     def resized(self, *_):
@@ -137,6 +134,7 @@ class SplitView:
         self.display.error_trap_push()
         try:
             if self.layout != layout or self.surface != surface:
+                revealing = layout is not None and self.layout is None
                 if layout is None:
                     self.clip.hide()
                 else:
@@ -145,11 +143,13 @@ class SplitView:
                     if self.surface != surface or not self.layout or inset != self.layout[4]:
                         self.inner.move_resize(0, -inset, *surface)
                         self.surface = surface
-                    if self.layout is None:
+                    if revealing:
                         self.clip.show()
                         self.clip.raise_()
                 self.layout = layout
                 self.display.flush()
+                if revealing:
+                    self.x11.remap()
                 if layout and not self.restack_timer:
                     self.restack_timer = GLib.idle_add(self.restack)
         finally:
