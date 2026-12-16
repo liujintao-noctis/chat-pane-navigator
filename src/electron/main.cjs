@@ -3,20 +3,27 @@
 // Private entry for the secondary profile. Load the packaged application intact.
 require('./.vite/build/early-bootstrap.js');
 
-const { app } = require('electron');
+const { app, screen } = require('electron');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const profile = process.env.CHAT_PANE_NAVIGATOR_PROFILE;
 const source = process.env.CHAT_PANE_NAVIGATOR_SOURCE;
 const channel = 'chat-pane-navigator-geometry-v1';
 const appPages = new Set(['app://-/index.html', 'app://-/detached-window.html']);
+const { rememberPrimary } = require('./chat-pane-navigator-window-placement.cjs');
 
 function wireWindows() {
   const sessions = new WeakSet();
   const pairs = new Map();
+  const placement = rememberPrimary(app, screen, profile);
   app.on('browser-window-created', (_event, win) => {
     const wc = win.webContents;
     const session = wc.session;
+    wc.once('did-finish-load', () => {
+      if (!placement.hasPrimary() && /^app:\/\/-\/index\.html(?:[?#]|$)/.test(wc.getURL())) {
+        placement.track(win);
+      }
+    });
     if (!sessions.has(session)) {
       session.registerPreloadScript({
         type: 'frame',
@@ -56,7 +63,10 @@ function wireWindows() {
       pairs.set(id, pair);
       membership = { id, pair };
       pair[side] = win;
-      if (side === 'host') pair.shape = shape;
+      if (side === 'host') {
+        placement.track(win);
+        pair.shape = shape;
+      }
       if (!pair.host || !pair.child || !pair.shape || pair.host.isDestroyed() || pair.child.isDestroyed()) return;
 
       if (!pair.worker) {

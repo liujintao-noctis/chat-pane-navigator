@@ -99,6 +99,16 @@ class OverlayTests(unittest.TestCase):
         current, _ = self.read(second, "webview.asar", f"webview/assets/{prepare.RENDERER_DIR}/{css.name}")
         self.assertTrue(current.endswith(b"/* test change */\n"))
 
+    def test_running_archive_pair_keeps_its_native_helper_version(self):
+        first = self.build()
+        helper = self.source / "pane_geometry.py"
+        original = helper.read_bytes()
+        helper.write_bytes(original + b"\n# test change\n")
+        second = self.build()
+        self.assertNotEqual(first, second)
+        self.assertEqual(original, (first / "runtime" / helper.name).read_bytes())
+        self.assertEqual(helper.read_bytes(), (second / "runtime" / helper.name).read_bytes())
+
     def test_failed_webview_build_publishes_no_incomplete_installation(self):
         broken = fixture_archive({
             "webview/index.html": b"unrecognized document",

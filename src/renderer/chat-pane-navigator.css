@@ -41,6 +41,16 @@
     --thread-content-responsive-max-width: 100% !important;
     --thread-content-max-width: 100% !important;
 }
+/* Preserve native text and focus behavior. Skip layout and paint for heavy
+   Markdown blocks outside Chromium's expanded visible region. */
+.thread-scroll-container .katex-display {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 1.85em;
+}
+.thread-scroll-container :is(.markdown, [data-virtualized-turn-content]) > pre:not(:focus-within) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 6em;
+}
 .local-chat-ui {
     --nav-base: var(--color-surface, Canvas);
     --nav-fg: var(--color-text, CanvasText);
@@ -183,7 +193,9 @@
     padding: 0 8px 12px;
     scroll-padding: 8px;
     overflow-anchor: none;
+    position: relative;
 }
+#secondary-chat-directory .nav-row-slot { display: flow-root; }
 #secondary-chat-directory .nav-row {
     display: flex;
     align-items: stretch;
@@ -322,29 +334,8 @@
     min-height: 0 !important;
     overflow: clip;
 }
-/* Keep fixed headers, floating controls, menus and the composer in the same
-   containing block when the child is smaller than its native viewport. */
-html[data-local-fit-width] body {
-    position: relative !important;
-    height: 100vh !important;
-    margin: 0 !important;
-    min-width: 0 !important;
-    min-height: 0 !important;
-    contain: layout paint;
-    overflow: hidden;
-}
-@property --local-bound-w { syntax: "<length>"; inherits: false; initial-value: 10000px; }
-html[data-local-fit-width] [data-local-pane-bound] {
-    max-width: var(--local-bound-w) !important;
-    min-width: 0 !important;
-    box-sizing: border-box !important;
-}
-html[data-local-fit-width] #root {
-    width: 100% !important;
-    height: 100% !important;
-    min-width: 0 !important;
-    min-height: 0 !important;
-}
+/* Drop painting and layout for the folded child while retaining its draft. */
+html[data-local-pane-folded] body { content-visibility: hidden; }
 html[data-local-chat-child] header.shell-header-controls,
 html[data-chat-paired="compact"] [data-local-split-main] header.shell-header-controls {
     inset-inline-start: 0 !important;

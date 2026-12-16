@@ -15,10 +15,11 @@ if [ -n "${DISPLAY:-}" ] &&
    [ -x /usr/bin/bwrap ] &&
    cache=$(/usr/bin/python3 -EsB "$layout_dir/prepare.py"); then
     export CHAT_PANE_NAVIGATOR_PROFILE="$profile_dir"
-    export CHAT_PANE_NAVIGATOR_SOURCE="$layout_dir"
+    export CHAT_PANE_NAVIGATOR_SOURCE="$cache/runtime"
     exec /usr/bin/bwrap --bind / / --dev-bind /dev /dev \
         --ro-bind "$cache/webview.asar" /usr/lib/chatgpt/resources/webview.asar \
         --ro-bind "$cache/app.asar" /usr/lib/chatgpt/resources/app.asar \
+        --ro-bind "$cache/runtime" "$cache/runtime" \
         /usr/bin/chatgpt "$@"
 fi
 

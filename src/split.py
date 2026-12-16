@@ -1,7 +1,6 @@
 """Embed one sibling ChatGPT X11 window. Read five normalized values from the parent process."""
 
 import os
-import subprocess
 import sys
 from time import monotonic
 
@@ -14,6 +13,7 @@ gi.require_version("Wnck", "3.0")
 from gi.repository import Gdk, GdkX11, GLib, Gtk, Wnck
 
 from pane_geometry import bounds, decode, surface_size
+from x11_pane import PaneConnection
 
 
 class SplitView:
@@ -25,6 +25,8 @@ class SplitView:
         self.layout = self.selected = self.shape = self.surface = None
         self.buffer = b""
         self.size_timer = None
+        self.x11 = None
+        self.restack_timer = None
         self.deadline = monotonic() + 10
         GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
                           self.receive)
@@ -39,7 +41,7 @@ class SplitView:
         self.buffer = lines.pop()
         if lines:
             self.shape = decode(lines[-1])
-            self.place()
+            self.resized()
         return True
 
     def attach(self):
@@ -63,6 +65,12 @@ class SplitView:
         if not self.inner or not self.outer:
             Gtk.main_quit()
             return False
+        try:
+            self.x11 = PaneConnection(self.host_id)
+        except OSError as error:
+            print(f"Chat Pane Navigator: {error}", file=sys.stderr)
+            Gtk.main_quit()
+            return False
         attrs = Gdk.WindowAttr()
         attrs.window_type = Gdk.WindowType.CHILD
         attrs.wclass = Gdk.WindowWindowClass.INPUT_OUTPUT
@@ -76,6 +84,9 @@ class SplitView:
         self.inner.show()
         self.place()
         self.display.sync()
+        GLib.io_add_watch(self.x11.fd, GLib.PRIORITY_DEFAULT,
+                          GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.stack_changed)
+        self.restack()
         if active:
             self.host.activate(Gdk.CURRENT_TIME)
         # Some WMs issue a delayed Unmap while withdrawing the old top-level.
@@ -86,8 +97,22 @@ class SplitView:
 
     def ensure_mapped(self):
         if not self.inner.is_destroyed() and not self.clip.is_destroyed():
-            subprocess.run(["/usr/bin/xdotool", "windowmap", str(self.peer_id)],
-                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            self.x11.remap(self.peer_id)
+            self.restack()
+        return False
+
+    def stack_changed(self, _fd, condition):
+        if condition & (GLib.IO_HUP | GLib.IO_ERR):
+            Gtk.main_quit()
+            return False
+        if self.x11.read_events() and not self.restack_timer:
+            self.restack_timer = GLib.idle_add(self.restack)
+        return True
+
+    def restack(self):
+        self.restack_timer = None
+        if self.layout and not self.clip.is_destroyed():
+            self.x11.keep_on_top(self.clip.get_xid())
         return False
 
     def resized(self, *_):
@@ -108,7 +133,7 @@ class SplitView:
         scale = max(1, self.outer.get_scale_factor())
         size = tuple(round(x / scale) for x in self.host.get_client_window_geometry()[2:])
         layout = bounds(size, self.shape)
-        surface = surface_size(size[0], layout)
+        surface = surface_size(layout)
         self.display.error_trap_push()
         try:
             if self.layout != layout or self.surface != surface:
@@ -117,7 +142,6 @@ class SplitView:
                 else:
                     left, top, width, height, inset = layout
                     self.clip.move_resize(left, top, width, height)
-                    # Only horizontal changes use a stable surface width.
                     if self.surface != surface or not self.layout or inset != self.layout[4]:
                         self.inner.move_resize(0, -inset, *surface)
                         self.surface = surface
@@ -126,6 +150,8 @@ class SplitView:
                         self.clip.raise_()
                 self.layout = layout
                 self.display.flush()
+                if layout and not self.restack_timer:
+                    self.restack_timer = GLib.idle_add(self.restack)
         finally:
             self.display.error_trap_pop_ignored()
         self.focus(bool(layout and self.shape[3]))
@@ -135,18 +161,19 @@ class SplitView:
         if self.selected == right:
             return
         if not self.host.is_active():
-            result = subprocess.run(["/usr/bin/xdotool", "getwindowfocus", "-f"],
-                                    capture_output=True, text=True, check=False)
-            if result.stdout.strip() not in (str(self.peer_id), str(self.host_id)):
+            if self.x11.focused_window() not in (self.peer_id, self.host_id):
                 return
         if self.selected is not None or right:
             wid = self.peer_id if right else self.host_id
-            subprocess.run(["/usr/bin/xdotool", "windowfocus", str(wid)],
-                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            self.x11.focus(wid)
         self.selected = right
 
 
 if __name__ == "__main__":
     GLib.set_application_name("Chat Pane Navigator")
-    SplitView(int(sys.argv[1]), int(sys.argv[2]))
-    Gtk.main()
+    view = SplitView(int(sys.argv[1]), int(sys.argv[2]))
+    try:
+        Gtk.main()
+    finally:
+        if view.x11:
+            view.x11.close()

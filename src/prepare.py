@@ -16,9 +16,16 @@ SYSTEM_RESOURCES = Path("/usr/lib/chatgpt/resources")
 BOOTSTRAP = ".vite/build/early-bootstrap.js"
 MAIN_ENTRY = "chat-pane-navigator-main.cjs"
 PRELOAD_ENTRY = "chat-pane-navigator-preload.cjs"
+PLACEMENT_ENTRY = "chat-pane-navigator-window-placement.cjs"
+ELECTRON_ENTRIES = (
+    (MAIN_ENTRY, "electron/main.cjs"),
+    (PRELOAD_ENTRY, "electron/preload.cjs"),
+    (PLACEMENT_ENTRY, "electron/window-placement.cjs"),
+)
 RENDERER_DIR = "chat-pane-navigator"
-RENDERER_FILES = ("chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js")
+RENDERER_FILES = ("chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js")
 ARCHIVES = ("app.asar", "webview.asar")
+NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
 
 
 class ArchiveError(ValueError):
@@ -86,7 +93,7 @@ def build(source, destination, archive, assets):
         bootstrap = root[".vite"]["files"]["build"]["files"]["early-bootstrap.js"]
         if "offset" not in bootstrap:
             raise ArchiveError("Missing packaged ChatGPT desktop entry point")
-        for name, path in ((MAIN_ENTRY, "electron/main.cjs"), (PRELOAD_ENTRY, "electron/preload.cjs")):
+        for name, path in ELECTRON_ENTRIES:
             if name in root:
                 raise ArchiveError(f"ASAR member already exists: {name}")
             register(root, name, assets[path])
@@ -131,11 +138,12 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
     system_resources = Path(system_resources)
     cache_root = Path(cache_root)
     source_dir = Path(source_dir)
-    asset_paths = ["electron/main.cjs", "electron/preload.cjs"]
+    asset_paths = [path for _, path in ELECTRON_ENTRIES]
     asset_paths.extend(f"renderer/{name}" for name in RENDERER_FILES)
     assets = {name: (source_dir / name).read_bytes() for name in asset_paths}
+    helpers = {name: (source_dir / name).read_bytes() for name in NATIVE_HELPERS}
     version = sha256(Path(__file__).read_bytes())
-    for name, data in sorted(assets.items()):
+    for name, data in sorted((assets | helpers).items()):
         version.update(name.encode())
         version.update(sha256(data).digest())
     for archive in ARCHIVES:
@@ -145,7 +153,8 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
     cache_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (cache_root / "prepare.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if all((target / name).is_file() for name in ARCHIVES):
+        required = (*ARCHIVES, *(f"runtime/{name}" for name in NATIVE_HELPERS))
+        if all((target / name).is_file() for name in required):
             return target
         with tempfile.TemporaryDirectory(dir=cache_root, prefix=".build-") as temp:
             staging = Path(temp) / "resources"
@@ -157,6 +166,14 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
                     dest.flush()
                     os.fchmod(dest.fileno(), 0o600)
                     os.fsync(dest.fileno())
+            # A running Electron process must use the helper that understands
+            # its renderer's viewport contract, even after the checkout changes.
+            runtime = staging / "runtime"
+            runtime.mkdir(mode=0o700)
+            for name, data in helpers.items():
+                helper = runtime / name
+                helper.write_bytes(data)
+                helper.chmod(0o600)
             staging.rename(target)
     return target
 

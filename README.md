@@ -15,7 +15,7 @@
 当前已验证 Ubuntu 22.04、GNOME X11、ChatGPT Linux deb `26.1212.42035`。需要已安装的 ChatGPT 桌面端及以下系统依赖。
 
 ```sh
-sudo apt install bubblewrap xdotool python3 python3-gi gir1.2-gtk-3.0 gir1.2-wnck-3.0
+sudo apt install bubblewrap libxcb1 python3 python3-gi gir1.2-gtk-3.0 gir1.2-wnck-3.0
 python3 scripts/install.py
 ```
 
@@ -43,7 +43,7 @@ npm test
 | --- | --- |
 | `src/renderer/` | 对话目录、工具栏、双栏交互和视觉样式 |
 | `src/electron/` | 独立窗口配对、几何消息和焦点同步 |
-| `src/split.py`、`src/pane_geometry.py` | X11 子窗口、裁剪区域与坐标换算 |
+| `src/split.py`、`src/pane_geometry.py`、`src/x11_pane.py` | X11 子窗口、裁剪区域、焦点与窗口层级 |
 | `src/launch`、`src/prepare.py` | 启动、检测资源结构和生成本机缓存 |
 | `scripts/`、`tests/` | 安装、回滚、语法检查和回归测试 |
 

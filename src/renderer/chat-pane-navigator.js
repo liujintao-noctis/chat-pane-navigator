@@ -1,8 +1,11 @@
 // Local chat display controls. Read only the rendered conversation and keep its index in memory.
-import { boxZoom, isRight, isSplit, orientation, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes, viewWidth } from './panes.js';
+import { boxZoom, isRight, isSplit, orientation, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
+import { DirectoryList } from './directory-list.js';
 const contentSelector = '[data-thread-user-message-navigation-content], [class*="transcriptContent-"]';
 const promptSelector = '.bg-user-message, [data-message-author-role="user"]';
 const headings = 'h1, h2, h3, h4, h5, h6';
+const indexEntries = promptSelector + ', ' + headings;
+const turnBlocks = '[data-virtualized-turn], [data-turn-key]';
 const menuSelector = '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
 const preferences = { docked: true, wide: true };
 const svgPaths = {
@@ -118,67 +121,101 @@ document.addEventListener('keydown', event => {
 }, true);
 window.addEventListener('resize', closeMenu);
 
-let contextRequest = 0;
-function attachSidebarCommands(selection, sequence, deadline) {
-  if (sequence !== contextRequest) return;
-  const choices = [...document.querySelectorAll('[role="menu"] [role="menuitem"]')];
-  const target = choices.find(item => isShown(item) &&
-    /在新窗口中打开|Open in (?:a )?new window/i.test(item.innerText || item.getAttribute('aria-label') || ''));
-  if (!target) {
-    if (performance.now() < deadline) {
-      requestAnimationFrame(() => attachSidebarCommands(selection, sequence, deadline));
-    }
-    return;
-  }
-  const menu = target.closest('[role="menu"]');
-  menu.querySelectorAll('.secondary-chat-command').forEach(n => n.remove());
+let cancelContextRequest;
+const windowCommand = /在新窗口中打开|Open in (?:a )?new window/i;
+
+function installSidebarCommands(menu, selection, signal) {
+  if (!menu?.isConnected || menu.closest('.local-chat-ui, [hidden], [data-state="closed"]')) return false;
+  const target = Array.from(menu.querySelectorAll('[role="menuitem"]')).find(item =>
+    windowCommand.test(item.getAttribute('aria-label') || item.textContent));
+  if (!target) return false;
+  menu.querySelectorAll('.secondary-chat-command').forEach(node => node.remove());
   const commands = [
     ['columns', '在右侧打开', 'split'],
     ['rows', '在下方打开', 'stacked'],
   ];
-  for (const [direction, label, shape] of commands) {
+  for (const [direction, label, icon] of commands) {
     const action = button(label, event => {
-      event.stopPropagation();
       event.preventDefault();
-      menu.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
-      }));
-      setTimeout(() => setSplit(direction, selection), 70);
-    }, shape, label, 'secondary-chat-command');
+      event.stopPropagation();
+      const opened = setSplit(direction, selection, () => {
+        if (!target.isConnected || target.hasAttribute('data-disabled') ||
+            target.getAttribute('aria-disabled') === 'true') return false;
+        target.click();
+        return true;
+      });
+      if (!opened) {
+        menu.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
+        }));
+      }
+    }, icon, label, 'secondary-chat-command');
     action.setAttribute('role', 'menuitem');
     action.tabIndex = -1;
     target.before(action);
   }
-  // Keep the chat context menu above the list even when an embedded view
-  // occupies the lower or right half of the client area.
-  function align() {
-    if (!menu.isConnected || sequence !== contextRequest) return;
+  requestAnimationFrame(() => {
+    if (signal.aborted || !menu.isConnected) return;
     const sidebar = document.getElementById('app-shell-sidebar');
     const limit = sidebar && isSplit() ? rect(sidebar).right - 5 : window.innerWidth - 8;
     const bounds = rect(menu);
-    const scale = bounds.width / Math.max(1, menu.offsetWidth);
+    const scale = boxZoom(menu, bounds);
     const dx = Math.max(6 - bounds.left, Math.min(0, limit - bounds.right));
     const dy = Math.max(6 - bounds.top, Math.min(0, window.innerHeight - 8 - bounds.bottom));
     if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-      const [x, y] = (menu.style.translate || '0px 0px').split(' ').map(parseFloat);
-      menu.style.translate = ((x || 0) + dx / scale) + 'px ' + ((y || 0) + dy / scale) + 'px';
+      menu.style.translate = (dx / scale) + 'px ' + (dy / scale) + 'px';
     }
-  }
-  requestAnimationFrame(align);
-  setTimeout(align, 160);
+  });
+  return true;
 }
 
+// Observe the menu when it mounts. A right-click outside a conversation
+// should never cause repeated selector or geometry work.
 document.addEventListener('contextmenu', event => {
-  const sequence = ++contextRequest;
+  cancelContextRequest?.();
   const selection = sidebarTarget(event.target);
-  if (selection) {
-    requestAnimationFrame(() => attachSidebarCommands(selection, sequence, performance.now() + 1200));
-  }
+  if (!selection) return;
+  const controller = new AbortController();
+  const menuSelector = '[role="menu"]';
+  const finish = () => {
+    observer.disconnect();
+    clearTimeout(timeout);
+  };
+  const attach = menu => {
+    if (!controller.signal.aborted && installSidebarCommands(menu, selection, controller.signal)) {
+      finish();
+      return true;
+    }
+    return false;
+  };
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.target.closest?.('.thread-scroll-container')) continue;
+      if (attach(record.target.closest?.(menuSelector))) return;
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1 || node.closest('.local-chat-ui')) continue;
+        if (attach(node.closest(menuSelector))) return;
+        if (Array.from(node.querySelectorAll(menuSelector)).some(attach)) return;
+      }
+    }
+  });
+  const timeout = setTimeout(finish, 1000);
+  cancelContextRequest = () => {
+    controller.abort();
+    finish();
+  };
+  observer.observe(document.body, {
+    childList: true, subtree: true, attributes: true, attributeFilter: ['data-state', 'role', 'hidden'],
+  });
+  // Some releases reuse an existing menu instead of mounting a new portal.
+  queueMicrotask(() => {
+    if (!controller.signal.aborted) Array.from(document.querySelectorAll(menuSelector)).some(attach);
+  });
 }, true);
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const rect = node => node.getBoundingClientRect();
-const textOf = node => (node.innerText || node.textContent || '').trim().replace(/\s+/g, ' ');
+const textOf = node => (node.textContent || '').trim().replace(/\s+/g, ' ');
 const isShown = node => node?.isConnected && node.getClientRects().length > 0 &&
   !node.closest('[hidden],[data-app-shell-active-page="false"]');
 
@@ -203,12 +240,17 @@ function inspectChat() {
   if (/codex/i.test(mode?.getAttribute('aria-label') || '')) return null;
   if (content !== directory?.content && !content.querySelector(promptSelector) &&
       !content.querySelector('[data-virtualized-turn]')) return null;
-  return { scroller, content, header, stage: scroller.parentElement };
+  const thread = content.closest('[data-conversation-id], [data-thread-id]');
+  const activePage = scroller.closest('[data-app-shell-active-page="true"]');
+  return {
+    scroller, content, header, stage: scroller.parentElement, activePage,
+    threadId: thread?.getAttribute('data-conversation-id') || thread?.getAttribute('data-thread-id') || '',
+  };
 }
 
 function collectTurn(node, origin, id, bounds) {
   const items = [];
-  for (const target of node.querySelectorAll(promptSelector + ', ' + headings)) {
+  for (const target of node.querySelectorAll(indexEntries)) {
     if (target.matches('.sr-only') || target.closest('pre, code, [hidden], [aria-hidden="true"], [role="dialog"]')) continue;
     const question = target.matches(promptSelector);
     if (question && target.matches('[data-message-author-role="user"]') && target.querySelector('.bg-user-message')) continue;
@@ -218,15 +260,20 @@ function collectTurn(node, origin, id, bounds) {
     const label = textOf(target) || (question ? '图片或附件' : '');
     if (!label || (!question && /^[+−-]?\d+(?:\.\d+)?\s*(?:°|%|mm|m\/s|ms|px)$/.test(label))) continue;
     const level = question ? 0 : Number(target.tagName.slice(1));
-    items.push({ id: id + '/' + items.length, target, label, level, offset: hit.top - origin });
+    items.push({ id: id + '/' + items.length, targetRef: new WeakRef(target), label, level, offset: hit.top - origin });
   }
   return { id, top: bounds.top - origin, bottom: bounds.bottom - origin, items };
+}
+
+function liveTarget(item) {
+  const node = item?.targetRef?.deref();
+  return node?.isConnected ? node : null;
 }
 
 function unloaded(turn, delta = 0) {
   return {
     id: turn.id, top: turn.top + delta, bottom: turn.bottom + delta,
-    items: turn.items.map(item => ({ ...item, target: null, offset: item.offset + delta })),
+    items: turn.items.map(item => ({ ...item, targetRef: null, offset: item.offset + delta })),
   };
 }
 
@@ -276,13 +323,13 @@ class Directory {
     this.entryOffsets = [];
     this.promptOffsets = [];
     this.lastScroll = 0;
+    this.followTimer = 0;
     this.controller = new AbortController();
     this.signal = this.controller.signal;
     this.entries = [];
     this.questionCount = 0;
     this.turns = [];
     this.folded = new Set();
-    this.rows = new Map();
     this.height = 0;
     this.width = 0;
     this.anchorId = null;
@@ -312,21 +359,34 @@ class Directory {
     });
     this.resize.observe(this.stage);
     this.transcript = new MutationObserver(records => {
+      let dirty = false;
       for (const record of records) {
         const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-        if (!target) continue;
+        if (!target || target.closest('svg, pre, code, canvas, math')) continue;
+        const labelsChanged = target.closest(indexEntries);
+        const structureChanged = record.type === 'childList' &&
+          [record.addedNodes, record.removedNodes].some(nodes => Array.from(nodes).some(node => {
+            if (node.nodeType !== 1) return false;
+            const selector = `${indexEntries}, ${turnBlocks}, [role="status"]`;
+            return node.matches(selector) || node.querySelector(selector);
+          }));
+        if (record.type !== 'attributes' && !labelsChanged && !structureChanged) continue;
         const turn = target.closest('[data-virtualized-turn]') || target.closest('[data-turn-key]');
         this.indexCache.delete(turn || this.content);
+        dirty = true;
       }
-      this.scheduleIndex();
+      // ResizeObserver handles normal paragraph wrapping and image sizing.
+      if (dirty) this.scheduleIndex();
     });
     this.scroller.addEventListener('scroll', () => {
       if (!this.watching || this.filling) return;
       this.lastScroll = performance.now();
-      if (!this.scrollFrame) this.scrollFrame = requestAnimationFrame(() => {
-        this.scrollFrame = 0;
-        if (this.watching && !this.filling) this.follow();
-      });
+      if (!this.followTimer) {
+        this.followTimer = setTimeout(() => {
+          this.followTimer = 0;
+          if (this.watching && !this.filling) this.follow();
+        }, 45);
+      }
     }, { passive: true, signal: this.signal });
 
     document.addEventListener('pointerdown', event => {
@@ -357,15 +417,14 @@ class Directory {
       this.resize.unobserve(this.content);
       this.transcript.disconnect();
       this.stopIndex();
-      cancelAnimationFrame(this.scrollFrame);
-      this.scrollFrame = 0;
+      clearTimeout(this.followTimer);
+      this.followTimer = 0;
       this.indexCache = new WeakMap();
       // Release all references to messages that might later be virtualized.
-      for (const e of this.entries) e.target = null;
+      for (const e of this.entries) e.targetRef = null;
       this.entryOffsets = this.promptOffsets = [];
       if (this.list.firstChild) {
-        this.rows.clear();
-        this.list.replaceChildren();
+        this.directoryList.clear();
         this.ids = [];
         this.positions?.clear();
         this.activeId = null;
@@ -380,7 +439,7 @@ class Directory {
     this.transcript.disconnect();
     this.watching = false;
     this.stopIndex();
-    cancelAnimationFrame(this.scrollFrame);
+    clearTimeout(this.followTimer);
     cancelAnimationFrame(this.revealFrame);
     clearTimeout(this.toastTimer);
     this.tools.remove();
@@ -432,6 +491,7 @@ class Directory {
     field.append(symbol('search'), this.search);
     this.list = element('div', 'nav-items');
     this.list.setAttribute('role', 'list');
+    this.directoryList = new DirectoryList(this.list, row => this.makeRow(row), this.signal);
     this.status = element('span', 'nav-status');
     this.fillButton = button('加载尚未显示的轮次并回到原处', () => this.fill(), null, '补全目录', 'nav-fill');
     this.previous = button('跳到上一项', () => this.step(-1), 'up');
@@ -475,14 +535,15 @@ class Directory {
     // must never be counted as usable space in the conversation column.
     const paneRight = Math.min(column.right, header.right);
     const usable = paneRight - Math.max(header.left, stage.left);
-    const nativeButtons = [...this.header.querySelectorAll('button')].filter(isShown).map(rect);
-    const endControls = nativeButtons.filter(r => r.right <= paneRight + 2 &&
+    const nativeButtons = Array.from(this.header.querySelectorAll('button'), node => ({ node, area: rect(node) }))
+      .filter(({ area }) => area.width > 0 && area.height > 0);
+    const endControls = nativeButtons.map(({ area }) => area).filter(r => r.right <= paneRight + 2 &&
       r.left > paneRight - 139 && r.width < 65 && r.left >= stage.left + 90);
     let right = Math.min(paneRight - 6, ...endControls.map(r => r.left)) - 5;
     if (isRight()) {
       updateRightControls(this.header, true);
       const chooser = document.getElementById('secondary-pane-actions');
-      pixels(chooser, 'right', viewWidth() - right);
+      pixels(chooser, 'right', window.innerWidth - right);
       pixels(chooser, 'top', header.top + (header.height - rect(chooser).height) / 2);
       right -= rect(chooser).width + 5;
     }
@@ -494,16 +555,12 @@ class Directory {
     const toolsWidth = rect(this.tools).width;
     pixels(this.tools, 'left', Math.max(header.left + 4, right - toolsWidth));
     pixels(this.tools, 'top', header.top + (header.height - rect(this.tools).height) / 2);
-    const title = nativeButtons.find(r => r.left < header.left + 110 && r.width > 36 &&
-      (r.width > 68 || this.titleArea && r.left === rect(this.titleArea).left));
-    const titleArea = [...this.header.querySelectorAll('button')].find(b => {
-      const area = rect(b);
-      return title && area.left === title.left && area.width === title.width;
-    });
-    if (titleArea) {
-      this.titleArea = titleArea;
-      titleArea.toggleAttribute('data-local-chat-caption', true);
-      pixels(titleArea, '--local-chat-toolbar-space', Math.max(42, (right - toolsWidth - title.left - 8) / shellScale));
+    const title = nativeButtons.find(({ node, area }) => area.left < header.left + 110 &&
+      area.width > 36 && (area.width > 68 || node === this.titleArea));
+    if (title) {
+      this.titleArea = title.node;
+      title.node.toggleAttribute('data-local-chat-caption', true);
+      pixels(title.node, '--local-chat-toolbar-space', Math.max(42, (right - toolsWidth - title.area.left - 8) / shellScale));
     }
     this.mobile = isSplit() || stage.width < 815 || stage.height < 330;
     this.floating = stage.width < 675 || stage.height < 310;
@@ -533,7 +590,8 @@ class Directory {
     pixels(this.panel, 'left', Math.max(4, left));
     pixels(this.panel, 'width', width);
     pixels(this.panel, 'top', top);
-    const footer = this.scroller.querySelector('[class*="footer-"]');
+    const footer = this.floating && left >= stage.left
+      ? this.scroller.querySelector('[class*="footer-"]') : null;
     const bottom = this.floating && left >= stage.left && footer ? rect(footer).top : stage.bottom;
     pixels(this.panel, 'height', Math.max(0, bottom - top - 15));
     if (this.lastTop !== top || this.lastWidth !== width) {
@@ -635,7 +693,7 @@ class Directory {
       parents.push(item);
     }
     this.entries = items;
-    this.entryOffsets = items.filter(item => item.target).sort((a, b) => a.offset - b.offset);
+    this.entryOffsets = items.filter(item => liveTarget(item)).sort((a, b) => a.offset - b.offset);
     this.promptOffsets = this.entryOffsets.filter(item => !item.level);
     const view = rect(this.scroller);
     this.scale = view.height / Math.max(1, this.scroller.offsetHeight);
@@ -643,12 +701,17 @@ class Directory {
     this.viewportHeight = view.height;
     this.byId = new Map(items.map(i => [i.id, i]));
     this.questionCount = number;
+    this.gap = this.computeGap();
     if (changed || !this.list.firstChild) this.render();
     else this.updateStatus();
     if (!this.filling) this.follow();
   }
 
   nextGap() {
+    return this.gap ?? null;
+  }
+
+  computeGap() {
     if (!this.turns.length) return null;
     if (this.moreAbove || this.turns[0].top > 145) return 0;
     for (let i = 1; i < this.turns.length; i++) {
@@ -672,9 +735,8 @@ class Directory {
   render() {
     const query = this.search.value.trim().toLocaleLowerCase();
     const all = this.view === 'all';
-    const fragments = document.createDocumentFragment();
+    const rows = [];
     const hidden = new Set();
-    this.rows.clear();
     pressed(this.all, all);
     pressed(this.only, !all);
     this.only.querySelector('.nav-caption').textContent = '提问 ' + (this.questionCount || 0);
@@ -682,49 +744,47 @@ class Directory {
       if (this.folded.has(entry.parent) || hidden.has(entry.parent)) hidden.add(entry.id);
       if (!all && entry.level) continue;
       if (query ? !entry.label.toLocaleLowerCase().includes(query) : all && hidden.has(entry.id)) continue;
-      const id = entry.id;
-      const row = element('div', 'nav-row');
-      row.setAttribute('role', 'listitem');
-      row.classList.toggle('nav-question', !entry.level);
-      row.classList.toggle('nav-sub', entry.level > 1);
-      row.style.setProperty('--depth', Math.min(3, Math.max(0, entry.level - 1)));
-      if (entry.hasChildren && all && !query) {
-        const toggle = button(this.folded.has(id) ? '展开下级' : '收起下级', () => {
-          const y = rect(row).top;
-          if (this.folded.has(id)) this.folded.delete(id);
-          else this.folded.add(id);
-          this.render();
-          const replacement = this.rows.get(id);
-          if (replacement) this.list.scrollTop += rect(replacement).top - y;
-        }, 'down', null, 'nav-disclosure');
-        toggle.setAttribute('aria-expanded', String(!this.folded.has(id)));
-        row.append(toggle);
-      } else if (entry.level) row.append(element('span', 'nav-dot'));
-      const go = button(entry.label, () => this.navigate(id), null, null, 'nav-go');
-      if (!entry.level) go.append(element('span', 'nav-number', '第 ' + entry.number + ' 问'));
-      go.append(element('span', 'nav-text', entry.label));
-      row.append(go);
-      fragments.append(row);
-      this.rows.set(entry.id, row);
+      rows.push({ ...entry, disclosed: entry.hasChildren && all && !query });
     }
-    if (!this.rows.size) fragments.append(element('div', 'nav-empty', query ? '没有匹配项' : '暂无提问'));
-    this.list.replaceChildren(fragments);
-    this.ids = [...this.rows.keys()];
-    this.positions = new Map(this.ids.map((id, index) => [id, index]));
+    this.directoryList.setItems(rows);
+    if (!rows.length) this.list.append(element('div', 'nav-empty', query ? '没有匹配项' : '暂无提问'));
+    this.ids = rows.map(entry => entry.id);
+    this.positions = this.directoryList.positions;
     this.activeId = null;
     this.mark(this.anchorId);
   }
 
+  makeRow(entry) {
+    const id = entry.id;
+    const row = element('div', 'nav-row');
+    row.setAttribute('role', 'listitem');
+    row.classList.toggle('nav-question', !entry.level);
+    row.classList.toggle('nav-sub', entry.level > 1);
+    row.style.setProperty('--depth', Math.min(3, Math.max(0, entry.level - 1)));
+    if (entry.disclosed) {
+      const toggle = button(this.folded.has(id) ? '展开下级' : '收起下级', () => {
+        const y = rect(row).top;
+        if (this.folded.has(id)) this.folded.delete(id);
+        else this.folded.add(id);
+        this.render();
+        const replacement = this.directoryList.row(id);
+        if (replacement) this.list.scrollTop += rect(replacement).top - y;
+      }, 'down', null, 'nav-disclosure');
+      toggle.setAttribute('aria-expanded', String(!this.folded.has(id)));
+      row.append(toggle);
+    } else if (entry.level) row.append(element('span', 'nav-dot'));
+    const go = button(entry.label, () => this.navigate(id), null, null, 'nav-go');
+    if (!entry.level) go.append(element('span', 'nav-number', '第 ' + entry.number + ' 问'));
+    go.append(element('span', 'nav-text', entry.label));
+    row.append(go);
+    return row;
+  }
+
   mark(id) {
-    while (id && !this.rows.has(id)) id = this.byId?.get(id)?.parent;
-    id ||= this.rows.keys().next().value;
-    const previous = this.rows.get(this.activeId);
-    previous?.classList.remove('nav-current');
-    previous?.removeAttribute('aria-current');
+    while (id && !this.positions?.has(id)) id = this.byId?.get(id)?.parent;
+    id ||= this.ids?.[0];
     this.activeId = id;
-    const row = this.rows.get(id);
-    row?.classList.add('nav-current');
-    row?.setAttribute('aria-current', 'location');
+    this.directoryList.setActive(id);
     this.reveal();
     this.updateStatus();
   }
@@ -733,13 +793,7 @@ class Directory {
     if (this.panel.hidden || this.revealFrame) return;
     this.revealFrame = requestAnimationFrame(() => {
       this.revealFrame = 0;
-      const row = this.rows.get(this.activeId);
-      if (!row?.isConnected) return;
-      const area = rect(this.list);
-      const item = rect(row);
-      if (item.top < area.top || item.bottom > area.bottom) {
-        this.list.scrollTop += item.top - area.top - Math.max(0, area.height - item.height) * .35;
-      }
+      this.directoryList.reveal(this.activeId);
     });
   }
 
@@ -826,8 +880,9 @@ class Directory {
     const hideAfter = this.floating;
     for (let i = 0; i < 42 && this.job === job && !this.signal.aborted; i++) {
       const entry = this.byId.get(id) || initial;
-      if (entry.target?.isConnected) {
-        const distance = rect(entry.target).top - rect(this.scroller).top - gap;
+      const target = liveTarget(entry);
+      if (target) {
+        const distance = rect(target).top - rect(this.scroller).top - gap;
         if (Math.abs(distance) <= 2) break;
         const old = this.scroller.scrollTop;
         this.scrollDistance(distance);
@@ -838,7 +893,7 @@ class Directory {
     }
     if (this.job === job && !this.signal.aborted) {
       this.follow();
-      if (this.byId.get(id)?.target?.isConnected) {
+      if (liveTarget(this.byId.get(id))) {
         this.clicked = { id, scroll: this.scroller.scrollTop };
         this.anchorId = id;
         this.mark(id);
@@ -891,15 +946,28 @@ class Directory {
 
 let directory;
 let pending = 0;
+let inspected = false;
+let inspectAgain = true;
+
 function sync() {
   pending = 0;
+  if (document.documentElement.hasAttribute('data-local-pane-folded')) {
+    directory?.watchIndex(false);
+    return;
+  }
+  if (directory && !inspectAgain && directory.content.isConnected && directory.header.isConnected) {
+    directory.position();
+    return;
+  }
+  inspectAgain = false;
   const chat = inspectChat();
   if (!chat) {
     const header = candidate('header.shell-header-controls');
     reproportion(header);
     updateRightControls(header, false);
   }
-  if (directory && (!chat || directory.content !== chat.content || directory.stage !== chat.stage)) {
+  if (directory && (!chat || directory.content !== chat.content || directory.stage !== chat.stage ||
+      directory.activePage !== chat.activePage || directory.threadId !== chat.threadId)) {
     directory.destroy(chat);
     directory = null;
   }
@@ -910,35 +978,74 @@ function sync() {
       directory.position();
     }
   }
+  observeShell(chat);
 }
 
 function schedule() {
   if (!pending) pending = requestAnimationFrame(sync);
 }
 
-// Content changes are handled by the active thread observer. Do not run a
-// global query and reposition both toolbars for every token, formula or scroll.
+function scheduleInspection() {
+  inspectAgain = true;
+  schedule();
+}
+
+// Once a thread has mounted, monitor its layout ancestors, not all text,
+// math spans and content widgets. The directory has its own thread observer.
+let observedContent;
+let observedHeader;
+let observedStage;
 const changes = new MutationObserver(records => {
   for (const record of records) {
     const target = record.target;
-    if (directory?.content.isConnected && directory.content.contains(target)) continue;
     if (target.closest?.('.local-chat-ui')) continue;
-    if (directory?.stage.isConnected && directory.stage.contains(target) &&
-        directory.content.isConnected && target !== directory.scroller &&
-        record.attributeName !== 'data-app-shell-active-page') continue;
-    schedule();
+    if (directory?.content.contains(target) &&
+        !['data-conversation-id', 'data-thread-id'].includes(record.attributeName)) continue;
+    if (directory && target === document.body &&
+        [...record.addedNodes, ...record.removedNodes].every(node =>
+          node.nodeType === 1 && node.id !== 'root')) {
+      if (!directory.panel.hidden) schedule();
+      continue;
+    }
+    scheduleInspection();
     break;
   }
 });
-changes.observe(document.body, {
-  childList: true, subtree: true, attributes: true,
-  attributeFilter: ['data-state', 'data-app-shell-active-page', 'aria-expanded', 'hidden'],
-});
+
+function observeShell(chat) {
+  if (chat?.content === observedContent && chat?.header === observedHeader &&
+      chat?.stage === observedStage) return;
+  observedContent = chat?.content;
+  observedHeader = chat?.header;
+  observedStage = chat?.stage;
+  changes.disconnect();
+  const options = { childList: true, attributes: true,
+    attributeFilter: ['data-app-shell-active-page', 'data-conversation-id', 'data-thread-id', 'hidden'] };
+  if (!chat) {
+    changes.observe(document.body, { ...options, subtree: true });
+    return;
+  }
+  const shell = new Set();
+  for (const first of [chat.content, chat.header.parentElement]) {
+    for (let node = first; node; node = node.parentElement) {
+      shell.add(node);
+      if (node === document.body) break;
+    }
+  }
+  for (const node of shell) changes.observe(node, options);
+  changes.observe(chat.header, { childList: true, subtree: true, attributes: true,
+    attributeFilter: ['data-state', 'aria-expanded', 'hidden'] });
+}
+
+changes.observe(document.body, { childList: true, subtree: true, attributes: true,
+  attributeFilter: ['data-app-shell-active-page', 'hidden'] });
 document.addEventListener('transitionend', event => {
   if (event.target.closest?.('.local-chat-ui') || directory?.content.contains(event.target)) return;
   if (/^(width|height|left|right|transform|margin|padding|flex|grid)/.test(event.propertyName)) schedule();
 }, true);
 
-usePanes(schedule, message => directory?.notice(message));
+usePanes(scheduleInspection, message => directory?.notice(message));
 window.addEventListener('resize', schedule);
+window.addEventListener('popstate', scheduleInspection);
+window.addEventListener('hashchange', scheduleInspection);
 schedule();

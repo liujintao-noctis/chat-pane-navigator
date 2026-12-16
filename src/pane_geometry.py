@@ -22,11 +22,9 @@ def bounds(size, shape):
     return host_width - width, host_height - height, width, height, round(host_height * inset_fraction)
 
 
-def surface_size(host_width, layout):
-    """Preserve the native width during horizontal adjustments."""
+def surface_size(layout):
+    """Use the clipped pane width and include the hidden native titlebar."""
     if layout is None:
         return None
-    _, top, width, height, inset = layout
-    # A stacked pane uses its native width to keep the editor and scrollbar
-    # on the same pixel grid. Both orientations include the cropped titlebar.
-    return width if top > inset + 1 else host_width, height + inset
+    _, _, width, height, inset = layout
+    return width, height + inset

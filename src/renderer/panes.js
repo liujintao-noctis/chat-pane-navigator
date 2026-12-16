@@ -5,6 +5,7 @@ const viewId = crypto.randomUUID();
 let parentId = '';
 let childId = '';
 let requested = false;
+let directlyOpenedChat = null;
 let open = false;
 let axis = 'columns';
 const ratios = { columns: .5, rows: .5 };
@@ -37,13 +38,6 @@ const grip = 10;
 let dimensions;
 let drag;
 let childHeader = 0;
-let viewportWidth = 1;
-
-// Keep the native viewport stable and adjust only the visible layout box.
-// This avoids recalculating all media queries and font metrics on every split.
-export function viewWidth() {
-  return window.innerWidth * viewportWidth;
-}
 
 // Never derive the next width from the previous rounded width. Native CSS
 // zoom is invariant under reflow, unlike a fractional rect / integer offset.
@@ -54,25 +48,6 @@ export function boxZoom(box, rect) {
   return Math.round(measured * 100) / 100 || 1;
 }
 
-function sendViewport() {
-  if (!childId || !dimensions) return;
-  channel.postMessage({ type: 'viewport', from: viewId, to: childId,
-    width: dimensions.stacked ? 1 : Number(slot.dataset.rw) });
-}
-
-function setViewport(width) {
-  if (!Number.isFinite(width) || width <= 0) return;
-  viewportWidth = Math.min(1, width);
-  const clipped = viewportWidth < 1;
-  document.documentElement.toggleAttribute('data-local-fit-width', clipped);
-  if (clipped) {
-    const next = viewportWidth * 100 + 'vw';
-    if (document.body.style.width !== next) document.body.style.setProperty('width', next, 'important');
-  } else {
-    document.body.style.removeProperty('width');
-  }
-  onChange();
-}
 let previewFrame = 0;
 const guide = document.createElement('div');
 guide.className = 'local-chat-ui';
@@ -126,9 +101,11 @@ function close() {
   if (choosing) setPicking(false);
   open = false;
   requested = false;
+  directlyOpenedChat = null;
   selectedChat = null;
   clearTimeout(timeout);
   // Keep the native child alive when folded, including its draft and reading position.
+  if (childId) send('folded', childId);
   slot.setAttribute('data-folded', '');
   slot.setAttribute('aria-label', '分屏已收起');
   slot.dataset.selected = '0';
@@ -180,14 +157,14 @@ async function openSecondWindow(sequence) {
 }
 
 let openingSequence = 0;
-export function setSplit(direction, chat = null) {
+export function setSplit(direction, chat = null, openConversation = null) {
   if (isRight()) {
     send('collapse', parentId);
-    return;
+    return false;
   }
   if (!direction) {
     close();
-    return;
+    return false;
   }
   endDrag(false);
   if (choosing) setPicking(false);
@@ -196,7 +173,7 @@ export function setSplit(direction, chat = null) {
   if (open) {
     onChange();
     deliverSelection();
-    return;
+    return false;
   }
   open = true;
   requested = !childId;
@@ -205,8 +182,13 @@ export function setSplit(direction, chat = null) {
   slot.setAttribute('aria-label', '第二聊天区');
   slot.textContent = childId ? '' : '正在打开第二个聊天区…';
   slot.hidden = separator.hidden = false;
+  let openedDirectly = false;
   if (requested) {
-    openSecondWindow(++openingSequence);
+    // The native context menu can open the chosen conversation directly.
+    // This avoids loading a blank page and searching its sidebar on startup.
+    openedDirectly = openConversation?.() === true;
+    directlyOpenedChat = openedDirectly ? chat : null;
+    if (!openedDirectly) openSecondWindow(++openingSequence);
     // The native File menu can only service a request while its owner has
     // focus. Switching applications briefly must not discard the selection.
     let foregroundTicks = 0;
@@ -222,42 +204,11 @@ export function setSplit(direction, chat = null) {
     };
     timeout = setTimeout(checkOpening, 1000);
   } else {
+    send('revealed', childId);
     deliverSelection();
   }
   onChange();
-}
-
-// The header is fixed inside body, while the native desktop work area can
-// request 100vw. Limit the shell and its main column in their own zoom units.
-// Never constrain the transcript itself, whose natural height drives scrolling.
-const appliedWidths = new WeakMap();
-function fitChildShell(header, stage) {
-  if (!isRight() || !header || viewportWidth === 1) return;
-  const w = viewWidth();
-  const boxes = new Set();
-  for (const first of [header.parentElement, stage?.parentElement]) {
-    for (let box = first; box && box !== document.body; box = box.parentElement) {
-      if (box === document.documentElement || box === stage) break;
-      if (box.offsetWidth > 0 && box.offsetHeight > 0) boxes.add(box);
-    }
-  }
-  const sizes = [];
-  for (const box of boxes) {
-    const b = box.getBoundingClientRect();
-    const scale = boxZoom(box, b);
-    if (scale < .2 || scale > 5) continue;
-    const previous = appliedWidths.get(box);
-    if (previous && previous.w === w && Math.abs(previous.scale - scale) < .01 &&
-        box.hasAttribute('data-local-pane-bound') && box.style.getPropertyValue('--local-bound-w')) continue;
-    appliedWidths.set(box, { w, scale });
-    sizes.push([box, Math.max(1, Math.round(w / scale))]);
-  }
-  for (const [box, width] of sizes) {
-    box.toggleAttribute('data-local-pane-bound', true);
-    if (box.style.getPropertyValue('--local-bound-w') !== width + 'px') {
-      box.style.setProperty('--local-bound-w', width + 'px');
-    }
-  }
+  return openedDirectly;
 }
 
 function releaseUpper(stage) {
@@ -280,7 +231,6 @@ function fitUpper(stage, bottom) {
 }
 
 export function reproportion(header, stage) {
-  if (isRight()) return fitChildShell(header, stage);
   if (!open) return;
   let container = header?.parentElement;
   while (container && container.getBoundingClientRect().width < 1) container = container.parentElement;
@@ -292,9 +242,6 @@ export function reproportion(header, stage) {
     dimensions = null;
   }
   const total = window.innerWidth;
-  const bar = header.getBoundingClientRect();
-  const top = bar.top;
-  const height = window.innerHeight - top;
   const stacked = axis === 'rows';
   const narrow = !stacked && total < 1110;
   if (root.dataset.localSplitMain !== axis) root.dataset.localSplitMain = axis;
@@ -302,6 +249,10 @@ export function reproportion(header, stage) {
   if (document.documentElement.dataset.chatPaired !== state) {
     document.documentElement.dataset.chatPaired = state;
   }
+  const bar = header.getBoundingClientRect();
+  const top = Math.max(0, bar.top);
+  const height = window.innerHeight - top;
+  if (bar.width < 1 || height < 1) return;
   const side = Math.max(0, bar.left);
   const available = Math.max(grip, stacked ? height : total - side);
   const low = Math.min((available - grip) / 2,
@@ -341,7 +292,6 @@ export function reproportion(header, stage) {
   slot.dataset.rw = String(paneWidth / total);
   slot.dataset.rh = String((stacked ? size : height) / (top + height));
   slot.dataset.inset = String(top / (top + height));
-  sendViewport();
   notifyWindow();
   // Non-inheriting CSS properties keep this change local to the shell boxes.
   for (const box of [root, header, body]) {
@@ -389,8 +339,9 @@ function childPreview(coordinate, stacked) {
     return;
   }
   const h = window.innerHeight - childHeader;
-  displayGuide(stacked, stacked ? childHeader + coordinate * h : coordinate * viewWidth(),
-    stacked ? 0 : childHeader, stacked ? viewWidth() : h);
+  const width = window.innerWidth;
+  displayGuide(stacked, stacked ? childHeader + coordinate * h : coordinate * width,
+    stacked ? 0 : childHeader, stacked ? width : h);
 }
 
 function renderDrag() {
@@ -626,7 +577,7 @@ const rowKeySelector = '[data-sidebar-chatgpt-conversation-key]';
 function reference(row) {
   const key = row.closest(rowKeySelector)?.getAttribute('data-sidebar-chatgpt-conversation-key') ||
     row.closest('[data-sidebar-archive-chatgpt-id]')?.getAttribute('data-sidebar-archive-chatgpt-id');
-  const name = (row.getAttribute('aria-label') || row.innerText || '').trim();
+  const name = (row.getAttribute('aria-label') || row.textContent || '').trim();
   return { key, name };
 }
 
@@ -656,11 +607,15 @@ async function chooseConversation(selected) {
     if (!sidebar || !document.documentElement.hasAttribute('data-local-pick-chat')) {
       if (i % 7 === 0) showRightList(true);
     } else {
-      const rows = [...sidebar.querySelectorAll(rowSelector)];
       if (sidebar.querySelector(rowKeySelector) || sidebar.querySelector('[role="listitem"]')) searches++;
-      let match = selected.key && rows.find(row => reference(row).key === selected.key);
-      if (!match && !selected.key) {
-        const same = rows.filter(row => reference(row).name === selected.name);
+      let match;
+      if (selected.key) {
+        const key = CSS.escape(selected.key);
+        const keyed = sidebar.querySelector(
+          `[data-sidebar-chatgpt-conversation-key="${key}"], [data-sidebar-archive-chatgpt-id="${key}"]`);
+        match = keyed?.matches(rowSelector) ? keyed : keyed?.querySelector(rowSelector);
+      } else {
+        const same = [...sidebar.querySelectorAll(rowSelector)].filter(row => reference(row).name === selected.name);
         if (same.length === 1) match = same[0];
       }
       if (match) {
@@ -694,7 +649,9 @@ channel.onmessage = event => {
     clearTimeout(timeout);
     slot.textContent = '';
     send('embed', from);
-    sendViewport();
+    // A newer selection can arrive while the first window is loading.
+    if (selectedChat === directlyOpenedChat) selectedChat = null;
+    directlyOpenedChat = null;
     deliverSelection();
   } else if (type === 'embed' && !parentId && !open) {
     parentId = from;
@@ -703,8 +660,9 @@ channel.onmessage = event => {
     showRightList(false);
   } else if ((type === 'pick-on' || type === 'pick-off') && parentId && from === parentId) {
     chooseButton(type === 'pick-on');
-  } else if (type === 'viewport' && parentId && from === parentId) {
-    setViewport(event.data.width);
+  } else if ((type === 'folded' || type === 'revealed') && parentId && from === parentId) {
+    document.documentElement.toggleAttribute('data-local-pane-folded', type === 'folded');
+    onChange();
   } else if (type === 'guide' && parentId && from === parentId) {
     childPreview(event.data.fraction, !!event.data.stacked);
   } else if (type === 'choose' && parentId && from === parentId && selection) {

@@ -27,6 +27,9 @@ function loadBridge(overrides = {}) {
   const modules = {
     './.vite/build/early-bootstrap.js': {},
     electron: { app },
+    './chat-pane-navigator-window-placement.cjs': {
+      rememberPrimary: () => ({ track() {}, hasPrimary: () => false }),
+    },
     'node:path': {
       join: (...parts) => parts.join('/'),
       isAbsolute: value => value.startsWith('/'),
