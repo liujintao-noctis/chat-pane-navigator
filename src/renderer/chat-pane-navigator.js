@@ -937,6 +937,9 @@ class Directory {
     this.mark(id);
     // Keep the selected target until navigation finishes in a floating rail.
     const hideAfter = this.floating;
+    // Paint the selection before a far seek can make Chromium lay out a new
+    // reply. In a burst of requests, let only the latest selection seek.
+    await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
     for (let i = 0; i < 42 && this.job === job && !this.signal.aborted; i++) {
       const entry = this.byId.get(id) || initial;
       const target = liveTarget(entry);
