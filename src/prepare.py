@@ -25,7 +25,7 @@ ELECTRON_ENTRIES = (
 RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
-    "editor-fonts.js",
+    "editor-fonts.js", "conversation-math.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
 NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
@@ -35,6 +35,9 @@ EDITOR_FONT_READY = (
     b"(null==(e=document.fonts)?void 0:e.ready)&&document.fonts.ready.then("
     b'()=>{this.viewState.mustMeasureContent="refresh",this.requestMeasure()})'
 )
+REPLY_MATH_ASSET = "897833.49f453380e.js"
+REPLY_MATH_DIGEST = "7f0be053ee4c1887c9ca3b56f5dc029f642368926bdee5eb8925ede7d16621c0"
+REPLY_MATH_RENDER = b"N.default.renderToString(T,"
 
 
 class ArchiveError(ValueError):
@@ -118,16 +121,28 @@ def build(source, destination, archive, assets):
         for name in RENDERER_FILES:
             register(injected, name, assets[f"renderer/{name}"])
 
-        # This packaged editor reads fonts.ready synchronously in every constructor.
-        # Patch the measured bundle only, leaving other builds on their native path.
         modules = web_assets.get("async", {}).get("files", {})
-        editor = modules.get(CODEMIRROR_ASSET)
-        if editor and not editor.get("unpacked"):
-            original = read_entry(source, start, size, editor)
-            if sha256(original).hexdigest() == CODEMIRROR_DIGEST and original.count(EDITOR_FONT_READY) == 1:
-                editor_import = b'import { refreshEditorFonts } from "../chat-pane-navigator/editor-fonts.js";\n'
-                patched = original.replace(EDITOR_FONT_READY, b"refreshEditorFonts(this)", 1)
-                register(modules, CODEMIRROR_ASSET, editor_import + patched)
+
+        def recognized_module(name, digest):
+            entry = modules.get(name)
+            if not entry or entry.get("unpacked"):
+                return b""
+            data = read_entry(source, start, size, entry)
+            return data if sha256(data).hexdigest() == digest else b""
+
+        # This packaged editor reads fonts.ready synchronously in every constructor.
+        editor = recognized_module(CODEMIRROR_ASSET, CODEMIRROR_DIGEST)
+        if editor.count(EDITOR_FONT_READY) == 1:
+            editor_import = b'import { refreshEditorFonts } from "../chat-pane-navigator/editor-fonts.js";\n'
+            patched = editor.replace(EDITOR_FONT_READY, b"refreshEditorFonts(this)", 1)
+            register(modules, CODEMIRROR_ASSET, editor_import + patched)
+
+        # Scope MathML output to this Markdown renderer's formula calls.
+        reply_math = recognized_module(REPLY_MATH_ASSET, REPLY_MATH_DIGEST)
+        if reply_math.count(REPLY_MATH_RENDER) == 2:
+            math_import = b'import { renderConversationMath } from "../chat-pane-navigator/conversation-math.js";\n'
+            patched = reply_math.replace(REPLY_MATH_RENDER, b"renderConversationMath(N.default,T,")
+            register(modules, REPLY_MATH_ASSET, math_import + patched)
 
         base = f"/assets/{RENDERER_DIR}"
         include = (

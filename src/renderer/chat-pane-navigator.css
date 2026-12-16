@@ -51,6 +51,9 @@ html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-cont
     content-visibility: auto;
     contain-intrinsic-block-size: auto 1.85em;
 }
+.thread-scroll-container .conversation-mathml > math {
+    font-family: "STIX Two Math", "Latin Modern Math", "DejaVu Math TeX Gyre", math;
+}
 .thread-scroll-container :is(.markdown, [data-virtualized-turn-content]) > pre:not(:focus-within) {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 6em;

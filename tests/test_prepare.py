@@ -133,6 +133,27 @@ class OverlayTests(unittest.TestCase):
                     self.assertEqual(sha256(editor).hexdigest(), entry['integrity']['hash'])
                 self.assertEqual(source, package.read_bytes())
 
+    def test_math_patch_targets_the_recognized_markdown_renderer(self):
+        path = f"webview/assets/async/{prepare.REPLY_MATH_ASSET}"
+        call = prepare.REPLY_MATH_RENDER + b"options)"
+        original = call + b";" + call
+        source = fixture_archive({
+            "webview/index.html": b"<html><body></body></html>",
+            path: original,
+            "webview/assets/async/katex.js": b"// generic library",
+        })
+        package = self.system / "webview.asar"
+        package.write_bytes(source)
+        digest = sha256(original).hexdigest()
+        with patch.object(prepare, "REPLY_MATH_DIGEST", digest):
+            overlay = self.build()
+        renderer, _ = self.read(overlay, "webview.asar", path)
+        self.assertEqual(2, renderer.count(b"renderConversationMath(N.default,T,"))
+        self.assertIn(b"../chat-pane-navigator/conversation-math.js", renderer)
+        katex, _ = self.read(overlay, "webview.asar", "webview/assets/async/katex.js")
+        self.assertEqual(b"// generic library", katex)
+        self.assertEqual(source, package.read_bytes())
+
     def test_failed_webview_build_publishes_no_incomplete_installation(self):
         broken = fixture_archive({
             "webview/index.html": b"unrecognized document",
