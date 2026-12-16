@@ -120,6 +120,36 @@ export function orientation() {
   return open ? axis : null;
 }
 
+export function hasSecondaryChat() {
+  return !!childId;
+}
+
+export function releaseSecondaryChat() {
+  if (childId) send('release', childId);
+}
+
+function forgetSecondaryChat(id) {
+  if (!childId || id !== childId) return;
+  close();
+  childId = '';
+}
+
+window.addEventListener('secondary-chat-peer-closed', event => forgetSecondaryChat(event.detail));
+
+function canReleaseChat() {
+  const active = node => !node.closest('[hidden], [inert], [data-app-shell-active-page="false"]');
+  const composer = ':is([data-pip-obstacle="thread-footer"], [data-composer-input])';
+  const editors = document.querySelectorAll(
+    `${composer} :is([contenteditable="true"], textarea:not([readonly])), textarea[data-pending-input-initialized]`);
+  if (Array.from(editors).some(editor => active(editor) &&
+      (editor.value ?? editor.textContent).trim())) return false;
+  const attachments = document.querySelectorAll('[data-composer-attachments-row]');
+  if (Array.from(attachments).some(row => active(row) && row.childElementCount)) return false;
+  const buttons = document.querySelectorAll(`${composer} button[aria-label]`);
+  return !Array.from(buttons).some(button => active(button) &&
+    /^(停止(生成|回复|回答|响应|听写|录音)?|Stop( generating| generation| response| streaming| dictation| recording)?)$/i.test(button.getAttribute('aria-label')));
+}
+
 // Activate the desktop's own File > New Window command. Restrict the lookup
 // to native menu items, never links or buttons inside the conversation.
 async function openSecondWindow(sequence) {
@@ -655,6 +685,7 @@ channel.onmessage = event => {
     deliverSelection();
   } else if (type === 'embed' && !parentId && !open) {
     parentId = from;
+    document.documentElement.dataset.localChatViewId = viewId;
     document.documentElement.dataset.localChatChild = parentId;
     notifyWindow();
     showRightList(false);
@@ -667,6 +698,9 @@ channel.onmessage = event => {
     childPreview(event.data.fraction, !!event.data.stacked);
   } else if (type === 'choose' && parentId && from === parentId && selection) {
     chooseConversation(selection);
+  } else if (type === 'release' && parentId && from === parentId) {
+    if (canReleaseChat()) window.dispatchEvent(new Event('secondary-chat-release'));
+    else send('release-declined', parentId);
   } else if (from === childId) {
     if (type === 'start-pick') setPicking(true);
     if (type === 'stop-pick') setPicking(false);
@@ -674,10 +708,8 @@ channel.onmessage = event => {
     if (type === 'focus') updateFocus(true);
     if (type === 'collapse') close();
     if (type === 'not-found') announce('第二栏暂未加载该会话，可在“选择对话”中打开');
-    if (type === 'closed') {
-      close();
-      childId = '';
-    }
+    if (type === 'release-declined') announce('副窗仍有草稿、附件或正在生成的回复，已保留窗口');
+    if (type === 'closed') forgetSecondaryChat(from);
   }
 };
 document.addEventListener('pointerdown', event => {

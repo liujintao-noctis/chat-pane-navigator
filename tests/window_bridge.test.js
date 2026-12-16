@@ -8,6 +8,7 @@ const bridge = readFileSync(new URL('../src/electron/main.cjs', import.meta.url)
 const preload = readFileSync(new URL('../src/electron/preload.cjs', import.meta.url), 'utf8');
 const channel = 'chat-pane-navigator-geometry-v1';
 const pairId = '01234567-89ab-cdef-0123-456789abcdef';
+const childViewId = 'fedcba98-7654-3210-fedc-ba9876543210';
 const source = '/worktrees/chat-pane-navigator/src';
 const profile = '/local-data/chatgpt-app-secondary';
 
@@ -63,9 +64,13 @@ function loadBridge(overrides = {}) {
     wc.mainFrame = {};
     wc.ipc = new EventEmitter();
     wc.getURL = () => url;
+    win.notifications = [];
+    wc.send = (...args) => win.notifications.push(args);
     win.webContents = wc;
     win.isDestroyed = () => false;
     win.getNativeWindowHandle = () => ({ readUInt32LE: () => id });
+    win.closeRequests = 0;
+    win.close = () => { win.closeRequests++; };
     app.emit('browser-window-created', {}, win);
     win.send = (side, shape, frame = wc.mainFrame) =>
       wc.ipc.emit(channel, { sender: wc, senderFrame: frame }, pairId, side, shape);
@@ -81,7 +86,7 @@ test('paired windows use the migrated helper path and one namespaced preload', (
   const shape = [0.5, 0.9, 0.1, 0, 1];
   host.send('host', shape);
   assert.equal(requests.length, 0);
-  child.send('child');
+  child.send('child', childViewId);
   assert.equal(sessions.length, 1);
   assert.equal(sessions[0].filePath, '/installed/app.asar/chat-pane-navigator-preload.cjs');
   assert.equal(requests.length, 1);
@@ -97,8 +102,28 @@ test('other origins, frames and malformed window sizes do not start the helper',
   window(12, 'https://example.invalid/index.html').send('host', [0.5, 0.9, 0.1, 0, 1]);
   window(13).send('host', [0.5, 0.9, 0.1, 0, 1], {});
   window(14).send('host', [1.5, 0.9, 0.1, 0, 1]);
-  window(34).send('child');
+  window(34).send('child', childViewId);
   assert.deepEqual(requests, []);
+});
+
+test('only the paired child may request its native close and cleanup waits for completion', () => {
+  const { requests, window } = loadBridge();
+  const host = window(12);
+  const child = window(34, 'app://-/detached-window.html#chat');
+  const other = window(56);
+  host.send('host', [0.5, 0.9, 0.1, 0, 0]);
+  child.send('child', childViewId);
+  host.send('release');
+  other.send('release');
+  child.send('release', undefined, {});
+  assert.equal(child.closeRequests, 0);
+  child.send('release');
+  assert.equal(child.closeRequests, 1);
+  assert.equal(requests[0].ended, false);
+  assert.deepEqual(host.notifications, []);
+  child.emit('closed');
+  assert.equal(requests[0].ended, true);
+  assert.deepEqual(host.notifications, [['chat-pane-navigator-peer-closed-v1', pairId, childViewId]]);
 });
 
 test('the window hooks are scoped to the independent profile', () => {
@@ -119,7 +144,7 @@ test('preload sends each changed geometry once from the main app frame', () => {
     location: { protocol: 'app:', host: '-', pathname: '/index.html' },
     document: { documentElement: { dataset: {} }, getElementById: () => slot },
     window: { addEventListener: (event, fn) => listeners.set(event, fn) },
-    require: () => ({ ipcRenderer: { send: (...values) => sends.push(JSON.stringify(values)) } }),
+    require: () => ({ ipcRenderer: { on() {}, send: (...values) => sends.push(JSON.stringify(values)) } }),
   });
   const update = listeners.get('secondary-chat-layout');
   update();

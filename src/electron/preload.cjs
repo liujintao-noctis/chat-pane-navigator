@@ -1,11 +1,20 @@
 'use strict';
 
-// Isolated, one-way geometry updates from this app's own display layer only.
+// Isolated window coordination for this app's own display layer only.
 // No JS API is exposed to the page or to an embedded browser.
 if (process.isMainFrame && location.protocol === 'app:' && location.host === '-' &&
     ['/index.html', '/detached-window.html'].includes(location.pathname)) {
   const { ipcRenderer } = require('electron');
   const channel = 'chat-pane-navigator-geometry-v1';
+  ipcRenderer.on('chat-pane-navigator-peer-closed-v1', (_event, pair, childViewId) => {
+    if (document.getElementById('secondary-chat-slot')?.dataset.pair === pair) {
+      window.dispatchEvent(new CustomEvent('secondary-chat-peer-closed', { detail: childViewId }));
+    }
+  });
+  window.addEventListener('secondary-chat-release', () => {
+    const pair = document.documentElement.dataset.localChatChild;
+    if (pair) ipcRenderer.send(channel, pair, 'release');
+  });
   // Capture cancellation before any editor/menu shortcuts consume it.
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && (document.getElementById('secondary-chat-divider')?.classList.contains('dragging') ||
@@ -19,7 +28,7 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
   function measure() {
     const peer = document.documentElement.dataset.localChatChild;
     if (peer) {
-      if (last !== peer) ipcRenderer.send(channel, peer, 'child');
+      if (last !== peer) ipcRenderer.send(channel, peer, 'child', document.documentElement.dataset.localChatViewId);
       last = peer;
       return;
     }

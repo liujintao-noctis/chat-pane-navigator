@@ -9,8 +9,10 @@ const { spawn } = require('node:child_process');
 const profile = process.env.CHAT_PANE_NAVIGATOR_PROFILE;
 const source = process.env.CHAT_PANE_NAVIGATOR_SOURCE;
 const channel = 'chat-pane-navigator-geometry-v1';
+const peerClosedChannel = 'chat-pane-navigator-peer-closed-v1';
 const appPages = new Set(['app://-/index.html', 'app://-/detached-window.html']);
 const { rememberPrimary } = require('./chat-pane-navigator-window-placement.cjs');
+const isViewId = value => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
 
 function wireWindows() {
   const sessions = new WeakSet();
@@ -34,28 +36,39 @@ function wireWindows() {
     }
 
     // Only two local window frames may pair. The renderer supplies no XIDs,
-    // file paths, command strings or content. It cannot invoke native actions.
+    // file paths, command strings or content.
     let membership;
-    function leave() {
+    function leave(closed = false) {
       if (!membership) return;
       const { id, pair } = membership;
       membership = undefined;
       if (pairs.get(id) !== pair) return;
       pairs.delete(id);
       pair.worker?.stdin.end();
+      if (closed && pair.child === win && pair.host && !pair.host.isDestroyed()) {
+        pair.host.webContents.send(peerClosedChannel, id, pair.childViewId);
+      }
     }
-    win.once('closed', leave);
+    win.once('closed', () => leave(true));
     wc.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
       if (mainFrame && !sameDocument) leave();
     });
     wc.ipc.on(channel, (event, id, side, shape) => {
       if (event.sender !== wc || !event.senderFrame || event.senderFrame !== wc.mainFrame ||
-          typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id) ||
-          !['host', 'child'].includes(side)) return;
+          !isViewId(id)) return;
       const url = wc.getURL().split(/[?#]/, 1)[0];
       if (!appPages.has(url)) return;
+      if (side === 'release') {
+        const pair = pairs.get(id);
+        // Only the paired secondary window can ask to close itself. Use the
+        // native close path so any existing beforeunload handler still runs.
+        if (pair?.child === win && !win.isDestroyed()) win.close();
+        return;
+      }
+      if (!['host', 'child'].includes(side)) return;
       if (side === 'host' && (!Array.isArray(shape) || shape.length !== 5 ||
           !shape.every(x => Number.isFinite(x) && x >= 0 && x <= 1))) return;
+      if (side === 'child' && !isViewId(shape)) return;
       if (membership && membership.id !== id) leave();
       const pair = pairs.get(id) || {};
       if (pair[side] && pair[side] !== win) return;
@@ -66,7 +79,7 @@ function wireWindows() {
       if (side === 'host') {
         placement.track(win);
         pair.shape = shape;
-      }
+      } else pair.childViewId = shape;
       if (!pair.host || !pair.child || !pair.shape || pair.host.isDestroyed() || pair.child.isDestroyed()) return;
 
       if (!pair.worker) {

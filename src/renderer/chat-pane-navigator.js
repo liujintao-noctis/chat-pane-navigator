@@ -1,5 +1,5 @@
 // Local chat display controls. Read only the rendered conversation and keep its index in memory.
-import { boxZoom, isRight, isSplit, orientation, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
+import { boxZoom, hasSecondaryChat, isRight, isSplit, orientation, releaseSecondaryChat, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
 import { DirectoryList } from './directory-list.js';
 import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
 const contentSelector = '[data-thread-user-message-navigation-content], [class*="transcriptContent-"]';
@@ -93,6 +93,15 @@ function showMenu(buttonNode) {
     }, icon, label, direction ? 'nav-direction' : 'nav-leave');
     item.setAttribute('role', direction ? 'menuitemradio' : 'menuitem');
     if (direction) item.setAttribute('aria-checked', String(direction === current));
+    splitMenu.append(item);
+  }
+  if (hasSecondaryChat()) {
+    const label = '关闭副窗并释放内存';
+    const item = button(label, () => {
+      closeMenu();
+      releaseSecondaryChat();
+    }, 'single', label, 'nav-leave');
+    item.setAttribute('role', 'menuitem');
     splitMenu.append(item);
   }
   if (!splitMenu.isConnected) document.body.append(splitMenu);

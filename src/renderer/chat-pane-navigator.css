@@ -448,7 +448,8 @@ html[data-chat-paired] #secondary-chat-tools button { min-width: 25px; padding-i
     border-radius: 12px;
     padding: 5px;
     box-shadow: 0 8px 28px rgb(0 0 0 / .2);
-    min-width: 152px;
+    width: 192px;
+    max-width: calc(100vw - 8px);
     z-index: 45;
 }
 #secondary-split-menu button {
