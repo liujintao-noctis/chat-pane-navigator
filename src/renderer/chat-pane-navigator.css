@@ -470,6 +470,24 @@ html[data-chat-paired] #secondary-chat-tools:not([data-small]) #secondary-chat-s
 #secondary-chat-tools[data-tiny] { gap: 1px; padding: 0; }
 #secondary-chat-tools[data-tiny] #secondary-chat-split .nav-symbol:last-child { display: none; }
 #secondary-chat-tools[data-tiny] .nav-caption { display: none !important; }
+/* Keep the modal pointer lock out of the transcript's descendants. The
+   shield stays inside the app shell, below the native menu's body portal. */
+body[style*="pointer-events: none"]:has(> [data-radix-popper-content-wrapper] [role="menu"][data-state="open"])
+#root:has([data-local-chat-stage]) {
+    isolation: isolate;
+
+    &::after {
+        content: "";
+        position: fixed;
+        inset: 0;
+        z-index: 2147483647;
+        pointer-events: auto;
+    }
+
+    [data-local-chat-stage] > .thread-scroll-container {
+        pointer-events: auto;
+    }
+}
 [role="menu"] .secondary-chat-command {
     display: flex;
     width: 100%;
