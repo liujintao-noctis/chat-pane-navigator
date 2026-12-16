@@ -121,6 +121,12 @@ DIL_SIZE_SCOPE = b'"main .thread-scroll-container [data-dil-response]"'
 POPOVER_SIZE_ASSET = "785732.ecbab5eec2.js"
 POPOVER_SIZE_DIGEST = "fe1a68eb16b647c5affffbddddf2470e3bfbb4abe2f7e2275f8d57f2796ffa51"
 POPOVER_SIZE_READ = b"()=>{if(e){n({width:e.offsetWidth,height:e.offsetHeight});let t=new ResizeObserver(t=>"
+MENU_PRESENCE_REF = b"if(e){let t=getComputedStyle(e);a.current=t,d.current=p(t)}else a.current=null;n(e)"
+MENU_PRESENCE_INIT = (
+    b"if(e){let t=getComputedStyle(e);a.current=t;"
+    b'd.current=e.hasAttribute("data-radix-menu-content")&&e.getAttribute("data-state")==="open"'
+    b'&&e.style.animationName==="none"?"none":p(t)}else a.current=null;n(e)'
+)
 DIL_RESPONSIVE_ASSET = "512623.49fc04485c.js"
 DIL_RESPONSIVE_DIGEST = "d96549c537f2f04376b1b896da8605710faf6202c6a468d51d77d4fc9f707dbf"
 DIL_RESPONSIVE_INIT = (
@@ -313,13 +319,22 @@ def build(source, destination, archive, assets):
 
         # Replies already observe the border box of embedded popover controls.
         # Wait for that first notification rather than flushing layout at mount.
-        popover_size = recognized_module(POPOVER_SIZE_ASSET, POPOVER_SIZE_DIGEST)
-        if popover_size.count(POPOVER_SIZE_READ) == 1:
+        popover = recognized_module(POPOVER_SIZE_ASSET, POPOVER_SIZE_DIGEST)
+        updated_popover = popover
+        if popover.count(POPOVER_SIZE_READ) == 1:
             measured = (
                 b"()=>{if(e){if(!e.closest(" + DIL_SIZE_SCOPE + b"))"
                 b"n({width:e.offsetWidth,height:e.offsetHeight});let t=new ResizeObserver(t=>"
             )
-            register(modules, POPOVER_SIZE_ASSET, popover_size.replace(POPOVER_SIZE_READ, measured, 1))
+            updated_popover = updated_popover.replace(POPOVER_SIZE_READ, measured, 1)
+
+        # Radix sets the unpositioned menu's inline animation to none. Recording
+        # that initial value avoids resolving styles during its ref callback.
+        # Keep the live style declaration for the later animation transitions.
+        if popover.count(MENU_PRESENCE_REF) == 1:
+            updated_popover = updated_popover.replace(MENU_PRESENCE_REF, MENU_PRESENCE_INIT, 1)
+        if updated_popover != popover:
+            register(modules, POPOVER_SIZE_ASSET, updated_popover)
 
         # Keep the native breakpoint calculation, reading the first width from
         # the observer callback where the browser has laid out the reply.

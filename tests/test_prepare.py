@@ -215,6 +215,29 @@ class OverlayTests(unittest.TestCase):
                     self.assertIn(b'f?A:(0,n.jsx)("div",{className:"cpn-code-editor-preview",children:A})', updated)
                     self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
 
+    def test_open_menu_presence_uses_inline_none_and_keeps_the_live_styles(self):
+        path = f"webview/assets/async/{prepare.POPOVER_SIZE_ASSET}"
+        original = b"\n".join((prepare.POPOVER_SIZE_READ, prepare.MENU_PRESENCE_REF))
+        package = self.system / "webview.asar"
+        for suffix in (b"", b"\n// different vendor build"):
+            with self.subTest(suffix=suffix):
+                packaged = original + suffix
+                package.write_bytes(fixture_archive({
+                    "webview/index.html": b"<html><body></body></html>",
+                    path: packaged,
+                }))
+                with patch.object(prepare, "POPOVER_SIZE_DIGEST", sha256(original).hexdigest()):
+                    updated, entry = self.read(self.build(), "webview.asar", path)
+                if suffix:
+                    self.assertEqual(packaged, updated)
+                else:
+                    self.assertIn(b'a.current=t;', updated)
+                    self.assertIn(b'e.hasAttribute("data-radix-menu-content")&&e.getAttribute("data-state")==="open"', updated)
+                    self.assertIn(b'e.style.animationName==="none"?"none":p(t)', updated)
+                    self.assertIn(b'else a.current=null;n(e)', updated)
+                    self.assertIn(prepare.DIL_SIZE_SCOPE, updated)
+                    self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
+
     def test_widget_patches_match_the_recognized_resources_and_keep_animation_tail(self):
         cases = (
             (prepare.FLUID_ANIMATION_ASSET, "FLUID_ANIMATION_DIGEST", prepare.FLUID_ANIMATION_PATCH,
