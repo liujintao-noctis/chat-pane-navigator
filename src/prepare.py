@@ -129,6 +129,28 @@ MENU_PRESENCE_INIT = (
 )
 DIL_RESPONSIVE_ASSET = "512623.49fc04485c.js"
 DIL_RESPONSIVE_DIGEST = "d96549c537f2f04376b1b896da8605710faf6202c6a468d51d77d4fc9f707dbf"
+DIL_TEXT_PROPS = (
+    b'},k){let N=null!=f&&Number.isFinite(f)&&f>0?f:void 0;return{className:a.A("TextBase-j7QYeb",e)'
+)
+DIL_TEXT_RENDER = (
+    b"function d(e){let t=(0,i.useRef)(null),n=(0,i.useContext)(l.E),a=(0,i.useContext)(l.q),"
+    b'u={bold:null==e.weight?!0===e.strong||a.bold:"bold"===e.weight||"semibold"===e.weight,'
+    b'italic:"italic"===e.fontStyle||a.italic,strikethrough:"line-through"===e.textDecoration||a.strikethrough,'
+    b'underline:"underline"===e.textDecoration||a.underline},d=e.as;return(0,i.createElement)(d,'
+    b"{...s(e,n),ref:t},(0,i.createElement)(l.o,{host:t,...u}),(0,r.jsx)(l.q.Provider,"
+    b'{value:u,children:o.M(e.children,{reveal:"shimmer-text"!==e["data-d-component"]})}))}'
+)
+DIL_TEXT_RENDER_PATCH = (
+    b"const cpnEmphasis=Array.from({length:16},(_,mask)=>Object.freeze("
+    b"{bold:!!(mask&1),italic:!!(mask&2),strikethrough:!!(mask&4),underline:!!(mask&8)}));"
+    b"function d(e){let t=(0,i.useRef)(null),n=(0,i.useContext)(l.E),a=(0,i.useContext)(l.q);"
+    b'const bold=null==e.weight?!0===e.strong||a.bold:"bold"===e.weight||"semibold"===e.weight,'
+    b'italic="italic"===e.fontStyle||a.italic,strikethrough="line-through"===e.textDecoration||a.strikethrough,'
+    b'underline="underline"===e.textDecoration||a.underline,'
+    b"u=cpnEmphasis[(bold?1:0)|(italic?2:0)|(strikethrough?4:0)|(underline?8:0)];"
+    b"return(0,r.jsxs)(e.as,s(e,n,t,[(0,r.jsx)(l.o,{host:t,...u}),(0,r.jsx)(l.q.Provider,"
+    b'{value:u,children:o.M(e.children,{reveal:"shimmer-text"!==e["data-d-component"]})})]))}'
+)
 DIL_RESPONSIVE_INIT = (
     b"[o,u]=(0,r.useState)(()=>l(i(e,{fallbackToWindow:n})));"
     b"return(0,r.useLayoutEffect)(()=>{if(!a||!e)return;"
@@ -336,9 +358,20 @@ def build(source, destination, archive, assets):
         if updated_popover != popover:
             register(modules, POPOVER_SIZE_ASSET, updated_popover)
 
+        responsive = recognized_module(DIL_RESPONSIVE_ASSET, DIL_RESPONSIVE_DIGEST)
+        original_responsive = responsive
+        # Pass the text attributes directly to JSX and keep the descendant
+        # formatting context stable while its four boolean values are equal.
+        if responsive.count(DIL_TEXT_PROPS) == responsive.count(DIL_TEXT_RENDER) == 1:
+            props = DIL_TEXT_PROPS.replace(b"},k)", b"},k,ref,children)").replace(
+                b"return{className:", b"return{ref,children,className:",
+            )
+            responsive = responsive.replace(DIL_TEXT_PROPS, props, 1).replace(
+                DIL_TEXT_RENDER, DIL_TEXT_RENDER_PATCH, 1,
+            )
+
         # Keep the native breakpoint calculation, reading the first width from
         # the observer callback where the browser has laid out the reply.
-        responsive = recognized_module(DIL_RESPONSIVE_ASSET, DIL_RESPONSIVE_DIGEST)
         if responsive.count(DIL_RESPONSIVE_INIT) == responsive.count(DIL_RESPONSIVE_OBSERVER) == 1:
             init = (
                 b"[o,u]=(0,r.useState)(()=>l(i(e,{fallbackToWindow:n}))),"
@@ -356,6 +389,7 @@ def build(source, destination, archive, assets):
             responsive = responsive.replace(DIL_RESPONSIVE_INIT, init, 1).replace(
                 DIL_RESPONSIVE_OBSERVER, observer, 1,
             )
+        if responsive != original_responsive:
             register(modules, DIL_RESPONSIVE_ASSET, responsive)
 
         base = f"/assets/{RENDERER_DIR}"

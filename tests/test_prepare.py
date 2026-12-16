@@ -238,6 +238,32 @@ class OverlayTests(unittest.TestCase):
                     self.assertIn(prepare.DIL_SIZE_SCOPE, updated)
                     self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
 
+    def test_text_render_and_attribute_builder_are_patched_together(self):
+        path = f"webview/assets/async/{prepare.DIL_RESPONSIVE_ASSET}"
+        original = prepare.DIL_TEXT_PROPS + b"\n" + prepare.DIL_TEXT_RENDER
+        digest = sha256(original).hexdigest()
+        package = self.system / "webview.asar"
+        cases = (
+            (original, digest, True),
+            (original + b"\n// different native build", digest, False),
+            (prepare.DIL_TEXT_RENDER, sha256(prepare.DIL_TEXT_RENDER).hexdigest(), False),
+        )
+        for packaged, expected_digest, applies in cases:
+            with self.subTest(size=len(packaged), applies=applies):
+                package.write_bytes(fixture_archive({
+                    "webview/index.html": b"<html><body></body></html>",
+                    path: packaged,
+                }))
+                with patch.object(prepare, "DIL_RESPONSIVE_DIGEST", expected_digest):
+                    updated, entry = self.read(self.build(), "webview.asar", path)
+                if applies:
+                    self.assertIn(b"k,ref,children)", updated)
+                    self.assertIn(b"return{ref,children,className:", updated)
+                    self.assertIn(b"(0,r.jsxs)(e.as,s(e,n,t,[", updated)
+                    self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
+                else:
+                    self.assertEqual(packaged, updated)
+
     def test_widget_patches_match_the_recognized_resources_and_keep_animation_tail(self):
         cases = (
             (prepare.FLUID_ANIMATION_ASSET, "FLUID_ANIMATION_DIGEST", prepare.FLUID_ANIMATION_PATCH,
