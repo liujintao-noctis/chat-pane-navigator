@@ -38,6 +38,7 @@ const grip = 10;
 let dimensions;
 let drag;
 let childHeader = 0;
+let panePublishFrame = null;
 
 // Never derive the next width from the previous rounded width. Native CSS
 // zoom is invariant under reflow, unlike a fractional rect / integer offset.
@@ -87,6 +88,7 @@ function updateFocus(right) {
 }
 
 function removeSpace() {
+  cancelPanePublish();
   if (!root) return;
   root.removeAttribute('data-local-split-main');
   root.style.removeProperty('--pane-space');
@@ -94,6 +96,11 @@ function removeSpace() {
   dimensions?.body?.style.removeProperty('--pane-space');
   releaseUpper(dimensions?.stage);
   root = dimensions = null;
+}
+
+function cancelPanePublish() {
+  if (panePublishFrame !== null) cancelAnimationFrame(panePublishFrame);
+  panePublishFrame = null;
 }
 
 function close() {
@@ -198,6 +205,7 @@ export function setSplit(direction, chat = null, openConversation = null) {
   }
   endDrag(false);
   if (choosing) setPicking(false);
+  if (axis !== direction) cancelPanePublish();
   axis = direction;
   if (chat) selectedChat = chat;
   if (open) {
@@ -300,6 +308,8 @@ export function reproportion(header, stage) {
     if (upper) fitUpper(upper, window.innerHeight - size - grip);
     return;
   }
+  const resize = dimensions && dimensions.stacked === stacked &&
+    (dimensions.total !== total || dimensions.side !== side || dimensions.top !== top || dimensions.height !== height);
   if (dimensions?.stage && dimensions.stage !== upper) releaseUpper(dimensions.stage);
   if (drag) endDrag(false);
   if (dimensions && dimensions.header !== header) dimensions.header.style.removeProperty('--pane-space');
@@ -317,12 +327,21 @@ export function reproportion(header, stage) {
     width: (stacked ? paneWidth : grip) + 'px',
     height: (stacked ? grip : height) + 'px',
   });
-  // Inform the native view before the expensive layout of the transcript.
-  // Fractions are measured against the outer viewport, never the zoomed thread.
-  slot.dataset.rw = String(paneWidth / total);
-  slot.dataset.rh = String((stacked ? size : height) / (top + height));
-  slot.dataset.inset = String(top / (top + height));
-  notifyWindow();
+  const widthFraction = paneWidth / total;
+  const heightFraction = (stacked ? size : height) / (top + height);
+  const retreats = stacked ? heightFraction < Number(slot.dataset.rh) : widthFraction < Number(slot.dataset.rw);
+  const publish = () => {
+    panePublishFrame = null;
+    slot.dataset.rw = String(widthFraction);
+    slot.dataset.rh = String(heightFraction);
+    slot.dataset.inset = String(top / (top + height));
+    notifyWindow();
+  };
+  cancelPanePublish();
+  // Let the primary paint its expanded area before withdrawing the native
+  // pane. Motion toward the primary can still be sent before the reflow.
+  if (resize && childId && retreats) panePublishFrame = requestAnimationFrame(publish);
+  else publish();
   // Non-inheriting CSS properties keep this change local to the shell boxes.
   for (const box of [root, header, body]) {
     if (box) box.style.setProperty('--pane-space', reserve + 'px');
