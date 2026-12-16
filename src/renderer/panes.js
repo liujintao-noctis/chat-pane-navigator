@@ -1,0 +1,762 @@
+// Layout-only coordination between two views of the same local app profile.
+// Only view controls and a sidebar selection travel between the two local views.
+const channel = new BroadcastChannel('chat-pane-navigator-layout');
+const viewId = crypto.randomUUID();
+let parentId = '';
+let childId = '';
+let requested = false;
+let open = false;
+let axis = 'columns';
+const ratios = { columns: .5, rows: .5 };
+let root;
+let timeout;
+let controls;
+let hadThread = false;
+let tipTimer = 0;
+let selectedChat = null;
+let choosing = false;
+let selectionSerial = 0;
+let onChange = () => {};
+let announce = () => {};
+const slot = document.createElement('div');
+slot.id = 'secondary-chat-slot';
+slot.className = 'local-chat-ui';
+slot.setAttribute('role', 'region');
+slot.dataset.pair = viewId;
+slot.setAttribute('aria-label', '第二聊天区');
+slot.hidden = true;
+const separator = document.createElement('div');
+separator.className = 'local-chat-ui';
+separator.id = 'secondary-chat-divider';
+separator.setAttribute('role', 'separator');
+separator.setAttribute('aria-label', '调整两个聊天区宽度');
+separator.setAttribute('aria-orientation', 'vertical');
+separator.tabIndex = 0;
+separator.setAttribute('aria-description', '拖动调整比例，双击恢复均分，按 Esc 取消');
+const grip = 10;
+let dimensions;
+let drag;
+let childHeader = 0;
+let viewportWidth = 1;
+
+// Keep the native viewport stable and adjust only the visible layout box.
+// This avoids recalculating all media queries and font metrics on every split.
+export function viewWidth() {
+  return window.innerWidth * viewportWidth;
+}
+
+// Never derive the next width from the previous rounded width. Native CSS
+// zoom is invariant under reflow, unlike a fractional rect / integer offset.
+export function boxZoom(box, rect) {
+  const measured = rect.width / Math.max(1, box.offsetWidth);
+  const zoom = Number(box.currentCSSZoom);
+  if (zoom > 0 && Math.abs(zoom - measured) < .015) return zoom;
+  return Math.round(measured * 100) / 100 || 1;
+}
+
+function sendViewport() {
+  if (!childId || !dimensions) return;
+  channel.postMessage({ type: 'viewport', from: viewId, to: childId,
+    width: dimensions.stacked ? 1 : Number(slot.dataset.rw) });
+}
+
+function setViewport(width) {
+  if (!Number.isFinite(width) || width <= 0) return;
+  viewportWidth = Math.min(1, width);
+  const clipped = viewportWidth < 1;
+  document.documentElement.toggleAttribute('data-local-fit-width', clipped);
+  if (clipped) {
+    const next = viewportWidth * 100 + 'vw';
+    if (document.body.style.width !== next) document.body.style.setProperty('width', next, 'important');
+  } else {
+    document.body.style.removeProperty('width');
+  }
+  onChange();
+}
+let previewFrame = 0;
+const guide = document.createElement('div');
+guide.className = 'local-chat-ui';
+guide.id = 'secondary-chat-guide';
+guide.setAttribute('aria-hidden', 'true');
+guide.hidden = true;
+separator.hidden = true;
+
+function send(type, target) {
+  channel.postMessage({ type, from: viewId, to: target });
+}
+
+export function isRight() {
+  return !!parentId;
+}
+
+export function isSplit() {
+  return open || isRight();
+}
+
+export function usePanes(callback, notify) {
+  onChange = callback;
+  announce = notify;
+}
+
+function notifyWindow() {
+  window.dispatchEvent(new Event('secondary-chat-layout'));
+}
+
+function updateFocus(right) {
+  const label = right ? '第二聊天区已选中' : '第二聊天区';
+  if (open && slot.getAttribute('aria-label') !== label) {
+    slot.setAttribute('aria-label', label);
+    slot.dataset.selected = right ? '1' : '0';
+    notifyWindow();
+  }
+}
+
+function removeSpace() {
+  if (!root) return;
+  root.removeAttribute('data-local-split-main');
+  root.style.removeProperty('--pane-space');
+  dimensions?.header.style.removeProperty('--pane-space');
+  dimensions?.body?.style.removeProperty('--pane-space');
+  releaseUpper(dimensions?.stage);
+  root = dimensions = null;
+}
+
+function close() {
+  endDrag(false);
+  if (choosing) setPicking(false);
+  open = false;
+  requested = false;
+  selectedChat = null;
+  clearTimeout(timeout);
+  // Keep the native child alive when folded, including its draft and reading position.
+  slot.setAttribute('data-folded', '');
+  slot.setAttribute('aria-label', '分屏已收起');
+  slot.dataset.selected = '0';
+  notifyWindow();
+  separator.hidden = true;
+  removeSpace();
+  document.documentElement.removeAttribute('data-chat-paired');
+  onChange();
+}
+
+export function orientation() {
+  return open ? axis : null;
+}
+
+// Activate the desktop's own File > New Window command. Restrict the lookup
+// to native menu items, never links or buttons inside the conversation.
+async function openSecondWindow(sequence) {
+  const current = () => requested && open && sequence === openingSequence;
+  for (let attempt = 0; attempt < 80 && current(); attempt++) {
+    const trigger = document.getElementById('application-menu-trigger-file-menu');
+    if (document.hasFocus() && trigger) {
+      trigger.click();
+      for (let i = 0; i < 20 && current(); i++) {
+        await new Promise(resolve => setTimeout(resolve, 35));
+        if (!current()) return;
+        const action = [...document.querySelectorAll('#application-menu-content [role="menuitem"], #application-menu-content button')]
+          .find(item => !item.closest('main, #app-shell-sidebar, .local-chat-ui') &&
+            item.getClientRects().length &&
+            /^(新建窗口|New Window)(?:\s|Ctrl|⌘|$)/i.test(
+              (item.getAttribute('aria-label') || item.innerText || '').trim()));
+        if (action) {
+          action.click();
+          return;
+        }
+        if (i === 4 && trigger.getAttribute('aria-expanded') !== 'true') {
+          trigger.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true,
+          }));
+        }
+      }
+      if (current()) {
+        close();
+        announce('找不到“文件”中的新建窗口，请重新打开分屏');
+      }
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+}
+
+let openingSequence = 0;
+export function setSplit(direction, chat = null) {
+  if (isRight()) {
+    send('collapse', parentId);
+    return;
+  }
+  if (!direction) {
+    close();
+    return;
+  }
+  endDrag(false);
+  if (choosing) setPicking(false);
+  axis = direction;
+  if (chat) selectedChat = chat;
+  if (open) {
+    onChange();
+    deliverSelection();
+    return;
+  }
+  open = true;
+  requested = !childId;
+  if (!slot.isConnected) document.body.append(slot, separator);
+  slot.removeAttribute('data-folded');
+  slot.setAttribute('aria-label', '第二聊天区');
+  slot.textContent = childId ? '' : '正在打开第二个聊天区…';
+  slot.hidden = separator.hidden = false;
+  if (requested) {
+    openSecondWindow(++openingSequence);
+    // The native File menu can only service a request while its owner has
+    // focus. Switching applications briefly must not discard the selection.
+    let foregroundTicks = 0;
+    const checkOpening = () => {
+      if (!requested || !open) return;
+      if (document.hasFocus()) foregroundTicks++;
+      if (foregroundTicks >= 20) {
+        close();
+        announce('第二个聊天区未能打开，请重试');
+      } else {
+        timeout = setTimeout(checkOpening, 1000);
+      }
+    };
+    timeout = setTimeout(checkOpening, 1000);
+  } else {
+    deliverSelection();
+  }
+  onChange();
+}
+
+// The header is fixed inside body, while the native desktop work area can
+// request 100vw. Limit the shell and its main column in their own zoom units.
+// Never constrain the transcript itself, whose natural height drives scrolling.
+const appliedWidths = new WeakMap();
+function fitChildShell(header, stage) {
+  if (!isRight() || !header || viewportWidth === 1) return;
+  const w = viewWidth();
+  const boxes = new Set();
+  for (const first of [header.parentElement, stage?.parentElement]) {
+    for (let box = first; box && box !== document.body; box = box.parentElement) {
+      if (box === document.documentElement || box === stage) break;
+      if (box.offsetWidth > 0 && box.offsetHeight > 0) boxes.add(box);
+    }
+  }
+  const sizes = [];
+  for (const box of boxes) {
+    const b = box.getBoundingClientRect();
+    const scale = boxZoom(box, b);
+    if (scale < .2 || scale > 5) continue;
+    const previous = appliedWidths.get(box);
+    if (previous && previous.w === w && Math.abs(previous.scale - scale) < .01 &&
+        box.hasAttribute('data-local-pane-bound') && box.style.getPropertyValue('--local-bound-w')) continue;
+    appliedWidths.set(box, { w, scale });
+    sizes.push([box, Math.max(1, Math.round(w / scale))]);
+  }
+  for (const [box, width] of sizes) {
+    box.toggleAttribute('data-local-pane-bound', true);
+    if (box.style.getPropertyValue('--local-bound-w') !== width + 'px') {
+      box.style.setProperty('--local-bound-w', width + 'px');
+    }
+  }
+}
+
+function releaseUpper(stage) {
+  if (!stage) return;
+  stage.removeAttribute('data-local-upper');
+  stage.style.removeProperty('--upper-height');
+}
+
+// The desktop may retain inactive pages, so the first main in the DOM is
+// not necessarily the active transcript. Bound the live editor/scroll box
+// directly even when it has a viewport-sized parent.
+function fitUpper(stage, bottom) {
+  if (!stage) return;
+  const area = stage.getBoundingClientRect();
+  if (area.width < 1 || stage.offsetWidth < 1) return;
+  const zoom = boxZoom(stage, area);
+  const limit = Math.max(1, Math.round((bottom - area.top) / zoom)) + 'px';
+  stage.toggleAttribute('data-local-upper', true);
+  if (stage.style.getPropertyValue('--upper-height') !== limit) stage.style.setProperty('--upper-height', limit);
+}
+
+export function reproportion(header, stage) {
+  if (isRight()) return fitChildShell(header, stage);
+  if (!open) return;
+  let container = header?.parentElement;
+  while (container && container.getBoundingClientRect().width < 1) container = container.parentElement;
+  if (!container) return;
+  if (root !== container) {
+    endDrag(false);
+    removeSpace();
+    root = container;
+    dimensions = null;
+  }
+  const total = window.innerWidth;
+  const bar = header.getBoundingClientRect();
+  const top = bar.top;
+  const height = window.innerHeight - top;
+  const stacked = axis === 'rows';
+  const narrow = !stacked && total < 1110;
+  if (root.dataset.localSplitMain !== axis) root.dataset.localSplitMain = axis;
+  const state = narrow ? 'compact' : 'normal';
+  if (document.documentElement.dataset.chatPaired !== state) {
+    document.documentElement.dataset.chatPaired = state;
+  }
+  const side = Math.max(0, bar.left);
+  const available = Math.max(grip, stacked ? height : total - side);
+  const low = Math.min((available - grip) / 2,
+    Math.max(stacked ? 230 : 390, available * .22 - grip / 2));
+  const high = available - grip - low;
+  const size = Math.round(clamp(available * ratios[axis] - grip / 2, low, high));
+  // CSS zoom can differ between the shell and the fixed split controls.
+  const scale = boxZoom(root, root.getBoundingClientRect());
+  const reserve = Math.round((size + grip) / scale);
+  const fingerprint = [axis, total, side, top, height, size, reserve].join('/');
+  const upper = stacked ? stage : null;
+  const body = stacked ? upper?.closest('main') || root.querySelector('main') : null;
+  if (dimensions?.fingerprint === fingerprint && dimensions.header === header &&
+      dimensions.body === body && dimensions.stage === upper) {
+    if (upper) fitUpper(upper, window.innerHeight - size - grip);
+    return;
+  }
+  if (dimensions?.stage && dimensions.stage !== upper) releaseUpper(dimensions.stage);
+  if (drag) endDrag(false);
+  if (dimensions && dimensions.header !== header) dimensions.header.style.removeProperty('--pane-space');
+  if (dimensions?.body && dimensions.body !== body) dimensions.body.style.removeProperty('--pane-space');
+  dimensions = { fingerprint, size, low, high, available, side, top, height, header, body, stage: upper,
+    total, stacked, ratio: (size + grip / 2) / available };
+  const paneTop = stacked ? window.innerHeight - size : top;
+  const paneWidth = stacked ? total - side : size;
+  Object.assign(slot.style, {
+    top: paneTop + 'px', width: paneWidth + 'px', height: (stacked ? size : height) + 'px',
+  });
+  Object.assign(separator.style, {
+    top: (stacked ? paneTop - grip : top) + 'px',
+    right: (stacked ? 0 : size) + 'px',
+    width: (stacked ? paneWidth : grip) + 'px',
+    height: (stacked ? grip : height) + 'px',
+  });
+  // Inform the native view before the expensive layout of the transcript.
+  // Fractions are measured against the outer viewport, never the zoomed thread.
+  slot.dataset.rw = String(paneWidth / total);
+  slot.dataset.rh = String((stacked ? size : height) / (top + height));
+  slot.dataset.inset = String(top / (top + height));
+  sendViewport();
+  notifyWindow();
+  // Non-inheriting CSS properties keep this change local to the shell boxes.
+  for (const box of [root, header, body]) {
+    if (box) box.style.setProperty('--pane-space', reserve + 'px');
+  }
+  if (upper) fitUpper(upper, paneTop - grip);
+  separator.setAttribute('aria-label', stacked ? '调整两个聊天区高度' : '调整两个聊天区宽度');
+  separator.setAttribute('aria-orientation', stacked ? 'horizontal' : 'vertical');
+  separator.setAttribute('aria-valuemin', String(Math.round(100 * (low + grip / 2) / available)));
+  separator.setAttribute('aria-valuemax', String(Math.round(100 * (high + grip / 2) / available)));
+  separator.setAttribute('aria-valuenow', String(Math.round(100 * (1 - dimensions.ratio))));
+}
+
+function clamp(value, low, high) {
+  return Math.max(low, Math.min(high, value));
+}
+
+function changeRatio(value) {
+  ratios[axis] = clamp(value, .22, .78);
+  onChange();
+}
+
+// The embedded chat is a separate native drawing surface. A single DOM
+// overlay cannot cross it. Draw the same narrow guide on both surfaces,
+// using CSS transforms only. Reflow the two long threads once on release.
+function displayGuide(stacked, pos, start, length) {
+  if (!guide.isConnected) document.body.append(guide);
+  const shape = [stacked, start, length].join('/');
+  if (guide.dataset.shape !== shape) {
+    guide.dataset.shape = shape;
+    guide.dataset.axis = stacked ? 'rows' : 'columns';
+    Object.assign(guide.style, {
+      left: (stacked ? start : 0) + 'px', top: (stacked ? 0 : start) + 'px',
+      width: (stacked ? length : 2) + 'px', height: (stacked ? 2 : length) + 'px',
+    });
+  }
+  guide.style.transform = stacked ? 'translate3d(0,' + (pos - 1) + 'px,0)' :
+    'translate3d(' + (pos - 1) + 'px,0,0)';
+  if (guide.hidden) guide.hidden = false;
+}
+
+function childPreview(coordinate, stacked) {
+  if (!Number.isFinite(coordinate)) {
+    guide.hidden = true;
+    return;
+  }
+  const h = window.innerHeight - childHeader;
+  displayGuide(stacked, stacked ? childHeader + coordinate * h : coordinate * viewWidth(),
+    stacked ? 0 : childHeader, stacked ? viewWidth() : h);
+}
+
+function renderDrag() {
+  previewFrame = 0;
+  if (!drag || !drag.moved) return;
+  const { stacked, size, top, side, total, height } = dimensions;
+  const delta = size - drag.next;
+  displayGuide(stacked, (stacked ? top + height : total) - drag.next - grip / 2,
+    stacked ? side : top, stacked ? total - side : height);
+  if (!childId) return;
+  const inside = delta - grip / 2 >= -4;
+  if (inside || drag.inChild) {
+    channel.postMessage({ type: 'guide', from: viewId, to: childId, stacked,
+      fraction: inside ? (delta - grip / 2) / Math.max(1, size) : null });
+    drag.inChild = inside;
+  }
+}
+
+function track(event) {
+  const delta = (dimensions.stacked ? event.clientY : event.clientX) - drag.origin;
+  if (!drag.moved && Math.abs(delta) < 2) return;
+  drag.moved = true;
+  drag.next = Math.round(clamp(dimensions.size - delta, dimensions.low, dimensions.high));
+}
+
+function endDrag(apply, event) {
+  if (!drag || (event && drag.id !== event.pointerId)) return;
+  if (apply && event) track(event);
+  const last = drag;
+  drag = null;
+  cancelAnimationFrame(previewFrame);
+  previewFrame = 0;
+  guide.hidden = true;
+  if (last.inChild && childId) send('guide', childId);
+  separator.classList.remove('dragging');
+  if (document.activeElement === separator) separator.blur();
+  if (separator.hasPointerCapture(last.id)) separator.releasePointerCapture(last.id);
+  if (apply && last.moved && last.next !== dimensions.size) {
+    changeRatio((last.next + grip / 2) / dimensions.available);
+    if (dimensions.header.isConnected) reproportion(dimensions.header, dimensions.stage);
+  }
+}
+
+separator.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || event.button !== 0 || drag || !dimensions || !open) return;
+  event.preventDefault();
+  separator.focus({ preventScroll: true });
+  separator.setPointerCapture(event.pointerId);
+  drag = { id: event.pointerId, origin: dimensions.stacked ? event.clientY : event.clientX,
+    next: dimensions.size, moved: false, inChild: false };
+  separator.classList.add('dragging');
+});
+separator.addEventListener('pointermove', event => {
+  if (event.pointerId !== drag?.id) return;
+  if (!(event.buttons & 1)) return endDrag(true);
+  track(event);
+  if (drag.moved && !previewFrame) previewFrame = requestAnimationFrame(renderDrag);
+});
+separator.addEventListener('pointerup', event => endDrag(true, event));
+separator.addEventListener('pointercancel', event => endDrag(false, event));
+separator.addEventListener('lostpointercapture', event => endDrag(false, event));
+window.addEventListener('blur', () => endDrag(false));
+// X11 can deliver Escape to the descendant beneath the pointer, even with
+// the parent focused. Return only a cancellation signal, never a key event.
+function cancelPreview() {
+  if (isRight() && !guide.hidden) {
+    guide.hidden = true;
+    send('cancel-drag', parentId);
+  } else endDrag(false);
+}
+window.addEventListener('secondary-chat-cancel', cancelPreview);
+window.addEventListener('resize', () => endDrag(false));
+window.addEventListener('keydown', event => {
+  if ((!drag && guide.hidden) || event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopPropagation();
+  cancelPreview();
+}, true);
+separator.addEventListener('dblclick', () => changeRatio(.5));
+separator.addEventListener('keydown', event => {
+  if (!dimensions || drag) return;
+  const arrows = axis === 'rows' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+  if (arrows.includes(event.key)) {
+    changeRatio(dimensions.ratio + (event.key === arrows[0] ? .04 : -.04));
+    event.preventDefault();
+  }
+});
+
+// The user always chooses from the main sidebar. The child can still resolve
+// a conversation key against its own local list while that list stays offscreen.
+function sidebarToggle(visible) {
+  const action = visible ?
+    /^(显示|打开|展开)(侧边栏|侧栏|边栏)|^(Show|Open|Expand) sidebar/i :
+    /^(隐藏|收起|关闭)(侧边栏|侧栏|边栏)|^(Hide|Close|Collapse) sidebar/i;
+  const buttons = [...document.querySelectorAll('#root button[aria-label]')];
+  const toggle = buttons.find(b => !b.closest('main') && action.test(b.getAttribute('aria-label')));
+  if (toggle) toggle.click();
+  return !!toggle;
+}
+
+function showRightList(visible) {
+  if (!isRight()) return;
+  document.documentElement.toggleAttribute('data-local-pick-chat', visible);
+  if (!visible || !document.getElementById('app-shell-sidebar')) sidebarToggle(visible);
+  onChange();
+}
+
+function setPicking(enabled) {
+  if (isRight() || !open || !childId) return;
+  choosing = enabled;
+  const sidebar = document.getElementById('app-shell-sidebar');
+  if (enabled && (!sidebar || sidebar.getBoundingClientRect().width < 90 ||
+                  sidebar.getBoundingClientRect().right < 80)) {
+    sidebarToggle(true);
+  }
+  document.documentElement.toggleAttribute('data-local-choosing', enabled);
+  send(enabled ? 'pick-on' : 'pick-off', childId);
+  if (enabled) announce('在左侧列表选择对话，按 Esc 取消');
+}
+
+function chooseButton(enabled) {
+  choosing = enabled;
+  if (!controls) return;
+  const button = controls.firstChild;
+  const text = enabled ? '取消选择' : '选择对话';
+  if (button.textContent !== text) button.textContent = text;
+  button.setAttribute('aria-label', enabled ? text : '选择第二个对话');
+  button.setAttribute('aria-pressed', String(enabled));
+  button.title = enabled ? '取消选择' : '从左侧列表选择对话';
+}
+
+window.addEventListener('keydown', event => {
+  if (!choosing || event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (isRight()) send('stop-pick', parentId);
+  else setPicking(false);
+}, true);
+
+// The second view is clipped just above its conversation header. Its native
+// tooltip engine still thinks the extra window titlebar is available above it.
+function fitHeaderTips(header) {
+  if (!header?.isConnected || !parentId) return;
+  const bar = header.getBoundingClientRect();
+  const candidates = document.querySelectorAll(
+    '[role="tooltip"], [class*="Tooltip-"][data-side], [data-side][style*="--radix-tooltip"], [data-local-tip]'
+  );
+  const wrappers = new Set();
+  for (const tip of candidates) {
+    const wrapper = tip.closest('[data-radix-popper-content-wrapper]') ||
+      tip.closest('[data-side]') || tip;
+    if (wrappers.has(wrapper) || wrapper.closest('.local-chat-ui')) continue;
+    wrappers.add(wrapper);
+    const bounds = wrapper.getBoundingClientRect();
+    if (bounds.width < 6 || bounds.height < 6) continue;
+    const scale = bounds.height / Math.max(1, wrapper.offsetHeight);
+    const previous = Number(wrapper.dataset.localTip || 0);
+    const naturalTop = bounds.top - previous * scale;
+    const naturalBottom = naturalTop + bounds.height;
+    const clipped = naturalTop < bar.top - 1 && naturalBottom <= bar.bottom + 2 &&
+      naturalBottom > 0 && bounds.height < 160;
+    if (clipped) {
+      const shift = Math.ceil((bar.bottom + 3 - naturalTop) / scale);
+      if (Math.abs(previous - shift) > 1) {
+        wrapper.dataset.localTip = String(shift);
+        wrapper.style.setProperty('--local-tip-y', shift + 'px');
+      }
+    } else if (previous) {
+      wrapper.removeAttribute('data-local-tip');
+      wrapper.style.removeProperty('--local-tip-y');
+    }
+  }
+}
+
+function checkHeaderTips(header) {
+  if (!header?.matches(':hover, :focus-within') && !document.querySelector('[data-local-tip]')) return;
+  fitHeaderTips(header);
+  clearTimeout(tipTimer);
+  tipTimer = setTimeout(() => fitHeaderTips(header), 95);
+}
+
+document.addEventListener('pointerover', event => {
+  if (!isRight()) return;
+  const header = event.target.closest?.('header.shell-header-controls');
+  if (header) {
+    clearTimeout(tipTimer);
+    tipTimer = setTimeout(() => fitHeaderTips(header), 620);
+  }
+}, true);
+
+export function updateRightControls(header, hasThread) {
+  if (!isRight()) return;
+  if (header) childHeader = header.getBoundingClientRect().top;
+  checkHeaderTips(header);
+  if (!controls) {
+    controls = document.createElement('div');
+    controls.id = 'secondary-pane-actions';
+    controls.className = 'local-chat-ui';
+    const choose = document.createElement('button');
+    choose.type = 'button';
+    choose.textContent = '选择对话';
+    choose.setAttribute('aria-label', '选择第二个对话');
+    choose.addEventListener('click', () => {
+      send(choosing ? 'stop-pick' : 'start-pick', parentId);
+    });
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.title = '收起分屏';
+    dismiss.setAttribute('aria-label', dismiss.title);
+    dismiss.textContent = '×';
+    dismiss.addEventListener('click', () => send('collapse', parentId));
+    controls.append(choose, dismiss);
+    document.body.append(controls);
+    chooseButton(choosing);
+  }
+  if (controls.hidden) controls.hidden = false;
+  const hasTitle = header && [...header.querySelectorAll('button')].some(b => {
+    const bounds = b.getBoundingClientRect();
+    return bounds.width > 64 && bounds.left < header.getBoundingClientRect().left + 60;
+  });
+  controls.toggleAttribute('data-empty', !hasThread && !hasTitle);
+  if (!hasThread) controls.style.top = (header ? header.getBoundingClientRect().top + 5 : 47) + 'px';
+  if (hasThread && !hadThread) {
+    showRightList(false);
+  }
+  hadThread = hasThread;
+
+}
+
+const rowSelector = '.sidebar-item[role="button"], button.sidebar-item, a.sidebar-item';
+const rowKeySelector = '[data-sidebar-chatgpt-conversation-key]';
+
+function reference(row) {
+  const key = row.closest(rowKeySelector)?.getAttribute('data-sidebar-chatgpt-conversation-key') ||
+    row.closest('[data-sidebar-archive-chatgpt-id]')?.getAttribute('data-sidebar-archive-chatgpt-id');
+  const name = (row.getAttribute('aria-label') || row.innerText || '').trim();
+  return { key, name };
+}
+
+export function sidebarTarget(target) {
+  if (isRight() || !target.closest?.('#app-shell-sidebar')) return null;
+  const row = target.closest(rowSelector);
+  if (!row) return null;
+  const result = reference(row);
+  if (!result.key && !row.closest('[role="listitem"]')) return null;
+  return result;
+}
+
+function deliverSelection() {
+  if (!selectedChat || !childId) return;
+  channel.postMessage({ type: 'choose', from: viewId, to: childId, selection: selectedChat });
+  selectedChat = null;
+}
+
+async function chooseConversation(selected) {
+  const serial = ++selectionSerial;
+  let scrollArea;
+  // A cold client can show the shell before any history rows are available.
+  // Count search attempts only after the sidebar has rendered real conversations.
+  let searches = 0;
+  for (let i = 0; i < 240 && searches < 56 && serial === selectionSerial; i++) {
+    const sidebar = document.getElementById('app-shell-sidebar');
+    if (!sidebar || !document.documentElement.hasAttribute('data-local-pick-chat')) {
+      if (i % 7 === 0) showRightList(true);
+    } else {
+      const rows = [...sidebar.querySelectorAll(rowSelector)];
+      if (sidebar.querySelector(rowKeySelector) || sidebar.querySelector('[role="listitem"]')) searches++;
+      let match = selected.key && rows.find(row => reference(row).key === selected.key);
+      if (!match && !selected.key) {
+        const same = rows.filter(row => reference(row).name === selected.name);
+        if (same.length === 1) match = same[0];
+      }
+      if (match) {
+        match.click();
+        showRightList(false);
+        return;
+      }
+      if (searches > 5) {
+        scrollArea ||= [...sidebar.querySelectorAll('div,nav')].find(node =>
+          node.scrollHeight > node.clientHeight + 20 && ['auto', 'scroll'].includes(getComputedStyle(node).overflowY));
+        if (scrollArea && i % 2 === 0) {
+          const next = scrollArea.scrollTop + scrollArea.clientHeight * .82;
+          scrollArea.scrollTop = next >= scrollArea.scrollHeight ? 0 : next;
+        }
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  if (serial === selectionSerial) {
+    showRightList(false);
+    send('not-found', parentId);
+  }
+}
+
+channel.onmessage = event => {
+  const { from, to, type, selection } = event.data || {};
+  if (!from || from === viewId || (to && to !== viewId)) return;
+  if (type === 'ready' && requested && open && !childId) {
+    childId = from;
+    requested = false;
+    clearTimeout(timeout);
+    slot.textContent = '';
+    send('embed', from);
+    sendViewport();
+    deliverSelection();
+  } else if (type === 'embed' && !parentId && !open) {
+    parentId = from;
+    document.documentElement.dataset.localChatChild = parentId;
+    notifyWindow();
+    showRightList(false);
+  } else if ((type === 'pick-on' || type === 'pick-off') && parentId && from === parentId) {
+    chooseButton(type === 'pick-on');
+  } else if (type === 'viewport' && parentId && from === parentId) {
+    setViewport(event.data.width);
+  } else if (type === 'guide' && parentId && from === parentId) {
+    childPreview(event.data.fraction, !!event.data.stacked);
+  } else if (type === 'choose' && parentId && from === parentId && selection) {
+    chooseConversation(selection);
+  } else if (from === childId) {
+    if (type === 'start-pick') setPicking(true);
+    if (type === 'stop-pick') setPicking(false);
+    if (type === 'cancel-drag') endDrag(false);
+    if (type === 'focus') updateFocus(true);
+    if (type === 'collapse') close();
+    if (type === 'not-found') announce('第二栏暂未加载该会话，可在“选择对话”中打开');
+    if (type === 'closed') {
+      close();
+      childId = '';
+    }
+  }
+};
+document.addEventListener('pointerdown', event => {
+  if (open) {
+    updateFocus(false);
+    if (choosing && !event.target.closest?.('#app-shell-sidebar')) setPicking(false);
+  }
+  if (!isRight()) return;
+  send('focus', parentId);
+  if (choosing && !event.target.closest?.('#secondary-pane-actions')) send('stop-pick', parentId);
+  if (document.documentElement.hasAttribute('data-local-pick-chat') &&
+      !event.target.closest?.('#secondary-pane-actions, #app-shell-sidebar') &&
+             document.querySelector('main .thread-scroll-container')) {
+    showRightList(false);
+  }
+}, true);
+document.addEventListener('click', event => {
+  if (open && choosing && event.button === 0 &&
+      !event.target.closest?.('[aria-haspopup="menu"], .sidebar-item button')) {
+    const picked = sidebarTarget(event.target);
+    if (picked) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setPicking(false);
+      selectedChat = picked;
+      deliverSelection();
+      return;
+    }
+  }
+  if (isRight() && event.target.closest?.('#app-shell-sidebar .sidebar-item') &&
+      !event.target.closest('[aria-haspopup="menu"]')) {
+    ++selectionSerial;
+    setTimeout(() => showRightList(false), 120);
+  }
+}, true);
+window.addEventListener('pagehide', () => {
+  if (parentId) send('closed', parentId);
+  channel.close();
+});
+send('ready');

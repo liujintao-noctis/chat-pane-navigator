@@ -1,0 +1,50 @@
+# Developer tools and generated files
+node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+coverage/
+build/
+dist/
+*.log
+*.swp
+.idea/
+.vscode/
+.DS_Store
+
+# Installed app resources and machine-specific diagnostics
+*.asar
+*.deb
+*.mcap
+*.db3
+*.sqlite*
+*.dmp
+*.har
+*.profraw
+core
+core.*
+artifacts/
+results/
+cache/
+chat-layout/
+chatgpt-app-secondary/
+desktop/
+codex/
+Profile*/
+
+# Vendor credentials and local account data
+.env
+.env.*
+!.env.example
+.netrc
+.npmrc
+auth.json
+credentials.json
+hosts.yml
+*.pem
+*.key
+Cookies
+Local\ State
+Singleton*

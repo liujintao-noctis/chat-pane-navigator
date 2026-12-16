@@ -1,0 +1,174 @@
+"""Prepare local ASAR overlays from the installed ChatGPT resources."""
+
+from hashlib import sha256
+from pathlib import Path
+import fcntl
+import json
+import os
+import shutil
+import struct
+import sys
+import tempfile
+
+
+SOURCE = Path(__file__).resolve().parent
+SYSTEM_RESOURCES = Path("/usr/lib/chatgpt/resources")
+BOOTSTRAP = ".vite/build/early-bootstrap.js"
+MAIN_ENTRY = "chat-pane-navigator-main.cjs"
+PRELOAD_ENTRY = "chat-pane-navigator-preload.cjs"
+RENDERER_DIR = "chat-pane-navigator"
+RENDERER_FILES = ("chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js")
+ARCHIVES = ("app.asar", "webview.asar")
+
+
+class ArchiveError(ValueError):
+    """The installed archive does not have a layout this release supports."""
+
+
+def read_header(source):
+    raw = source.read(16)
+    if len(raw) != 16:
+        raise ArchiveError("Incomplete ASAR header")
+    marker, length, payload_length, json_length = struct.unpack("<IIII", raw)
+    if (marker != 4 or length > 64 * 1024 * 1024 or payload_length + 4 != length
+            or not 0 <= payload_length - json_length - 4 <= 3):
+        raise ArchiveError("Unsupported ASAR header")
+    return json.loads(source.read(json_length)), 8 + length
+
+
+def write_header(destination, tree):
+    payload = json.dumps(tree, separators=(",", ":"), ensure_ascii=False).encode()
+    padded = payload + b"\0" * (-len(payload) % 4)
+    destination.write(struct.pack("<IIII", 4, len(padded) + 8, len(padded) + 4, len(payload)))
+    destination.write(padded)
+
+
+def read_entry(source, data_start, data_size, entry):
+    if entry.get("unpacked"):
+        raise ArchiveError("Expected a packed ASAR member")
+    offset, size = int(entry["offset"]), int(entry["size"])
+    if offset < 0 or size < 0 or offset + size > data_size:
+        raise ArchiveError("ASAR member is outside the packed data")
+    source.seek(data_start + offset)
+    return source.read(size)
+
+
+def build(source, destination, archive, assets):
+    """Append only the project files and preserve the original packed data."""
+    tree, start = read_header(source)
+    size = source.seek(0, os.SEEK_END) - start
+    if size < 0:
+        raise ArchiveError("Truncated ASAR archive")
+    length = size
+    additions = []
+
+    def register(files, name, data):
+        nonlocal length
+        digest = sha256(data).hexdigest()
+        files[name] = {
+            "offset": str(length),
+            "size": len(data),
+            "integrity": {
+                "algorithm": "SHA256",
+                "hash": digest,
+                "blockSize": 4194304,
+                "blocks": [digest],
+            },
+        }
+        length += len(data)
+        additions.append(data)
+
+    root = tree["files"]
+    if archive == "app.asar":
+        package = json.loads(read_entry(source, start, size, root["package.json"]))
+        if package.get("main") != BOOTSTRAP or package.get("type") == "module":
+            raise ArchiveError("Unexpected ChatGPT desktop entry point")
+        bootstrap = root[".vite"]["files"]["build"]["files"]["early-bootstrap.js"]
+        if "offset" not in bootstrap:
+            raise ArchiveError("Missing packaged ChatGPT desktop entry point")
+        for name, path in ((MAIN_ENTRY, "electron/main.cjs"), (PRELOAD_ENTRY, "electron/preload.cjs")):
+            if name in root:
+                raise ArchiveError(f"ASAR member already exists: {name}")
+            register(root, name, assets[path])
+        package["main"] = MAIN_ENTRY
+        register(root, "package.json", json.dumps(package, ensure_ascii=False).encode())
+    elif archive == "webview.asar":
+        web = root["webview"]["files"]
+        web_assets = web["assets"]["files"]
+        if RENDERER_DIR in web_assets:
+            raise ArchiveError(f"ASAR member already exists: {RENDERER_DIR}")
+        injected = {}
+        web_assets[RENDERER_DIR] = {"files": injected}
+        for name in RENDERER_FILES:
+            register(injected, name, assets[f"renderer/{name}"])
+        base = f"/assets/{RENDERER_DIR}"
+        include = (
+            f'<link rel="stylesheet" href="{base}/chat-pane-navigator.css">'
+            f'<script type="module" src="{base}/chat-pane-navigator.js"></script>'
+        ).encode()
+        for name in ("index.html", "detached-window.html"):
+            if name not in web and name == "detached-window.html":
+                continue
+            page = read_entry(source, start, size, web[name])
+            if page.count(b"</body>") != 1:
+                raise ArchiveError(f"Unexpected ChatGPT page format: {name}")
+            register(web, name, page.replace(b"</body>", include + b"</body>"))
+    else:
+        raise ArchiveError(f"Unexpected archive: {archive}")
+
+    write_header(destination, tree)
+    source.seek(start)
+    shutil.copyfileobj(source, destination, 4 * 1024 * 1024)
+    for blob in additions:
+        destination.write(blob)
+
+
+def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURCE):
+    """Build both overlays in a temporary directory and publish them together."""
+    if cache_root is None:
+        xdg_cache = os.environ.get("XDG_CACHE_HOME")
+        cache_root = (Path(xdg_cache) if xdg_cache else Path.home() / ".cache") / RENDERER_DIR
+    system_resources = Path(system_resources)
+    cache_root = Path(cache_root)
+    source_dir = Path(source_dir)
+    asset_paths = ["electron/main.cjs", "electron/preload.cjs"]
+    asset_paths.extend(f"renderer/{name}" for name in RENDERER_FILES)
+    assets = {name: (source_dir / name).read_bytes() for name in asset_paths}
+    version = sha256(Path(__file__).read_bytes())
+    for name, data in sorted(assets.items()):
+        version.update(name.encode())
+        version.update(sha256(data).digest())
+    for archive in ARCHIVES:
+        info = (system_resources / archive).stat()
+        version.update(str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode())
+    target = cache_root / version.hexdigest()
+    cache_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (cache_root / "prepare.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if all((target / name).is_file() for name in ARCHIVES):
+            return target
+        with tempfile.TemporaryDirectory(dir=cache_root, prefix=".build-") as temp:
+            staging = Path(temp) / "resources"
+            staging.mkdir(mode=0o700)
+            for archive in ARCHIVES:
+                output = staging / archive
+                with (system_resources / archive).open("rb") as source, output.open("wb") as dest:
+                    build(source, dest, archive, assets)
+                    dest.flush()
+                    os.fchmod(dest.fileno(), 0o600)
+                    os.fsync(dest.fileno())
+            staging.rename(target)
+    return target
+
+
+def main():
+    try:
+        print(prepare())
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        print(f"Chat Pane Navigator: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

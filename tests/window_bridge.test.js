@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+const bridge = readFileSync(new URL('../src/electron/main.cjs', import.meta.url), 'utf8');
+const preload = readFileSync(new URL('../src/electron/preload.cjs', import.meta.url), 'utf8');
+const channel = 'chat-pane-navigator-geometry-v1';
+const pairId = '01234567-89ab-cdef-0123-456789abcdef';
+const source = '/worktrees/chat-pane-navigator/src';
+const profile = '/local-data/chatgpt-app-secondary';
+
+function loadBridge(overrides = {}) {
+  const app = new EventEmitter();
+  const sessions = [];
+  const requests = [];
+  const session = { registerPreloadScript: spec => sessions.push(spec) };
+  const environment = {
+    DISPLAY: ':1',
+    CHAT_PANE_NAVIGATOR_PROFILE: profile,
+    CHAT_PANE_NAVIGATOR_SOURCE: source,
+    CODEX_ELECTRON_USER_DATA_PATH: profile + '/desktop',
+    CODEX_HOME: profile + '/codex',
+    ...overrides,
+  };
+  const modules = {
+    './.vite/build/early-bootstrap.js': {},
+    electron: { app },
+    'node:path': {
+      join: (...parts) => parts.join('/'),
+      isAbsolute: value => value.startsWith('/'),
+    },
+    'node:child_process': {
+      spawn(program, args) {
+        const worker = new EventEmitter();
+        worker.stdin = new EventEmitter();
+        worker.stdin.writable = true;
+        const request = { program, args: Array.from(args), messages: [], ended: false };
+        worker.stdin.write = data => request.messages.push(JSON.parse(data));
+        worker.stdin.end = () => { request.ended = true; };
+        requests.push(request);
+        return worker;
+      },
+    },
+  };
+  runInNewContext(bridge, {
+    require(name) {
+      assert.ok(name in modules, name);
+      return modules[name];
+    },
+    __dirname: '/installed/app.asar',
+    process: { platform: 'linux', env: environment },
+  });
+
+  function window(id, url = 'app://-/index.html?mode=chat') {
+    const win = new EventEmitter();
+    const wc = new EventEmitter();
+    wc.session = session;
+    wc.mainFrame = {};
+    wc.ipc = new EventEmitter();
+    wc.getURL = () => url;
+    win.webContents = wc;
+    win.isDestroyed = () => false;
+    win.getNativeWindowHandle = () => ({ readUInt32LE: () => id });
+    app.emit('browser-window-created', {}, win);
+    win.send = (side, shape, frame = wc.mainFrame) =>
+      wc.ipc.emit(channel, { sender: wc, senderFrame: frame }, pairId, side, shape);
+    return win;
+  }
+  return { sessions, requests, window };
+}
+
+test('paired windows use the migrated helper path and one namespaced preload', () => {
+  const { sessions, requests, window } = loadBridge();
+  const host = window(12);
+  const child = window(34, 'app://-/detached-window.html#chat');
+  const shape = [0.5, 0.9, 0.1, 0, 1];
+  host.send('host', shape);
+  assert.equal(requests.length, 0);
+  child.send('child');
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].filePath, '/installed/app.asar/chat-pane-navigator-preload.cjs');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].program, '/usr/bin/python3');
+  assert.deepEqual(requests[0].args, ['-EsB', source + '/split.py', '12', '34']);
+  assert.deepEqual(requests[0].messages, [shape]);
+  child.emit('closed');
+  assert.equal(requests[0].ended, true);
+});
+
+test('other origins, frames and malformed window sizes do not start the helper', () => {
+  const { requests, window } = loadBridge();
+  window(12, 'https://example.invalid/index.html').send('host', [0.5, 0.9, 0.1, 0, 1]);
+  window(13).send('host', [0.5, 0.9, 0.1, 0, 1], {});
+  window(14).send('host', [1.5, 0.9, 0.1, 0, 1]);
+  window(34).send('child');
+  assert.deepEqual(requests, []);
+});
+
+test('the window hooks are scoped to the independent profile', () => {
+  const { sessions, window } = loadBridge({ CODEX_HOME: '/other-profile' });
+  window(12);
+  assert.deepEqual(sessions, []);
+});
+
+test('preload sends each changed geometry once from the main app frame', () => {
+  const slot = {
+    dataset: { pair: pairId, rw: '0.5', rh: '0.9', inset: '0.1', selected: '0' },
+    hasAttribute: () => false,
+  };
+  const listeners = new Map();
+  const sends = [];
+  runInNewContext(preload, {
+    process: { isMainFrame: true },
+    location: { protocol: 'app:', host: '-', pathname: '/index.html' },
+    document: { documentElement: { dataset: {} }, getElementById: () => slot },
+    window: { addEventListener: (event, fn) => listeners.set(event, fn) },
+    require: () => ({ ipcRenderer: { send: (...values) => sends.push(JSON.stringify(values)) } }),
+  });
+  const update = listeners.get('secondary-chat-layout');
+  update();
+  update();
+  slot.dataset.selected = '1';
+  update();
+  assert.deepEqual(sends.map(JSON.parse), [
+    [channel, pairId, 'host', [0.5, 0.9, 0.1, 0, 1]],
+    [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1]],
+  ]);
+});

@@ -1,0 +1,121 @@
+from hashlib import sha256
+from pathlib import Path
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import prepare
+
+
+def fixture_archive(entries):
+    tree = {"files": {}}
+    packed = bytearray()
+    for name, data in entries.items():
+        *parents, leaf = name.split("/")
+        files = tree["files"]
+        for part in parents:
+            files = files.setdefault(part, {"files": {}})["files"]
+        files[leaf] = {"offset": str(len(packed)), "size": len(data)}
+        packed.extend(data)
+    output = io.BytesIO()
+    prepare.write_header(output, tree)
+    output.write(packed)
+    return output.getvalue()
+
+
+class OverlayTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.system = self.root / "system"
+        self.system.mkdir()
+        self.cache = self.root / "cache"
+        self.source = self.root / "source"
+        shutil.copytree(prepare.SOURCE, self.source)
+        self.stock = {
+            "app.asar": fixture_archive({
+                "package.json": json.dumps({"main": prepare.BOOTSTRAP}).encode(),
+                prepare.BOOTSTRAP: b"// packaged bootstrap",
+            }),
+            "webview.asar": fixture_archive({
+                "webview/index.html": b"<html><body><div id='root'></div></body></html>",
+                "webview/detached-window.html": b"<html><body></body></html>",
+                "webview/assets/stock.js": b"// packaged renderer",
+            }),
+        }
+        for name, archive in self.stock.items():
+            (self.system / name).write_bytes(archive)
+
+    def build(self):
+        return prepare.prepare(self.system, self.cache, self.source)
+
+    def read(self, cache, archive, path):
+        with (cache / archive).open("rb") as stream:
+            tree, start = prepare.read_header(stream)
+            member = tree
+            for part in path.split("/"):
+                member = member["files"][part]
+            size = stream.seek(0, io.SEEK_END) - start
+            data = prepare.read_entry(stream, start, size, member)
+        return data, member
+
+    def test_build_keeps_original_data_and_loads_named_entries(self):
+        cache = self.build()
+        package, _ = self.read(cache, "app.asar", "package.json")
+        self.assertEqual(prepare.MAIN_ENTRY, json.loads(package)["main"])
+        bootstrap, _ = self.read(cache, "app.asar", prepare.BOOTSTRAP)
+        self.assertEqual(b"// packaged bootstrap", bootstrap)
+        preload, entry = self.read(cache, "app.asar", prepare.PRELOAD_ENTRY)
+        self.assertEqual((self.source / "electron/preload.cjs").read_bytes(), preload)
+        self.assertEqual(sha256(preload).hexdigest(), entry["integrity"]["hash"])
+        for page in ("index.html", "detached-window.html"):
+            html, _ = self.read(cache, "webview.asar", f"webview/{page}")
+            self.assertEqual(1, html.count(b"/assets/chat-pane-navigator/chat-pane-navigator.js"))
+            self.assertIn(b"/assets/chat-pane-navigator/chat-pane-navigator.css", html)
+        for asset in prepare.RENDERER_FILES:
+            data, _ = self.read(cache, "webview.asar", f"webview/assets/{prepare.RENDERER_DIR}/{asset}")
+            self.assertEqual((self.source / "renderer" / asset).read_bytes(), data)
+        for name, original in self.stock.items():
+            self.assertEqual(original, (self.system / name).read_bytes())
+            _, source_start = prepare.read_header(io.BytesIO(original))
+            derivative = (cache / name).read_bytes()
+            _, cache_start = prepare.read_header(io.BytesIO(derivative))
+            self.assertTrue(derivative[cache_start:].startswith(original[source_start:]))
+
+    def test_existing_cache_is_reused_and_source_change_gets_a_new_pair(self):
+        first = self.build()
+        self.assertEqual(first, self.build())
+        self.assertTrue(all((first / name).stat().st_mode & 0o077 == 0 for name in prepare.ARCHIVES))
+        css = self.source / "renderer" / "chat-pane-navigator.css"
+        css.write_bytes(css.read_bytes() + b"\n/* test change */\n")
+        second = self.build()
+        self.assertNotEqual(first, second)
+        self.assertTrue(all((first / name).is_file() for name in prepare.ARCHIVES))
+        current, _ = self.read(second, "webview.asar", f"webview/assets/{prepare.RENDERER_DIR}/{css.name}")
+        self.assertTrue(current.endswith(b"/* test change */\n"))
+
+    def test_failed_webview_build_publishes_no_incomplete_installation(self):
+        broken = fixture_archive({
+            "webview/index.html": b"unrecognized document",
+            "webview/assets/stock.js": b"",
+        })
+        (self.system / "webview.asar").write_bytes(broken)
+        with self.assertRaises(prepare.ArchiveError):
+            self.build()
+        self.assertFalse(any(path.is_dir() for path in self.cache.iterdir()))
+
+    def test_incompatible_bootstrap_rejected(self):
+        (self.system / "app.asar").write_bytes(fixture_archive({
+            "package.json": b'{"main": "other.js"}',
+        }))
+        with self.assertRaisesRegex(prepare.ArchiveError, "entry point"):
+            self.build()
+
+    def test_invalid_header_rejected(self):
+        with self.assertRaises(prepare.ArchiveError):
+            prepare.read_header(io.BytesIO(b"garbage"))

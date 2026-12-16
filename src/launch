@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+layout_dir=$(dirname "$(readlink -f "$0")")
+profile_dir=${XDG_DATA_HOME:-"$HOME/.local/share"}/chatgpt-app-secondary
+
+if [ "${CODEX_ELECTRON_USER_DATA_PATH:-}" != "$profile_dir/desktop" ] ||
+   [ "${CODEX_HOME:-}" != "$profile_dir/codex" ]; then
+    printf '%s\n' '请从带独立配置的 ChatGPT 桌面入口启动 Chat Pane Navigator。' >&2
+    exit 2
+fi
+
+if [ -n "${DISPLAY:-}" ] &&
+   [ "${XDG_SESSION_TYPE:-}" != wayland ] &&
+   [ -x /usr/bin/bwrap ] &&
+   cache=$(/usr/bin/python3 -EsB "$layout_dir/prepare.py"); then
+    export CHAT_PANE_NAVIGATOR_PROFILE="$profile_dir"
+    export CHAT_PANE_NAVIGATOR_SOURCE="$layout_dir"
+    exec /usr/bin/bwrap --bind / / --dev-bind /dev /dev \
+        --ro-bind "$cache/webview.asar" /usr/lib/chatgpt/resources/webview.asar \
+        --ro-bind "$cache/app.asar" /usr/lib/chatgpt/resources/app.asar \
+        /usr/bin/chatgpt "$@"
+fi
+
+exec /usr/bin/chatgpt "$@"
