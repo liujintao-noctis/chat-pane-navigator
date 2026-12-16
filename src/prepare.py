@@ -25,9 +25,16 @@ ELECTRON_ENTRIES = (
 RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
+    "editor-fonts.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
 NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
+CODEMIRROR_ASSET = "473403.79cff65f58.js"
+CODEMIRROR_DIGEST = "c7247a426da9714396028161a606aa00375197476d21438f95edd6fd3fee6881"
+EDITOR_FONT_READY = (
+    b"(null==(e=document.fonts)?void 0:e.ready)&&document.fonts.ready.then("
+    b'()=>{this.viewState.mustMeasureContent="refresh",this.requestMeasure()})'
+)
 
 
 class ArchiveError(ValueError):
@@ -110,6 +117,18 @@ def build(source, destination, archive, assets):
         web_assets[RENDERER_DIR] = {"files": injected}
         for name in RENDERER_FILES:
             register(injected, name, assets[f"renderer/{name}"])
+
+        # This packaged editor reads fonts.ready synchronously in every constructor.
+        # Patch the measured bundle only, leaving other builds on their native path.
+        modules = web_assets.get("async", {}).get("files", {})
+        editor = modules.get(CODEMIRROR_ASSET)
+        if editor and not editor.get("unpacked"):
+            original = read_entry(source, start, size, editor)
+            if sha256(original).hexdigest() == CODEMIRROR_DIGEST and original.count(EDITOR_FONT_READY) == 1:
+                editor_import = b'import { refreshEditorFonts } from "../chat-pane-navigator/editor-fonts.js";\n'
+                patched = original.replace(EDITOR_FONT_READY, b"refreshEditorFonts(this)", 1)
+                register(modules, CODEMIRROR_ASSET, editor_import + patched)
+
         base = f"/assets/{RENDERER_DIR}"
         include = (
             f'<link rel="stylesheet" href="{base}/chat-pane-navigator.css">'

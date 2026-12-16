@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import prepare
@@ -108,6 +109,29 @@ class OverlayTests(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertEqual(original, (first / "runtime" / helper.name).read_bytes())
         self.assertEqual(helper.read_bytes(), (second / "runtime" / helper.name).read_bytes())
+
+    def test_editor_font_patch_requires_matching_bundle(self):
+        editor_path = f"webview/assets/async/{prepare.CODEMIRROR_ASSET}"
+        original = b"function enter(){" + prepare.EDITOR_FONT_READY + b"}"
+        package = self.system / "webview.asar"
+        digest = sha256(original).hexdigest()
+        for suffix in (b"", b"\n// different build"):
+            with self.subTest(suffix=suffix), patch.object(prepare, "CODEMIRROR_DIGEST", digest):
+                packaged = original + suffix
+                source = fixture_archive({
+                    "webview/index.html": b"<html><body></body></html>",
+                    editor_path: packaged,
+                })
+                package.write_bytes(source)
+                editor, entry = self.read(self.build(), "webview.asar", editor_path)
+                if suffix:
+                    self.assertEqual(packaged, editor)
+                else:
+                    self.assertIn(b'../chat-pane-navigator/editor-fonts.js', editor)
+                    self.assertIn(b'refreshEditorFonts(this)', editor)
+                    self.assertNotIn(prepare.EDITOR_FONT_READY, editor)
+                    self.assertEqual(sha256(editor).hexdigest(), entry['integrity']['hash'])
+                self.assertEqual(source, package.read_bytes())
 
     def test_failed_webview_build_publishes_no_incomplete_installation(self):
         broken = fixture_archive({
