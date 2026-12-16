@@ -224,6 +224,7 @@ document.addEventListener('contextmenu', event => {
 }, true);
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const indexIdleAfterInputMs = 120;
 const rect = node => node.getBoundingClientRect();
 const textOf = node => (node.textContent || '').trim().replace(/\s+/g, ' ');
 const isShown = node => node?.isConnected && node.getClientRects().length > 0 &&
@@ -333,6 +334,7 @@ class Directory {
     this.entryOffsets = [];
     this.promptOffsets = [];
     this.lastScroll = 0;
+    this.indexQuietUntil = 0;
     this.followTimer = 0;
     this.controller = new AbortController();
     this.signal = this.controller.signal;
@@ -390,7 +392,9 @@ class Directory {
     });
     this.scroller.addEventListener('scroll', () => {
       if (!this.watching || this.filling) return;
-      this.lastScroll = performance.now();
+      const now = performance.now();
+      this.lastScroll = now;
+      if (now < this.indexQuietUntil) this.indexQuietUntil = now + indexIdleAfterInputMs;
       if (!this.followTimer) {
         this.followTimer = setTimeout(() => {
           this.followTimer = 0;
@@ -401,13 +405,20 @@ class Directory {
 
     // A real scroll gesture takes precedence over a pending jump or fill.
     // Leave the wheel and touch events on the browser's native scroll path.
-    const manual = () => this.cancelAutoScroll();
+    const reserveInputTime = () => {
+      this.indexQuietUntil = performance.now() + indexIdleAfterInputMs;
+    };
+    const manual = () => {
+      reserveInputTime();
+      this.cancelAutoScroll();
+    };
     for (const type of ['wheel', 'touchmove']) {
       this.scroller.addEventListener(type, manual, { passive: true, signal: this.signal });
     }
     this.scroller.addEventListener('pointerdown', event => {
-      if ((this.navigating || this.filling) && isScrollbarPress(event, this.scroller)) manual();
+      if (isScrollbarPress(event, this.scroller)) manual();
     }, { passive: true, signal: this.signal });
+    document.addEventListener('contextmenu', reserveInputTime, { capture: true, signal: this.signal });
     document.addEventListener('keydown', event => {
       if ((event.target === document.body || this.scroller.contains(event.target)) && isScrollKey(event)) manual();
     }, { signal: this.signal });
@@ -663,14 +674,19 @@ class Directory {
     this.dirtySince ||= performance.now();
     this.indexTimer = setTimeout(() => {
       this.indexTimer = 0;
-      const age = performance.now() - this.dirtySince;
-      if (age < 800 && this.entries.length && performance.now() - this.lastScroll < 105) {
+      const now = performance.now();
+      if (now - this.dirtySince < 800 && this.entries.length && now - this.lastScroll < 105) {
         this.scheduleIndex(110);
         return;
       }
       this.idleIndex = requestIdleCallback(() => {
         this.idleIndex = 0;
-        if (this.watching && this.content.isConnected && !this.signal.aborted) this.index();
+        if (!this.watching || !this.content.isConnected || this.signal.aborted) return;
+        // An idle callback can be queued before the user starts scrolling.
+        // Check again before measuring the conversation, including on timeout.
+        const remaining = Math.ceil(this.indexQuietUntil - performance.now());
+        if (remaining > 0 && !this.navigating && !this.filling) this.scheduleIndex(remaining);
+        else this.index();
       }, { timeout: this.entries.length ? 350 : 140 });
     }, delay);
   }
