@@ -1,6 +1,7 @@
 // Local chat display controls. Read only the rendered conversation and keep its index in memory.
 import { boxZoom, isRight, isSplit, orientation, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
 import { DirectoryList } from './directory-list.js';
+import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
 const contentSelector = '[data-thread-user-message-navigation-content], [class*="transcriptContent-"]';
 const promptSelector = '.bg-user-message, [data-message-author-role="user"]';
 const headings = 'h1, h2, h3, h4, h5, h6';
@@ -389,6 +390,19 @@ class Directory {
       }
     }, { passive: true, signal: this.signal });
 
+    // A real scroll gesture takes precedence over a pending jump or fill.
+    // Leave the wheel and touch events on the browser's native scroll path.
+    const manual = () => this.cancelAutoScroll();
+    for (const type of ['wheel', 'touchmove']) {
+      this.scroller.addEventListener(type, manual, { passive: true, signal: this.signal });
+    }
+    this.scroller.addEventListener('pointerdown', event => {
+      if ((this.navigating || this.filling) && isScrollbarPress(event, this.scroller)) manual();
+    }, { passive: true, signal: this.signal });
+    document.addEventListener('keydown', event => {
+      if ((event.target === document.body || this.scroller.contains(event.target)) && isScrollKey(event)) manual();
+    }, { signal: this.signal });
+
     document.addEventListener('pointerdown', event => {
       if (this.floating && this.popup && !this.panel.contains(event.target) &&
           !this.tools.contains(event.target)) this.show(false);
@@ -403,6 +417,15 @@ class Directory {
     this.dirtySince = 0;
   }
 
+  cancelAutoScroll() {
+    if (!this.navigating && !this.filling) return;
+    this.job++;
+    this.navigating = false;
+    this.filling = false;
+    this.clicked = null;
+    this.updateStatus();
+  }
+
   watchIndex(show) {
     if (this.watching === show) return;
     this.watching = show;
@@ -414,6 +437,7 @@ class Directory {
       });
       this.scheduleIndex(0);
     } else {
+      this.cancelAutoScroll();
       this.resize.unobserve(this.content);
       this.transcript.disconnect();
       this.stopIndex();
@@ -875,6 +899,7 @@ class Directory {
     const initial = this.byId?.get(id);
     if (!initial || this.filling) return;
     const job = ++this.job;
+    this.navigating = true;
     this.mark(id);
     // Keep the selected target until navigation finishes in a floating rail.
     const hideAfter = this.floating;
@@ -889,9 +914,12 @@ class Directory {
         if (Math.abs(this.scroller.scrollTop - old) < 1) break;
       } else if (i % 4 === 0) this.moveTo(entry.offset - gap);
       await wait(i < 2 ? 90 : 180);
-      if (!this.signal.aborted && this.job === job) this.index();
+      if (!target && !this.signal.aborted && this.job === job && !this.indexTimer && !this.idleIndex) {
+        this.scheduleIndex(0);
+      }
     }
     if (this.job === job && !this.signal.aborted) {
+      this.navigating = false;
       this.follow();
       if (liveTarget(this.byId.get(id))) {
         this.clicked = { id, scroll: this.scroller.scrollTop };
@@ -905,9 +933,10 @@ class Directory {
 
   async fill() {
     if (this.filling) {
-      this.job++;
+      this.cancelAutoScroll();
       return;
     }
+    this.cancelAutoScroll();
     const job = ++this.job;
     const anchor = this.byId.get(this.anchorId);
     const gap = anchor ? anchor.offset - rect(this.scroller).top + rect(this.content).top : 18;
@@ -926,15 +955,15 @@ class Directory {
       let previous = '', equal = 0;
       for (let tick = 0; tick < 24 && job === this.job && !this.signal.aborted; tick++) {
         await wait(180);
-        if (this.signal.aborted) return;
+        if (this.signal.aborted || job !== this.job) return;
         const current = [this.content.scrollHeight, this.entries.length, this.turns.length].join(':');
         equal = current === previous ? equal + 1 : 0;
         previous = current;
         if (tick >= 6 && equal >= 3 && (target > 0 || !this.moreAbove)) break;
       }
-      if (!this.signal.aborted) this.index();
+      if (!this.signal.aborted && job === this.job) this.index();
     }
-    if (this.signal.aborted) return;
+    if (this.signal.aborted || job !== this.job) return;
     this.filling = false;
     this.updateStatus();
     if (anchor && this.byId.has(anchor.id)) await this.navigate(anchor.id, gap);

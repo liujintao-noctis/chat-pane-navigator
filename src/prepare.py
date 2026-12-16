@@ -23,7 +23,9 @@ ELECTRON_ENTRIES = (
     (PLACEMENT_ENTRY, "electron/window-placement.cjs"),
 )
 RENDERER_DIR = "chat-pane-navigator"
-RENDERER_FILES = ("chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js")
+RENDERER_FILES = (
+    "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
+)
 ARCHIVES = ("app.asar", "webview.asar")
 NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
 
