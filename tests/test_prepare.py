@@ -154,6 +154,28 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(b"// generic library", katex)
         self.assertEqual(source, package.read_bytes())
 
+    def test_chart_patch_preserves_native_box_props_and_skips_different_builds(self):
+        path = f"webview/assets/async/{prepare.CHAT_CHART_ASSET}"
+        props = b"let{data:t=[],series:n=[],...eR}=i.c(e)"
+        original = b"function H(e){" + props + b",eD=w&&E;return eD}"
+        digest = sha256(original).hexdigest()
+        package = self.system / "webview.asar"
+        for suffix in (b"", b"\n// different build"):
+            with self.subTest(suffix=suffix), patch.object(prepare, "CHAT_CHART_DIGEST", digest):
+                packaged = original + suffix
+                package.write_bytes(fixture_archive({
+                    "webview/index.html": b"<html><body></body></html>",
+                    path: packaged,
+                }))
+                chart, entry = self.read(self.build(), "webview.asar", path)
+                if suffix:
+                    self.assertEqual(packaged, chart)
+                else:
+                    self.assertIn(b"../chat-pane-navigator/chart-visibility.js", chart)
+                    self.assertEqual(2, chart.count(props))
+                    self.assertIn(b"height:eK,minHeight:eT,...eR", chart)
+                    self.assertEqual(sha256(chart).hexdigest(), entry["integrity"]["hash"])
+
     def test_failed_webview_build_publishes_no_incomplete_installation(self):
         broken = fixture_archive({
             "webview/index.html": b"unrecognized document",

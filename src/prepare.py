@@ -25,7 +25,7 @@ ELECTRON_ENTRIES = (
 RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
-    "editor-fonts.js", "conversation-math.js",
+    "editor-fonts.js", "conversation-math.js", "chart-visibility.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
 NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
@@ -38,6 +38,10 @@ EDITOR_FONT_READY = (
 REPLY_MATH_ASSET = "897833.49f453380e.js"
 REPLY_MATH_DIGEST = "7f0be053ee4c1887c9ca3b56f5dc029f642368926bdee5eb8925ede7d16621c0"
 REPLY_MATH_RENDER = b"N.default.renderToString(T,"
+CHAT_CHART_ASSET = "721120.294d28b665.js"
+CHAT_CHART_DIGEST = "932903306c2cb5e2c04c6afbd96b451a599f6d971289080cc91dea9cb9c358c1"
+CHAT_CHART_ENTRY = b"function H(e){let{data:t=[],series:n=[]"
+CHAT_CHART_BOX_PROPS = b"}=i.c(e),eD=w&&E"
 
 
 class ArchiveError(ValueError):
@@ -143,6 +147,26 @@ def build(source, destination, archive, assets):
             math_import = b'import { renderConversationMath } from "../chat-pane-navigator/conversation-math.js";\n'
             patched = reply_math.replace(REPLY_MATH_RENDER, b"renderConversationMath(N.default,T,")
             register(modules, REPLY_MATH_ASSET, math_import + patched)
+
+        chart = recognized_module(CHAT_CHART_ASSET, CHAT_CHART_DIGEST)
+        if chart.count(CHAT_CHART_ENTRY) == chart.count(CHAT_CHART_BOX_PROPS) == 1:
+            entry_start = chart.index(CHAT_CHART_ENTRY)
+            props_start = entry_start + len(b"function H(e){")
+            props_end = chart.index(CHAT_CHART_BOX_PROPS, props_start) + len(b"}=i.c(e)")
+            # The library's box props include constraints supplied by the widget.
+            # Apply them to the placeholder so the transcript keeps its height.
+            chart_import = b'import { createNearViewportChart } from "../chat-pane-navigator/chart-visibility.js";\n'
+            wrapper = (
+                b"function H(e){return M.jsx(cpnVisibleChart,e)}"
+                b"const cpnVisibleChart=createNearViewportChart(l,({chartProps:e,pending})=>{"
+                + chart[props_start:props_end]
+                + b';return M.jsx(i.K,{as:"div",className:"Chart_Chart",'
+                b"aspectRatio:eP??(eK||eT?void 0:4/3),height:eK,minHeight:eT,...eR,"
+                b'children:M.jsx("div",{className:"Chart_ScrollViewport",ref:pending})})'
+                b"},cpnNativeChart);"
+            )
+            native = CHAT_CHART_ENTRY.replace(b"function H(", b"function cpnNativeChart(", 1)
+            register(modules, CHAT_CHART_ASSET, chart_import + chart.replace(CHAT_CHART_ENTRY, wrapper + native, 1))
 
         base = f"/assets/{RENDERER_DIR}"
         include = (
