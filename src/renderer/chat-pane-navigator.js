@@ -122,7 +122,7 @@ document.addEventListener('keydown', event => {
 }, true);
 window.addEventListener('resize', closeMenu);
 
-let cancelContextRequest;
+let contextRequest;
 const windowCommand = /在新窗口中打开|Open in (?:a )?new window/i;
 
 function installSidebarCommands(menu, selection, signal) {
@@ -170,17 +170,23 @@ function installSidebarCommands(menu, selection, signal) {
   return true;
 }
 
-// Observe the menu when it mounts. A right-click outside a conversation
-// should never cause repeated selector or geometry work.
+// Native context menus mount outside the transcript. Keep the observer off
+// the message tree while a long response renders or streams.
 document.addEventListener('contextmenu', event => {
-  cancelContextRequest?.();
+  contextRequest?.abort();
   const selection = sidebarTarget(event.target);
   if (!selection) return;
-  const controller = new AbortController();
+  const controller = contextRequest = new AbortController();
   const menuSelector = '[role="menu"]';
+  const portalSelector = `[data-radix-popper-content-wrapper], ${menuSelector}`;
+  const sidebar = document.getElementById('app-shell-sidebar');
+  const shell = document.getElementById('root');
+  const containers = [document.body, shell].filter(Boolean);
+  const existing = new Set(sidebar ? [sidebar] : []);
   const finish = () => {
     observer.disconnect();
     clearTimeout(timeout);
+    controller.signal.removeEventListener('abort', finish);
   };
   const attach = menu => {
     if (!controller.signal.aborted && installSidebarCommands(menu, selection, controller.signal)) {
@@ -189,28 +195,31 @@ document.addEventListener('contextmenu', event => {
     }
     return false;
   };
+  const find = node => attach(node.closest(menuSelector)) ||
+    Array.from(node.querySelectorAll(menuSelector)).some(attach);
+  const options = { childList: true, subtree: true, attributes: true,
+    attributeFilter: ['data-state', 'role', 'hidden'] };
   const observer = new MutationObserver(records => {
     for (const record of records) {
-      if (record.target.closest?.('.thread-scroll-container')) continue;
       if (attach(record.target.closest?.(menuSelector))) return;
       for (const node of record.addedNodes) {
-        if (node.nodeType !== 1 || node.closest('.local-chat-ui')) continue;
-        if (attach(node.closest(menuSelector))) return;
-        if (Array.from(node.querySelectorAll(menuSelector)).some(attach)) return;
+        if (node.nodeType !== 1 || node.id === 'root' || node.closest('.local-chat-ui, main, header')) continue;
+        if (record.target === shell && !node.matches(portalSelector)) continue;
+        if (find(node)) return;
+        if (containers.includes(record.target)) observer.observe(node, options);
       }
     }
   });
   const timeout = setTimeout(finish, 1000);
-  cancelContextRequest = () => {
-    controller.abort();
-    finish();
-  };
-  observer.observe(document.body, {
-    childList: true, subtree: true, attributes: true, attributeFilter: ['data-state', 'role', 'hidden'],
-  });
+  controller.signal.addEventListener('abort', finish, { once: true });
+  for (const container of containers) {
+    observer.observe(container, { childList: true });
+    for (const node of container.children) if (node.matches(portalSelector)) existing.add(node);
+  }
+  for (const node of existing) observer.observe(node, options);
   // Some releases reuse an existing menu instead of mounting a new portal.
   queueMicrotask(() => {
-    if (!controller.signal.aborted) Array.from(document.querySelectorAll(menuSelector)).some(attach);
+    if (!controller.signal.aborted) Array.from(existing).some(find);
   });
 }, true);
 
