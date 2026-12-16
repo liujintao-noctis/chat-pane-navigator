@@ -201,6 +201,22 @@ class OverlayTests(unittest.TestCase):
                         self.assertIn(expected, result)
                         self.assertEqual(sha256(result).hexdigest(), entry["integrity"]["hash"])
 
+    def test_svg_deferral_keeps_native_build_for_streaming_and_box_changes(self):
+        path = f"webview/assets/async/{prepare.DIL_SVG_ASSET}"
+        markers = prepare.DIL_SVG_PATCH + prepare.SVG_VISIBILITY_PATCH
+        original = b"\n".join(marker for marker, _ in markers)
+        (self.system / "webview.asar").write_bytes(fixture_archive({
+            "webview/index.html": b"<html><body></body></html>",
+            path: original,
+        }))
+        with patch.object(prepare, "DIL_SVG_DIGEST", sha256(original).hexdigest()):
+            patched, entry = self.read(self.build(), "webview.asar", path)
+        self.assertIn(b'import { watchNearConversation }', patched)
+        self.assertIn(b'if(t||l||permitted||!f.aspectRatio||f.viewBox!==e.props.viewBox', patched)
+        self.assertIn(b'f.height!==e.props.height)return void draw()', patched)
+        self.assertIn(b'cpnPermit.current=e;cpnResume()', patched)
+        self.assertEqual(sha256(patched).hexdigest(), entry["integrity"]["hash"])
+
     def test_failed_webview_build_publishes_no_incomplete_installation(self):
         broken = fixture_archive({
             "webview/index.html": b"unrecognized document",

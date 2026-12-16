@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createNearViewportChart } from '../src/renderer/chart-visibility.js';
+import { watchNearConversation } from '../src/renderer/viewport-work.js';
 
 test('a chart waits offscreen and mounts as its own component when it approaches', () => {
   const root = {};
@@ -14,6 +15,7 @@ test('a chart waits offscreen and mounts as its own component when it approaches
       assert.equal(options.root, root);
     }
     observe(element) { assert.equal(element, target); }
+    unobserve(element) { assert.equal(element, target); }
     disconnect() { disconnects++; }
   }
   const target = {
@@ -32,11 +34,44 @@ test('a chart waits offscreen and mounts as its own component when it approaches
   const props = { height: 432 };
   assert.equal(render(props).type, Placeholder);
   const cleanup = effect();
-  notify([{ isIntersecting: false }]);
+  notify([{ target, isIntersecting: false }]);
   assert.equal(ready, false);
-  notify([{ isIntersecting: true }]);
+  notify([{ target, isIntersecting: true }]);
   assert.equal(disconnects, 1);
   assert.deepEqual(render(props), { type: Chart, props });
   cleanup();
-  assert.equal(disconnects, 2);
+  assert.equal(disconnects, 1);
+});
+
+test('viewport work shares an observer and releases replaced or canceled work', () => {
+  const root = {};
+  const observed = new Set();
+  let notify;
+  let disconnects = 0;
+  class Observer {
+    constructor(callback) {
+      assert.equal(notify, undefined);
+      notify = callback;
+    }
+    observe(element) { observed.add(element); }
+    unobserve(element) { observed.delete(element); }
+    disconnect() { disconnects++; }
+  }
+  const element = () => ({
+    closest: () => root,
+    ownerDocument: { defaultView: { IntersectionObserver: Observer } },
+  });
+  const first = element();
+  const second = element();
+  const stale = watchNearConversation(first, () => assert.fail('stale work executed'));
+  let draws = 0;
+  watchNearConversation(first, () => draws++);
+  const cancel = watchNearConversation(second, () => assert.fail('canceled work executed'));
+  stale();
+  assert.deepEqual(observed, new Set([first, second]));
+  cancel();
+  notify([{ target: second, isIntersecting: true }, { target: first, isIntersecting: true }]);
+  assert.equal(draws, 1);
+  assert.equal(observed.size, 0);
+  assert.equal(disconnects, 1);
 });

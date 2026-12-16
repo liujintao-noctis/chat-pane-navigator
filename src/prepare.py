@@ -25,7 +25,7 @@ ELECTRON_ENTRIES = (
 RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
-    "editor-fonts.js", "conversation-math.js", "chart-visibility.js",
+    "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
 NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
@@ -64,6 +64,30 @@ DIL_SVG_PATCH = (
     (
         b"new XMLSerializer().serializeToString(a)}function tP(e)",
         b"(cpnSvgSerializer??=new XMLSerializer).serializeToString(a)}function tP(e)",
+    ),
+)
+SVG_VISIBILITY_PATCH = (
+    (
+        b"let v=(0,s.useCallback)(function e(){if(!m.current||h.current||!p.current)return;",
+        b"const cpnPermit=(0,s.useRef)(null),[cpnRevision,cpnResume]=(0,s.useReducer)(n=>n+1,0);"
+        b"let v=(0,s.useCallback)(function e(){if(!m.current||h.current||!p.current)return;",
+    ),
+    (
+        b"(0,s.useEffect)(()=>{p.current={svg:e,animateNewElements:!o&&(t||p.current?.animateNewElements===!0"
+        b"||l&&null===c.current)},v()},[t,v,o,e,l]);",
+        b"(0,s.useEffect)(()=>{"
+        b"const draw=()=>{p.current={svg:e,animateNewElements:!o&&(t||p.current?.animateNewElements===!0"
+        b"||l&&null===c.current)},v()};"
+        b"const permitted=cpnPermit.current===e;cpnPermit.current=null;"
+        b"if(t||l||permitted||!f.aspectRatio||f.viewBox!==e.props.viewBox||f.width!==e.props.width"
+        b"||f.height!==e.props.height)return void draw();"
+        b"p.current=null;"
+        b"const cancel=watchNearConversation(u.current,()=>{cpnPermit.current=e;cpnResume()});"
+        b"if(cancel)return cancel;draw()},[t,v,o,e,l,cpnRevision]);",
+    ),
+    (
+        b"return{source:t,width:r,height:i,aspectRatio:function(e)",
+        b"return{source:t,width:r,height:i,viewBox:n,aspectRatio:function(e)",
     ),
 )
 
@@ -206,6 +230,12 @@ def build(source, destination, archive, assets):
         if all(svg.count(marker) == 1 for marker, _ in DIL_SVG_PATCH):
             for marker, replacement in DIL_SVG_PATCH:
                 svg = svg.replace(marker, replacement, 1)
+            # Defer image work when the current box can reserve its size. The
+            # near notification wakes the native React effect to do the draw.
+            if all(svg.count(marker) == 1 for marker, _ in SVG_VISIBILITY_PATCH):
+                for marker, replacement in SVG_VISIBILITY_PATCH:
+                    svg = svg.replace(marker, replacement, 1)
+                svg = b'import { watchNearConversation } from "../chat-pane-navigator/viewport-work.js";\n' + svg
             register(modules, DIL_SVG_ASSET, svg)
 
         base = f"/assets/{RENDERER_DIR}"
