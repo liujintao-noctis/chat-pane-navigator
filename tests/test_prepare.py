@@ -176,6 +176,31 @@ class OverlayTests(unittest.TestCase):
                     self.assertIn(b"height:eK,minHeight:eT,...eR", chart)
                     self.assertEqual(sha256(chart).hexdigest(), entry["integrity"]["hash"])
 
+    def test_widget_patches_match_the_recognized_resources_and_keep_animation_tail(self):
+        cases = (
+            (prepare.FLUID_ANIMATION_ASSET, "FLUID_ANIMATION_DIGEST", prepare.FLUID_ANIMATION_PATCH,
+             b"p=c&&(f||l);(0,h.useLayoutEffect)(()=>{if(r&&p)"),
+            (prepare.DIL_SVG_ASSET, "DIL_SVG_DIGEST", prepare.DIL_SVG_PATCH,
+             b'(cpnSvgDocument??=document.implementation.createHTMLDocument("")).createElementNS(tT,"svg")'),
+        )
+        for asset, digest_name, replacements, expected in cases:
+            path = f"webview/assets/async/{asset}"
+            original = b"\n".join(marker for marker, _ in replacements)
+            for suffix in (b"", b"\n// changed asset"):
+                with self.subTest(asset=asset, suffix=suffix):
+                    packaged = original + suffix
+                    (self.system / "webview.asar").write_bytes(fixture_archive({
+                        "webview/index.html": b"<html><body></body></html>",
+                        path: packaged,
+                    }))
+                    with patch.object(prepare, digest_name, sha256(original).hexdigest()):
+                        result, entry = self.read(self.build(), "webview.asar", path)
+                    if suffix:
+                        self.assertEqual(packaged, result)
+                    else:
+                        self.assertIn(expected, result)
+                        self.assertEqual(sha256(result).hexdigest(), entry["integrity"]["hash"])
+
     def test_failed_webview_build_publishes_no_incomplete_installation(self):
         broken = fixture_archive({
             "webview/index.html": b"unrecognized document",

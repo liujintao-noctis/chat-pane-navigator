@@ -42,6 +42,30 @@ CHAT_CHART_ASSET = "721120.294d28b665.js"
 CHAT_CHART_DIGEST = "932903306c2cb5e2c04c6afbd96b451a599f6d971289080cc91dea9cb9c358c1"
 CHAT_CHART_ENTRY = b"function H(e){let{data:t=[],series:n=[]"
 CHAT_CHART_BOX_PROPS = b"}=i.c(e),eD=w&&E"
+FLUID_ANIMATION_ASSET = "373554.899c1e1319.js"
+FLUID_ANIMATION_DIGEST = "15212ca802215fdd8c5b5f653aad5324440607c9a0651c58b5d0c458cbadc4ac"
+FLUID_ANIMATION_PATCH = (
+    (
+        b"c=!0===i.enableFluidStreamingAnimations;(0,h.useLayoutEffect)(()=>{if(r&&c)",
+        b"c=!0===i.enableFluidStreamingAnimations,f=!0===i.animateStreamingReveal&&c,p=c&&(f||l);"
+        b"(0,h.useLayoutEffect)(()=>{if(r&&p)",
+    ),
+    (b"}(r)},[r,c]);let f=!0===i.animateStreamingReveal&&c;", b"}(r)},[r,p]);"),
+    (b"let p=c&&(f||l);(0,h.useEffect)", b"(0,h.useEffect)"),
+)
+DIL_SVG_ASSET = "858142.506e34038c.js"
+DIL_SVG_DIGEST = "4ea40b11650203c1b26f60ba71cdee182ae1f8fe66bd3a5f030ec88536dc5dbe"
+DIL_SVG_PATCH = (
+    (
+        b'function tz(e,t=0,n,r,i){let a=document.implementation.createHTMLDocument("").createElementNS(tT,"svg")',
+        b'let cpnSvgDocument,cpnSvgSerializer;function tz(e,t=0,n,r,i){'
+        b'let a=(cpnSvgDocument??=document.implementation.createHTMLDocument("")).createElementNS(tT,"svg")',
+    ),
+    (
+        b"new XMLSerializer().serializeToString(a)}function tP(e)",
+        b"(cpnSvgSerializer??=new XMLSerializer).serializeToString(a)}function tP(e)",
+    ),
+)
 
 
 class ArchiveError(ValueError):
@@ -167,6 +191,22 @@ def build(source, destination, archive, assets):
             )
             native = CHAT_CHART_ENTRY.replace(b"function H(", b"function cpnNativeChart(", 1)
             register(modules, CHAT_CHART_ASSET, chart_import + chart.replace(CHAT_CHART_ENTRY, wrapper + native, 1))
+
+        # The word-reveal observer can follow the existing lifetime of streaming
+        # and its trailing animation. Completed replies can render without it.
+        fluid = recognized_module(FLUID_ANIMATION_ASSET, FLUID_ANIMATION_DIGEST)
+        if all(fluid.count(marker) == 1 for marker, _ in FLUID_ANIMATION_PATCH):
+            for marker, replacement in FLUID_ANIMATION_PATCH:
+                fluid = fluid.replace(marker, replacement, 1)
+            register(modules, FLUID_ANIMATION_ASSET, fluid)
+
+        # Build fresh detached SVG trees in one inert document per renderer.
+        # The native tree builder and XML serialization remain in use.
+        svg = recognized_module(DIL_SVG_ASSET, DIL_SVG_DIGEST)
+        if all(svg.count(marker) == 1 for marker, _ in DIL_SVG_PATCH):
+            for marker, replacement in DIL_SVG_PATCH:
+                svg = svg.replace(marker, replacement, 1)
+            register(modules, DIL_SVG_ASSET, svg)
 
         base = f"/assets/{RENDERER_DIR}"
         include = (
