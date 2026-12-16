@@ -15,6 +15,10 @@
     min-inline-size: 0 !important;
     box-sizing: border-box !important;
 }
+/* Give the compositor a scroll hint for visible conversation panes. */
+html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-container {
+    will-change: scroll-position;
+}
 [data-local-chat-stage][data-chat-wide] .thread-scroll-container {
     --thread-content-responsive-max-width: 100% !important;
     --thread-body-max-width: 100% !important;
