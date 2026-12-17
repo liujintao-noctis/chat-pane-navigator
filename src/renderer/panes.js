@@ -9,6 +9,7 @@ let opening = '';
 let directlyOpenedChat = null;
 let open = false;
 let axis = 'columns';
+let leading = false;
 const ratios = { columns: .5, rows: .5 };
 let root;
 let timeout;
@@ -39,6 +40,13 @@ let dimensions;
 let drag;
 let childHeader = 0;
 let panePublishFrame = null;
+let moving = false;
+let previewEdge = null;
+const dropLabel = document.createElement('div');
+dropLabel.id = 'cpn-pane-drop';
+dropLabel.className = 'local-chat-ui';
+dropLabel.setAttribute('aria-hidden', 'true');
+dropLabel.hidden = true;
 
 // Never derive the next width from the previous rounded width. Native CSS
 // zoom is invariant under reflow, unlike a fractional rect / integer offset.
@@ -95,6 +103,7 @@ function removeSpace() {
   cancelPanePublish();
   if (!root) return;
   root.removeAttribute('data-local-split-main');
+  root.removeAttribute('data-local-pane-leading');
   root.style.removeProperty('--pane-space');
   dimensions?.header.style.removeProperty('--pane-space');
   dimensions?.body?.style.removeProperty('--pane-space');
@@ -110,6 +119,8 @@ function cancelPanePublish() {
 function close() {
   if (opening) requestWindow('cancel-open', opening);
   opening = '';
+  clearMove();
+  if (controls && !parentId) controls.hidden = true;
   endDrag(false);
   if (choosing) setPicking(false);
   open = false;
@@ -137,6 +148,10 @@ export function hasSecondaryChat() {
   return !!childId;
 }
 
+export function closeCurrentPane() {
+  if (parentId || (open && childId)) requestWindow('release-request', 'current');
+}
+
 export function releaseSecondaryChat() {
   if (childId) requestWindow('release-request');
 }
@@ -156,6 +171,7 @@ window.addEventListener('secondary-chat-paired', event => {
     slot.textContent = '';
     requestWindow('accept-pair', id);
     notifyWindow();
+    onChange();
     // A newer selection can arrive while the first window is loading.
     if (selectedChat === directlyOpenedChat) selectedChat = null;
     directlyOpenedChat = null;
@@ -167,6 +183,7 @@ window.addEventListener('secondary-chat-pair-ended', event => {
   if (childPair === id) {
     childPair = parentId = '';
     ++selectionSerial;
+    clearMove();
     guide.hidden = true;
     chooseButton(false);
     if (controls) controls.hidden = true;
@@ -181,10 +198,10 @@ window.addEventListener('secondary-chat-pair-ended', event => {
   }
 });
 window.addEventListener('secondary-chat-check-release', () => {
-  if (parentId) requestWindow('release-result', canReleaseChat());
+  if (isSplit()) requestWindow('release-result', canReleaseChat());
 });
 window.addEventListener('secondary-chat-release-declined', () => {
-  announce('副窗仍有草稿、附件或正在生成的回复，已保留窗口');
+  announce('此窗格仍有草稿、附件或正在生成的回复，已保留');
 });
 
 function canReleaseChat() {
@@ -286,7 +303,10 @@ export function setSplit(direction, chat = null, openConversation = null) {
   if (choosing) setPicking(false);
   if (axis !== direction) cancelPanePublish();
   axis = direction;
-  if (chat) selectedChat = chat;
+  if (chat) {
+    leading = false;
+    selectedChat = chat;
+  }
   if (open) {
     onChange();
     deliverSelection();
@@ -367,16 +387,16 @@ export function reproportion(header, stage) {
   const total = window.innerWidth;
   const stacked = axis === 'rows';
   const narrow = !stacked && total < 1110;
-  if (root.dataset.localSplitMain !== axis) root.dataset.localSplitMain = axis;
   const state = narrow ? 'compact' : 'normal';
   if (document.documentElement.dataset.chatPaired !== state) {
     document.documentElement.dataset.chatPaired = state;
   }
   const bar = header.getBoundingClientRect();
-  const top = Math.max(0, bar.top);
+  const oldOffset = dimensions?.leading && dimensions.header === header ? dimensions.offset : 0;
+  const top = Math.max(0, bar.top - (dimensions?.stacked ? oldOffset : 0));
   const height = window.innerHeight - top;
   if (bar.width < 1 || height < 1) return;
-  const side = Math.max(0, bar.left);
+  const side = Math.max(0, bar.left - (dimensions?.stacked ? 0 : oldOffset));
   const available = Math.max(grip, stacked ? height : total - side);
   const low = Math.min((available - grip) / 2,
     Math.max(stacked ? 230 : 390, available * .22 - grip / 2));
@@ -385,12 +405,12 @@ export function reproportion(header, stage) {
   // CSS zoom can differ between the shell and the fixed split controls.
   const scale = boxZoom(root, root.getBoundingClientRect());
   const reserve = Math.round((size + grip) / scale);
-  const fingerprint = [axis, total, side, top, height, size, reserve].join('/');
+  const fingerprint = [axis, leading, total, side, top, height, size, reserve].join('/');
   const upper = stacked ? stage : null;
   const body = stacked ? upper?.closest('main') || root.querySelector('main') : null;
   if (dimensions?.fingerprint === fingerprint && dimensions.header === header &&
       dimensions.body === body && dimensions.stage === upper) {
-    if (upper) fitUpper(upper, window.innerHeight - size - grip);
+    if (upper) fitUpper(upper, leading ? window.innerHeight : window.innerHeight - size - grip);
     return;
   }
   const resize = dimensions && dimensions.stacked === stacked &&
@@ -400,15 +420,19 @@ export function reproportion(header, stage) {
   if (dimensions && dimensions.header !== header) dimensions.header.style.removeProperty('--pane-space');
   if (dimensions?.body && dimensions.body !== body) dimensions.body.style.removeProperty('--pane-space');
   dimensions = { fingerprint, size, low, high, available, side, top, height, header, body, stage: upper,
+    leading, offset: reserve * scale,
     total, stacked, ratio: (size + grip / 2) / available };
-  const paneTop = stacked ? window.innerHeight - size : top;
+  const paneTop = stacked && !leading ? window.innerHeight - size : top;
+  const paneLeft = stacked || leading ? side : total - size;
   const paneWidth = stacked ? total - side : size;
+  const paneHeight = stacked ? size : height;
+  root.dataset.localSplitMain = axis;
   Object.assign(slot.style, {
-    top: paneTop + 'px', width: paneWidth + 'px', height: (stacked ? size : height) + 'px',
+    left: paneLeft + 'px', top: paneTop + 'px', width: paneWidth + 'px', height: paneHeight + 'px',
   });
   Object.assign(separator.style, {
-    top: (stacked ? paneTop - grip : top) + 'px',
-    right: (stacked ? 0 : size) + 'px',
+    top: (stacked ? paneTop + (leading ? size : -grip) : top) + 'px',
+    left: (stacked ? side : paneLeft + (leading ? size : -grip)) + 'px',
     width: (stacked ? paneWidth : grip) + 'px',
     height: (stacked ? grip : height) + 'px',
   });
@@ -420,6 +444,8 @@ export function reproportion(header, stage) {
     slot.dataset.rw = String(widthFraction);
     slot.dataset.rh = String(heightFraction);
     slot.dataset.inset = String(top / (top + height));
+    slot.dataset.rx = String(paneLeft / total);
+    slot.dataset.ry = String(paneTop / (top + height));
     notifyWindow();
   };
   cancelPanePublish();
@@ -431,12 +457,13 @@ export function reproportion(header, stage) {
   for (const box of [root, header, body]) {
     if (box) box.style.setProperty('--pane-space', reserve + 'px');
   }
-  if (upper) fitUpper(upper, paneTop - grip);
+  root.toggleAttribute('data-local-pane-leading', leading);
+  if (upper) fitUpper(upper, leading ? window.innerHeight : paneTop - grip);
   separator.setAttribute('aria-label', stacked ? '调整两个聊天区高度' : '调整两个聊天区宽度');
   separator.setAttribute('aria-orientation', stacked ? 'horizontal' : 'vertical');
   separator.setAttribute('aria-valuemin', String(Math.round(100 * (low + grip / 2) / available)));
   separator.setAttribute('aria-valuemax', String(Math.round(100 * (high + grip / 2) / available)));
-  separator.setAttribute('aria-valuenow', String(Math.round(100 * (1 - dimensions.ratio))));
+  separator.setAttribute('aria-valuenow', String(Math.round(100 * (leading ? dimensions.ratio : 1 - dimensions.ratio))));
 }
 
 function clamp(value, low, high) {
@@ -483,13 +510,15 @@ function renderDrag() {
   if (!drag || !drag.moved) return;
   const { stacked, size, top, side, total, height } = dimensions;
   const delta = size - drag.next;
-  displayGuide(stacked, (stacked ? top + height : total) - drag.next - grip / 2,
+  const origin = stacked ? top : side;
+  const end = stacked ? top + height : total;
+  displayGuide(stacked, leading ? origin + drag.next + grip / 2 : end - drag.next - grip / 2,
     stacked ? side : top, stacked ? total - side : height);
   if (!childId) return;
   const inside = delta - grip / 2 >= -4;
   if (inside || drag.inChild) {
     channel.postMessage({ type: 'guide', from: viewId, to: childId, stacked,
-      fraction: inside ? (delta - grip / 2) / Math.max(1, size) : null });
+      fraction: inside ? (leading ? 1 - (delta - grip / 2) / size : (delta - grip / 2) / size) : null });
     drag.inChild = inside;
   }
 }
@@ -498,7 +527,7 @@ function track(event) {
   const delta = (dimensions.stacked ? event.clientY : event.clientX) - drag.origin;
   if (!drag.moved && Math.abs(delta) < 2) return;
   drag.moved = true;
-  drag.next = Math.round(clamp(dimensions.size - delta, dimensions.low, dimensions.high));
+  drag.next = Math.round(clamp(dimensions.size + (leading ? delta : -delta), dimensions.low, dimensions.high));
 }
 
 function endDrag(apply, event) {
@@ -541,6 +570,7 @@ window.addEventListener('blur', () => endDrag(false));
 // X11 can deliver Escape to the descendant beneath the pointer, even with
 // the parent focused. Return only a cancellation signal, never a key event.
 function cancelPreview() {
+  if (moving) requestWindow('move-cancel');
   if (isRight() && !guide.hidden) {
     guide.hidden = true;
     send('cancel-drag', parentId);
@@ -549,7 +579,7 @@ function cancelPreview() {
 window.addEventListener('secondary-chat-cancel', cancelPreview);
 window.addEventListener('resize', () => endDrag(false));
 window.addEventListener('keydown', event => {
-  if ((!drag && guide.hidden) || event.key !== 'Escape') return;
+  if ((!drag && guide.hidden && !moving) || event.key !== 'Escape') return;
   event.preventDefault();
   event.stopPropagation();
   cancelPreview();
@@ -559,10 +589,88 @@ separator.addEventListener('keydown', event => {
   if (!dimensions || drag) return;
   const arrows = axis === 'rows' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
   if (arrows.includes(event.key)) {
-    changeRatio(dimensions.ratio + (event.key === arrows[0] ? .04 : -.04));
+    changeRatio(dimensions.ratio + (event.key === arrows[0] ? .04 : -.04) * (leading ? -1 : 1));
     event.preventDefault();
   }
 });
+
+const edges = { left: '左侧', right: '右侧', top: '上方', bottom: '下方' };
+
+export function dropEdge(x, y, left, top, right, bottom) {
+  const horizontal = (x - left) / (right - left);
+  const vertical = (y - top) / (bottom - top);
+  if (!(horizontal >= 0 && horizontal <= 1 && vertical >= 0 && vertical <= 1)) return null;
+  const nearest = Math.min(horizontal, 1 - horizontal, vertical, 1 - vertical);
+  if (nearest > .28) return null;
+  if (nearest === horizontal) return 'left';
+  if (nearest === 1 - horizontal) return 'right';
+  return nearest === vertical ? 'top' : 'bottom';
+}
+
+function showDrop(edge) {
+  if (edge && !dropLabel.isConnected) document.body.append(dropLabel);
+  if (edge) {
+    dropLabel.dataset.edge = edge;
+    dropLabel.textContent = '移到' + edges[edge];
+  }
+  dropLabel.hidden = !edge;
+}
+
+function clearMove() {
+  moving = false;
+  previewEdge = null;
+  showDrop(null);
+  document.documentElement.removeAttribute('data-cpn-moving');
+}
+
+function movePane(edge, movingChild) {
+  if (!open || !childId || !Object.hasOwn(edges, edge)) return;
+  const childFirst = (edge === 'left' || edge === 'top') === movingChild;
+  leading = childFirst;
+  setSplit(edge === 'left' || edge === 'right' ? 'columns' : 'rows');
+}
+
+window.addEventListener('secondary-chat-move-state', event => {
+  if (!event.detail) clearMove();
+  else if (isSplit()) {
+    moving = true;
+    document.documentElement.setAttribute('data-cpn-moving', '');
+  }
+});
+
+window.addEventListener('secondary-chat-move-point', event => {
+  if (!moving || !open || !dimensions) return;
+  const { x, y, released, child } = event.detail;
+  const { side, top, total, height } = dimensions;
+  const bottom = top + height;
+  const edge = dropEdge(x * total, y * bottom, side, top, total, bottom);
+  if (released) movePane(edge, child);
+  else if (edge !== previewEdge) {
+    previewEdge = edge;
+    showDrop(edge);
+    channel.postMessage({ type: 'move-preview', from: viewId, to: childId, edge });
+  }
+});
+
+export function paneMoveButton(button) {
+  button.classList.add('cpn-pane-move');
+  button.setAttribute('aria-label', '拖动窗格到左、右、上或下，也可使用方向键');
+  button.title = button.getAttribute('aria-label');
+  button.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0 || event.pointerType !== 'mouse' ||
+        moving || !(childId || parentId)) return;
+    event.preventDefault();
+    requestWindow('move-start');
+  });
+  button.addEventListener('keydown', event => {
+    const edge = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom' }[event.key];
+    if (!edge) return;
+    event.preventDefault();
+    if (parentId) channel.postMessage({ type: 'move-pane', from: viewId, to: parentId, edge });
+    else movePane(edge, false);
+  });
+  return button;
+}
 
 // The user always chooses from the main sidebar. The child can still resolve
 // a conversation key against its own local list while that list stays offscreen.
@@ -668,10 +776,14 @@ document.addEventListener('pointerover', event => {
 }, true);
 
 export function updateRightControls(header, hasThread, headerBounds) {
-  if (!isRight()) return;
+  const child = isRight();
+  if (!child && (hasThread || !open || !childId)) {
+    if (controls) controls.hidden = true;
+    return;
+  }
   const bounds = headerBounds ?? header?.getBoundingClientRect();
-  if (bounds) childHeader = bounds.top;
-  checkHeaderTips(header);
+  if (child && bounds) childHeader = bounds.top;
+  if (child) checkHeaderTips(header);
   if (!controls) {
     controls = document.createElement('div');
     controls.id = 'secondary-pane-actions';
@@ -685,14 +797,18 @@ export function updateRightControls(header, hasThread, headerBounds) {
     });
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
-    dismiss.title = '收起分屏';
+    dismiss.title = '关闭此窗格';
     dismiss.setAttribute('aria-label', dismiss.title);
     dismiss.textContent = '×';
-    dismiss.addEventListener('click', () => send('collapse', parentId));
-    controls.append(choose, dismiss);
+    dismiss.addEventListener('click', closeCurrentPane);
+    const move = document.createElement('button');
+    move.type = 'button';
+    move.textContent = '⠿';
+    controls.append(choose, paneMoveButton(move), dismiss);
     document.body.append(controls);
     chooseButton(choosing);
   }
+  controls.firstChild.hidden = !child;
   if (controls.hidden) controls.hidden = false;
   const hasTitle = !hasThread && header && [...header.querySelectorAll('button')].some(button => {
     const { width, left } = button.getBoundingClientRect();
@@ -702,8 +818,9 @@ export function updateRightControls(header, hasThread, headerBounds) {
   if (!hasThread) {
     const top = (bounds ? bounds.top + 5 : 47) + 'px';
     if (controls.style.top !== top) controls.style.top = top;
+    if (!child && bounds) controls.style.right = Math.max(8, window.innerWidth - bounds.right + 96) + 'px';
   }
-  if (hasThread && !hadThread) {
+  if (child && hasThread && !hadThread) {
     showRightList(false);
   }
   hadThread = hasThread;
@@ -792,11 +909,14 @@ channel.onmessage = event => {
     const folded = type === 'folded';
     document.documentElement.toggleAttribute('data-local-pane-folded', folded);
     if (folded) {
+      clearMove();
       ++selectionSerial;
       guide.hidden = true;
       chooseButton(false);
       showRightList(false);
     } else onChange();
+  } else if (type === 'move-preview' && moving && parentId && from === parentId) {
+    showDrop(Object.hasOwn(edges, event.data.edge) ? event.data.edge : null);
   } else if (type === 'guide' && parentId && from === parentId) {
     childPreview(event.data.fraction, !!event.data.stacked);
   } else if (type === 'choose' && parentId && from === parentId && selection &&
@@ -807,7 +927,7 @@ channel.onmessage = event => {
     if (type === 'stop-pick') setPicking(false);
     if (type === 'cancel-drag') endDrag(false);
     if (type === 'focus') updateFocus(true);
-    if (type === 'collapse') close();
+    if (type === 'move-pane') movePane(event.data.edge, true);
     if (type === 'not-found') announce('第二栏暂未加载该会话，可在“选择对话”中打开');
   }
 };

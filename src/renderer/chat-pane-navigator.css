@@ -425,6 +425,12 @@ html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-cont
 [data-local-split-main="columns"] header.shell-header-controls {
     inset-inline-end: var(--pane-space) !important;
 }
+[data-local-split-main="columns"][data-local-pane-leading] :is(header.shell-header-controls, main) {
+    translate: var(--pane-space) 0 !important;
+}
+[data-local-split-main="rows"][data-local-pane-leading] :is(header.shell-header-controls, main) {
+    translate: 0 var(--pane-space) !important;
+}
 @property --upper-height { syntax: "<length>"; inherits: false; initial-value: 10000px; }
 [data-local-chat-stage][data-local-upper] {
     height: var(--upper-height) !important;
@@ -502,6 +508,7 @@ html[data-local-choosing] #app-shell-sidebar .sidebar-item:hover {
 }
 #secondary-chat-slot[data-folded] {
     top: 0 !important;
+    left: auto !important;
     right: 0 !important;
     width: 1px !important;
     height: 1px !important;
@@ -545,6 +552,26 @@ html[data-local-choosing] #app-shell-sidebar .sidebar-item:hover {
     background: var(--nav-active);
 }
 html[data-chat-paired] #secondary-chat-tools .nav-caption { display: none; }
+html[data-chat-paired] #secondary-chat-tools :is(.cpn-pane-close, .cpn-pane-move) .nav-caption { display: inline; }
+.local-chat-ui .cpn-pane-move { cursor: grab; touch-action: none; }
+html[data-cpn-moving] .cpn-pane-move { cursor: grabbing; }
+.local-chat-ui .cpn-pane-close { font-size: 20px; }
+#cpn-pane-drop {
+    z-index: 85;
+    pointer-events: none;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    border: 1px solid var(--nav-active);
+    border-radius: 9px;
+    color: var(--nav-fg);
+    background: var(--nav-base);
+    padding: 8px 14px;
+}
+#cpn-pane-drop[data-edge="left"] { border-left-width: 5px; }
+#cpn-pane-drop[data-edge="right"] { border-right-width: 5px; }
+#cpn-pane-drop[data-edge="top"] { border-top-width: 5px; }
+#cpn-pane-drop[data-edge="bottom"] { border-bottom-width: 5px; }
 html[data-chat-paired] #secondary-chat-tools button { min-width: 25px; padding-inline: 4px; }
 #secondary-chat-guide { background: var(--nav-active); }
 #secondary-chat-divider[aria-orientation="horizontal"] { cursor: row-resize; }

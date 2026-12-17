@@ -54,6 +54,9 @@ unmap_window = bind(xlib, "XUnmapWindow", c_int, c_void_p, c_ulong)
 map_native_window = bind(xlib, "XMapWindow", c_int, c_void_p, c_ulong)
 move_resize_window = bind(xlib, "XMoveResizeWindow", c_int, c_void_p, c_ulong,
                           c_int, c_int, c_uint, c_uint)
+window_tree = bind(xlib, "XQueryTree", c_int, c_void_p, c_ulong, POINTER(c_ulong),
+                   POINTER(c_ulong), POINTER(POINTER(c_ulong)), POINTER(c_uint))
+release_tree = bind(xlib, "XFree", c_int, c_void_p)
 
 EVENT_MASK = 1 << 11
 SUBSTRUCTURE_NOTIFY = 1 << 19
@@ -79,6 +82,25 @@ class PaneWindows:
         self.clip, self.peer, self.root = clip, peer, root
         self.geometry = geometry
         self.saved = False
+
+    def withdraw(self):
+        unmap_window(self.xdisplay, self.peer)
+        self.display.flush()
+
+    def is_at_root(self):
+        root, parent, count = c_ulong(), c_ulong(), c_uint()
+        subtree = POINTER(c_ulong)()
+        self.display.error_trap_push()
+        found = window_tree(self.xdisplay, self.peer, root, parent, subtree, count)
+        error = self.display.error_trap_pop()
+        if subtree:
+            release_tree(subtree)
+        return bool(found and not error and parent.value == self.root)
+
+    def reveal_peer(self):
+        self.display.error_trap_push()
+        map_native_window(self.xdisplay, self.peer)
+        self.display.error_trap_pop_ignored()
 
     def attach(self):
         # The save-set belongs to the client that created the clip window.

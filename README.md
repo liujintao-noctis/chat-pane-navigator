@@ -1,40 +1,51 @@
 # Chat Pane Navigator
 
-**对话分屏导航**为 Linux X11 上的 ChatGPT 桌面端提供目录、全宽阅读与双对话分屏。它使用独立桌面入口和本机生成的显示资源层。
+Chat Pane Navigator 为 ChatGPT 桌面端添加对话目录、全宽阅读和双对话分屏。安装后继续从系统应用菜单打开 **ChatGPT**，并沿用客户端的登录状态和配置。
 
 ## 功能
 
-- 从对话提问和回复标题生成目录，支持搜索、按提问查看、展开子标题及定位。
-- 在目录右上角打开「外观」，可调整目录字号、文字颜色和行距，也可恢复默认设置。选项保存在独立客户端中，并同步到两个分屏的目录。
-- 切换正文全宽或标准宽度。
-- 把两个独立对话放在同一窗口内，可左右或上下分屏。两栏各自可以滚动和输入。
-- 从主侧栏右键打开对话，或用第二栏的「选择对话」指定目标。
-- 分界线平时隐藏，悬停时显示。拖动显示预览，松手后排版。按 Esc 取消，双击恢复均分。
-- 「收起分屏」会保留副窗和阅读位置。分屏菜单里的「关闭副窗并释放内存」会关闭副窗，副窗存在待发送内容或正在生成回复时会提示保留。已保存的对话可以从侧栏再次打开。
+- 目录支持搜索提问和回复标题、折叠子标题、定位章节。可调整目录字号、文字颜色和行距。
+- 两条对话可在同一窗口左右或上下排列，各自滚动和输入。可以从会话列表的右键菜单打开第二栏。
+- 用任一窗格工具栏上的拖拽手柄将它移到左、右、上、下区域。松手应用，按 Esc 取消。手柄获得键盘焦点后也可用方向键移动。
+- 两个窗格都提供关闭按钮。关闭其中一栏后，剩下的对话占满窗口。含草稿、附件或正在生成回复的窗格会保留并提示。
+- 分界线悬停时显示。拖动调整大小，双击恢复均分。「收起分屏」保留两栏的草稿和阅读位置。
 
 ## 安装
 
-当前已验证 Ubuntu 22.04、GNOME X11、ChatGPT Linux deb `26.1212.42035`。需要已安装的 ChatGPT 桌面端及以下系统依赖。
+当前支持安装在系统路径 `/usr/lib/chatgpt` 的 ChatGPT Linux deb 和 X11 会话。测试环境为 Ubuntu 22.04，客户端版本为 `26.1212.42035`。Windows、macOS、原生 Wayland 和其他安装格式暂时没有适配。
+
+1. 从 [GitHub Releases](https://github.com/liujintao-noctis/chat-pane-navigator/releases/latest) 下载 `chat-pane-navigator-v*-linux-x11.tar.gz` 及其 `.sha256` 文件。
+2. 安装依赖并解压。在解压后的目录运行安装脚本。
+
+   ```sh
+   sudo apt install bubblewrap libxcb1 python3 python3-gi gir1.2-gtk-3.0 gir1.2-wnck-3.0
+   sha256sum -c chat-pane-navigator-v0.2.0-linux-x11.tar.gz.sha256
+   tar -xzf chat-pane-navigator-v0.2.0-linux-x11.tar.gz
+   cd chat-pane-navigator-v0.2.0
+   python3 scripts/install.py
+   ```
+
+3. 退出 ChatGPT 后，从系统应用菜单重新打开 **ChatGPT**。
+
+安装为当前用户设置桌面入口。在终端直接运行 `/usr/bin/chatgpt` 会按系统包的原有路径启动。如果客户端升级后资源结构超出当前支持范围，应用菜单会回到标准界面。客户端已有自定义的用户级 `chatgpt.desktop` 时，安装器会提示冲突。
+
+## 查看版本、更新和卸载
+
+在对话工具栏打开「分屏 → 插件管理」。也可在支持桌面操作的桌面环境中，右键应用菜单中的 **ChatGPT**，打开「插件管理」。窗口显示已安装版本，可检查更新、安装更新和卸载。操作完成后重新启动 ChatGPT 生效。
+
+命令行也可执行同样的操作。自定义了 `XDG_DATA_HOME` 时，使用该路径下的安装目录。
 
 ```sh
-sudo apt install bubblewrap libxcb1 python3 python3-gi gir1.2-gtk-3.0 gir1.2-wnck-3.0
-python3 scripts/install.py
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/chat-pane-navigator/current/scripts/install.py" status
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/chat-pane-navigator/current/scripts/install.py" update
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/chat-pane-navigator/current/scripts/install.py" uninstall
 ```
 
-安装后从应用菜单启动 **ChatGPT（独立账号）**。运行中的窗口会在下次启动时加载新版本。初次启动独立入口后，按客户端提示登录所需账号。
-
-已有独立入口时，安装器保留原启动参数，将旧插件保存到应用数据目录的 `chat-pane-navigator-backup/`，并把安装入口指向本仓库的 `src/`。独立账号的客户端配置与 CLI 配置分别位于 `chatgpt-app-secondary/desktop/` 和 `chatgpt-app-secondary/codex/`，以 `$XDG_DATA_HOME` 或默认的 `~/.local/share/` 为根目录。
-
-```sh
-python3 scripts/install.py status
-python3 scripts/install.py rollback
-```
-
-`rollback` 恢复迁移前的插件和入口。全新安装时，它移除本项目生成的目录链接与桌面入口，保留账号数据。执行回滚后重新打开桌面端。
+发布包只包含项目代码和文档。安装器在本机读取客户端资源，运行时按客户端原有设置加载用户资料。卸载时撤回用户级启动入口，删除已安装的插件版本。
 
 ## 开发与验证
 
-Python 3.10+ 和 Node.js 22+ 即可运行本地检查。测试使用临时目录、合成 ASAR 和窗口消息，运行时无需 npm 依赖。
+需要 Python 3.10+ 和 Node.js 22+。运行时无需 npm 依赖。
 
 ```sh
 npm run check
@@ -43,14 +54,10 @@ npm test
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/renderer/` | 对话目录、工具栏、双栏交互和视觉样式 |
-| `src/electron/` | 独立窗口配对、几何消息和焦点同步 |
-| `src/split.py`、`src/pane_geometry.py`、`src/x11_pane.py` | X11 子窗口、裁剪区域、焦点与窗口层级 |
-| `src/launch`、`src/prepare.py` | 启动、检测资源结构和生成本机缓存 |
-| `scripts/`、`tests/` | 安装、回滚、语法检查和回归测试 |
-
-客户端版本升级后，会根据新安装包重新构建资源。资源格式暂时无法识别时，独立入口会启动标准界面。缓存默认位于 `~/.cache/chat-pane-navigator/`，配置了 `XDG_CACHE_HOME` 时以该路径为根目录。Windows、macOS 和原生 Wayland 未纳入当前支持范围。
-
-仓库仅包含本项目的源码、文档和测试。安装和运行所需的 ChatGPT 资源由已安装客户端提供。项目暂未选定开源许可证。
+| `src/renderer/` | 目录、全宽、窗格交互和样式 |
+| `src/electron/` | 窗口配对、几何消息、草稿检查和关闭 |
+| `src/split.py`、`src/pane_geometry.py`、`src/x11_pane.py` | X11 裁剪、焦点和窗口层级 |
+| `src/launch`、`src/prepare.py` | 启动和构建客户端资源缓存 |
+| `scripts/install.py`、`tests/` | 安装维护和回归测试 |
 
 [架构与实机验收](docs/architecture.md) · [贡献指南](CONTRIBUTING.md) · [版本记录](CHANGELOG.md)

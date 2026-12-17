@@ -1,373 +1,400 @@
 #!/usr/bin/env python3
-"""Install or restore the Chat Pane Navigator desktop entry for one user."""
+"""Install and manage Chat Pane Navigator for the current Linux desktop user."""
 
 import argparse
+from contextlib import contextmanager
 import fcntl
+from hashlib import sha256
+import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
-import shlex
-import stat
+import shutil
 import sys
+import tarfile
 import tempfile
+from threading import Thread
+from urllib.request import urlopen
 
-
-SOURCE = Path(__file__).resolve().parents[1] / "src"
-PROFILE_NAME = "chatgpt-app-secondary"
-DESKTOP_NAME = "chatgpt-secondary.desktop"
-BACKUP_NAME = "chat-pane-navigator-backup"
-PENDING_NAME = ".pending"
-COMMENT = "Chat Pane Navigator · 对话目录、全宽阅读与分屏"
-CLEARED_ENV = (
-    "CODEX_APP_SERVER_WS_URL", "CODEX_SQLITE_HOME", "CODEX_CLI_PATH",
-    "CODEX_APP_RUNTIME_CLI_PATH", "OPENAI_API_KEY", "CODEX_API_KEY",
+PROJECT = "chat-pane-navigator"
+REPOSITORY = "liujintao-noctis/chat-pane-navigator"
+DESKTOP = "chatgpt.desktop"
+MARKER = "X-Chat-Pane-Navigator=true"
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+EXEC = re.compile(
+    r'(?m)^Exec=(?:chatgpt|/usr/bin/chatgpt|/usr/lib/chatgpt/codex-launcher|"/usr/bin/chatgpt")(?=[ \t\r\n]|$)'
 )
-LEGACY_FILES = {
-    "launch", "prepare.py", "split.py", "panes.js", "secondary-layout.js",
-    "secondary-layout.css", "secondary-window.cjs", "secondary-observer.cjs",
-}
+MAX_PACKAGE = 16 * 1024 * 1024
 
 
 class InstallError(ValueError):
-    """Installing here would overwrite something outside this project."""
+    pass
 
 
 def data_home():
-    configured = os.environ.get("XDG_DATA_HOME")
-    return Path(configured) if configured else Path.home() / ".local" / "share"
+    configured = Path(os.environ.get("XDG_DATA_HOME", ""))
+    return configured if configured.is_absolute() else Path.home() / ".local/share"
 
 
-def desktop_argument(argument):
-    return quote_exec(str(argument).replace("%", "%%"))
+def read_version(source):
+    metadata = json.loads((source / "package.json").read_text(encoding="utf-8"))
+    release = metadata.get("version")
+    if metadata.get("name") != PROJECT or not isinstance(release, str) or not VERSION.fullmatch(release):
+        raise InstallError("插件包缺少有效版本号。")
+    return release
 
 
-def quote_exec(value):
-    # Desktop Entry string escaping happens before Exec argument unquoting.
-    if value in ("%f", "%F", "%u", "%U", "%i", "%c", "%k"):
-        return value
-    if any(char in value for char in ("\0", "\n", "\r")):
-        raise InstallError("A desktop entry cannot contain a newline in an argument")
-    escaped = re.sub(r'([\\\"$`])', r'\\\1', value)
-    return '"' + escaped.replace("\\", "\\\\") + '"'
+def installed_version(location):
+    current = location / PROJECT / "current"
+    return read_version(current) if current.is_symlink() else None
 
 
-def desktop_command(profile, link, options=(), assignments=(), arguments=(), *, legacy=False):
-    settings = {
-        "CODEX_HOME": profile / "codex",
-        "CODEX_ELECTRON_USER_DATA_PATH": profile / "desktop",
-        "CODEX_APP_SERVER_FORCE_CLI": 1,
-    }
-    command = [desktop_argument("/usr/bin/env"), *map(quote_exec, options)]
-    for key in CLEARED_ENV:
-        command.extend(map(desktop_argument, ("-u", key)))
-    if not legacy:
-        settings["XDG_DATA_HOME"] = profile.parent
-    for assignment in assignments:
-        key = assignment.split("=", 1)[0]
-        if key not in settings and key not in CLEARED_ENV:
-            command.append(quote_exec(assignment))
-    command.extend(desktop_argument(f"{key}={value}") for key, value in settings.items())
-    if not legacy:
-        # GNU env accepts any operand containing '=' as an assignment.
-        command.append(desktop_argument("/bin/sh"))
-    command.extend(map(desktop_argument, (link / "launch", f"--user-data-dir={profile / 'desktop'}")))
-    arguments = iter(arguments)
-    skip_profile_value = False
-    for argument in arguments:
-        if skip_profile_value:
-            skip_profile_value = False
-            if not argument.startswith("-"):
-                continue
-        if argument == "--":
-            command.append(argument)
-            command.extend(map(quote_exec, arguments))
-            break
-        if argument == "--user-data-dir":
-            skip_profile_value = True
-        elif not argument.startswith("--user-data-dir="):
-            command.append(quote_exec(argument))
-    return " ".join(command)
+@contextmanager
+def locked_install(location):
+    root = location / PROJECT
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.is_symlink() or root.stat().st_uid != os.getuid():
+        raise InstallError("插件安装目录必须属于当前用户。")
+    fd = os.open(root / ".install-lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield root
 
 
-def create_desktop(profile, link, *, legacy=False):
-    return (
-        "[Desktop Entry]\n"
-        "Type=Application\n"
-        "Name=ChatGPT（独立账号）\n"
-        f"Comment={COMMENT}\n"
-        f"Exec={desktop_command(profile, link, legacy=legacy)}\n"
-        "Icon=chatgpt\n"
-        "Terminal=false\n"
-        "Categories=Utility;\n"
-    )
+def publish(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".cpn-") as temp:
+        temp_file = Path(temp) / path.name
+        temp_file.write_text(text, encoding="utf-8")
+        temp_file.replace(path)
 
 
-def owned_entry(original, link):
-    groups = list(re.finditer(r"(?m)^[ \t]*\[([^\]\r\n]+)\][ \t]*\r?$", original))
-    entries = [index for index, header in enumerate(groups) if header[1] == "Desktop Entry"]
-    if len(entries) != 1:
-        raise InstallError(f"{DESKTOP_NAME} must have exactly one Desktop Entry group")
-    index = entries[0]
-    start = groups[index].start()
-    end = groups[index + 1].start() if index + 1 < len(groups) else len(original)
-    commands = list(re.finditer(r"(?m)^[ \t]*Exec[ \t]*=[ \t]*([^\r\n]*)", original[start:end]))
-    if len(commands) != 1:
-        raise InstallError(f"{DESKTOP_NAME} must have exactly one Exec key")
-    match = commands[0]
-    escapes = {"\\": "\\", "s": " ", "n": "\n", "t": "\t", "r": "\r"}
-    command = re.sub(r"\\([\\sntr])", lambda item: escapes[item[1]], match[1])
-    try:
-        args = iter(re.sub(r"\\([$`])", r"\1", arg) for arg in shlex.split(command))
-    except ValueError as error:
-        raise InstallError(f"Invalid Exec in {DESKTOP_NAME}") from error
-    options, assignments = [], []
-    program = next(args, "")
-    if program in ("/usr/bin/env", "env"):
-        program = next(args, "")
-        while program:
-            if program == "--":
-                program = next(args, "")
-                break
-            if program in ("-u", "--unset"):
-                key = next(args, "")
-                if key not in CLEARED_ENV:
-                    options.extend((program, key))
-            elif program.startswith("--unset="):
-                if program.split("=", 1)[1] not in CLEARED_ENV:
-                    options.append(program)
-            elif program in ("-i", "--ignore-environment"):
-                options.append(program)
-            else:
-                break
-            program = next(args, "")
-        while re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", program):
-            assignments.append(program)
-            program = next(args, "")
-    if program in ("/bin/sh", "/usr/bin/sh"):
-        program = next(args, "")
-    if "%" in program.replace("%%", "") or program.replace("%%", "%") != str(link / "launch"):
-        raise InstallError(f"{DESKTOP_NAME} points to an unrelated launcher")
-    return start, end, match, options, assignments, args
+def desktop_entry(location):
+    return location / "applications" / DESKTOP
 
 
-def update_desktop(original, profile, link):
-    """Retain the installed shortcut's name, profile and network settings."""
-    if original is None:
-        return create_desktop(profile, link)
-    start, end, match, options, assignments, arguments = owned_entry(original, link)
-    group = original[start:end]
-    command = desktop_command(profile, link, options, assignments, arguments)
-    updated = group[:match.start(1)] + command + group[match.end(1):]
-    comment = r"(?m)^([ \t]*Comment[ \t]*=[ \t]*)[^\r\n]*"
-    if re.search(comment, updated):
-        updated = re.sub(comment, lambda match: match[1] + COMMENT, updated, count=1)
+def launcher(root):
+    return root / "current/src/launch"
+
+
+def quote_exec(path):
+    argument = str(path)
+    if any(c in argument for c in "\r\n\0"):
+        raise InstallError("桌面入口路径包含无效字符。")
+    argument = argument.replace("%", "%%")
+    argument = re.sub(r'([\\"$`])', r'\\\1', argument)
+    return '"' + argument.replace("\\", "\\\\") + '"'
+
+
+def is_managed(text, root):
+    lines = text.splitlines()
+    command = "Exec=" + quote_exec(launcher(root))
+    return MARKER in lines and any(line == command or line.startswith((command + " ", command + "\t"))
+                                   for line in lines)
+
+
+def stock_entry(location):
+    candidates = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    for directory in candidates.split(":"):
+        base = Path(directory)
+        candidate = base / "applications" / DESKTOP
+        if base.is_absolute() and base != location and candidate.is_file():
+            return candidate.read_text(encoding="utf-8")
+    raise InstallError("未找到受支持的 ChatGPT 桌面入口。")
+
+
+def managed_entry(stock, root):
+    header, separator, rest = stock.partition("[Desktop Entry]\n")
+    if not separator:
+        raise InstallError("ChatGPT 桌面入口缺少 Desktop Entry 段。")
+    entry, group_boundary, actions = rest.partition("\n[")
+    entry, count = EXEC.subn(lambda _: "Exec=" + quote_exec(launcher(root)), entry.strip("\n"))
+    if count != 1:
+        raise InstallError("ChatGPT 桌面入口的启动命令不受支持。")
+    entry = re.sub(r"(?m)^DBusActivatable=true$", "DBusActivatable=false", entry)
+    action_id = "ChatPaneNavigator"
+    if f"[Desktop Action {action_id}]" in actions:
+        raise InstallError("ChatGPT 桌面入口已使用插件管理操作名。")
+    if re.search(r"(?m)^Actions=", entry):
+        entry = re.sub(r"(?m)^(Actions=[^\r\n]*?);?$", lambda match: match[1].rstrip(";") + ";" + action_id + ";", entry)
     else:
-        newline = "\r\n" if "\r\n" in group else "\n"
-        updated = updated[:match.start()] + f"Comment={COMMENT}{newline}" + updated[match.start():]
-    return original[:start] + updated + original[end:]
+        entry += "\nActions=" + action_id + ";"
+    actions = EXEC.sub(lambda _: "Exec=" + quote_exec(launcher(root)), actions)
+    return header + separator + MARKER + "\n" + entry + "\n" + (
+        "[" + actions if group_boundary else ""
+    ).rstrip() + (f"\n\n[Desktop Action {action_id}]\nName=Chat Pane Navigator\n"
+                  f"Name[zh_CN]=插件管理\nExec={quote_exec(launcher(root))} --cpn-manage\n")
 
 
-def write_entry(destination, text):
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".chat-pane-navigator-") as temp:
-        staged = Path(temp) / DESKTOP_NAME
-        staged.write_text(text, encoding="utf-8")
-        staged.chmod(0o600)
-        staged.replace(destination)
+def existing_desktop(location, root):
+    desktop = desktop_entry(location)
+    if desktop.is_symlink() or (desktop.exists() and not desktop.is_file()):
+        raise InstallError("现有 ChatGPT 入口不是普通文件。")
+    if not desktop.exists():
+        return None
+    text = desktop.read_text(encoding="utf-8")
+    if not is_managed(text, root):
+        raise InstallError(f"桌面入口已有本地配置，请先处理 {desktop}。")
+    return text
 
 
-def read_desktop(path):
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise InstallError(f"Expected a regular desktop entry: {path}")
-    return path.read_bytes().decode("utf-8") if path.exists() else None
+def copy_release(source, destination):
+    destination.mkdir()
+    shutil.copy2(source / "package.json", destination)
+    shutil.copytree(source / "src", destination / "src", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (destination / "scripts").mkdir()
+    shutil.copy2(source / "scripts/install.py", destination / "scripts/install.py")
+    if not os.access(destination / "src/launch", os.X_OK):
+        raise InstallError("插件包缺少可执行的启动脚本。")
 
 
-def validate_backup(backup):
-    if backup.is_symlink() or (backup.exists() and not backup.is_dir()):
-        raise InstallError(f"Expected a real backup directory: {backup}")
-    if not backup.exists():
-        return
-    for entry in backup.iterdir():
-        if entry.is_symlink():
-            raise InstallError(f"Migration backup contains a symlink: {entry}")
-        if entry.name == "chat-layout" and entry.is_dir():
-            check_layout_links(entry)
-        elif entry.name not in (DESKTOP_NAME, PENDING_NAME) or not entry.is_file():
-            raise InstallError(f"Unexpected migration backup entry: {entry}")
-
-
-def check_layout_links(directory):
-    for entry in directory.iterdir():
-        if entry.is_symlink():
-            raise InstallError(f"Legacy layout contains a symlink: {entry}")
-        if entry.is_dir():
-            check_layout_links(entry)
-
-
-def legacy_layout(link):
-    return not link.is_symlink() and link.is_dir() and all((link / name).exists() for name in LEGACY_FILES)
-
-
-def profile_lock(profile):
-    if profile.is_symlink():
-        raise InstallError(f"Expected a real profile directory: {profile}")
-    fd = os.open(profile / ".chat-pane-navigator.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    lock = os.fdopen(fd, "r+")
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        lock.close()
-        raise InstallError(f"Expected a regular lock file in {profile}")
-    return lock
-
-
-def restore_backup(link, backup, desktop, current, source):
-    old_layout = backup / "chat-layout"
-    if old_layout.is_dir():
-        if link.is_symlink():
-            if link.resolve() != source:
-                raise InstallError(f"Existing layout link points to a different checkout: {link}")
-        elif link.exists():
-            raise InstallError(f"Existing layout prevents recovery: {link}")
-    elif not legacy_layout(link):
-        raise InstallError(f"Missing legacy layout for recovery: {backup}")
-
-    previous = read_desktop(backup / DESKTOP_NAME)
-    (backup / PENDING_NAME).touch(mode=0o600)
-    with tempfile.TemporaryDirectory(dir=link.parent, prefix=".rollback-") as temp:
-        if old_layout.is_dir():
-            staged_link = Path(temp) / "chat-layout"
-            if link.is_symlink():
-                link.rename(staged_link)
-            try:
-                old_layout.rename(link)
-            except BaseException:
-                if staged_link.is_symlink() and not link.exists() and not link.is_symlink():
-                    staged_link.rename(link)
-                raise
-        if current != previous:
-            if previous is None:
-                desktop.unlink(missing_ok=True)
-            else:
-                write_entry(desktop, previous)
-        # Retire the metadata as a unit, after the layout and desktop entry are live.
-        backup.rename(Path(temp) / "restored")
-
-
-def install(data_dir, source=SOURCE):
-    data_dir = Path(data_dir)
+def install(source, location, *, updating_from=None):
     source = Path(source).resolve()
-    if not os.access(source / "launch", os.X_OK):
-        raise InstallError("The source checkout is missing its executable launcher")
-    profile = data_dir / PROFILE_NAME
-    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
-    link = profile / "chat-layout"
-    backup = profile / BACKUP_NAME
-    desktop = data_dir / "applications" / DESKTOP_NAME
-    with profile_lock(profile) as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        validate_backup(backup)
-        original = read_desktop(desktop)
-        updated = update_desktop(original, profile, link)
-        if (backup / PENDING_NAME).is_file():
-            restore_backup(link, backup, desktop, original, source)
-            original = read_desktop(desktop)
-            updated = update_desktop(original, profile, link)
-        if link.is_symlink():
-            if link.resolve() != source:
-                raise InstallError(f"Existing layout link points to a different checkout: {link}")
-            if updated != original:
-                write_entry(desktop, updated)
-            return link, backup if backup.is_dir() else None
+    release = read_version(source)
+    with locked_install(location) as root:
+        desktop = desktop_entry(location)
+        original = existing_desktop(location, root)
+        current = root / "current"
+        if current.exists() and not current.is_symlink():
+            raise InstallError("当前版本路径已被占用。")
+        previous = os.readlink(current) if current.is_symlink() else None
+        if updating_from is not None and installed_version(location) != updating_from:
+            raise InstallError("已安装版本在下载期间发生变化，请重新检查。")
+        if previous and current.resolve() == source:
+            if original is None:
+                publish(desktop, managed_entry(stock_entry(location), root))
+            return release
+        updated = managed_entry(stock_entry(location), root)
+        release_dir = Path(tempfile.mkdtemp(prefix=f"release-{release}-", dir=root))
+        try:
+            copy_release(source, release_dir / "payload")
+            with tempfile.TemporaryDirectory(dir=root, prefix=".switch-") as temp:
+                pointer = Path(temp) / "current"
+                pointer.symlink_to(release_dir / "payload", target_is_directory=True)
+                pointer.replace(current)
+                try:
+                    if updated != original:
+                        publish(desktop, updated)
+                except OSError:
+                    if previous is None:
+                        current.unlink()
+                    else:
+                        pointer.symlink_to(previous)
+                        pointer.replace(current)
+                    raise
+        except BaseException:
+            shutil.rmtree(release_dir)
+            raise
+    return release
 
-        if link.exists() and not legacy_layout(link):
-            raise InstallError(f"Existing layout does not match the previous plugin: {link}")
-        if backup.exists():
-            raise InstallError(f"A previous migration backup already exists: {backup}")
 
-        with tempfile.TemporaryDirectory(dir=profile, prefix=".install-") as temp:
-            staged_link = Path(temp) / "chat-layout"
-            staged_link.symlink_to(source, target_is_directory=True)
-            has_legacy = link.exists()
-            if has_legacy:
-                check_layout_links(link)
-                metadata = Path(temp) / "previous"
-                metadata.mkdir(mode=0o700)
+def uninstall(location):
+    with locked_install(location) as root:
+        desktop = desktop_entry(location)
+        original = existing_desktop(location, root)
+        current = root / "current"
+        if not current.is_symlink() and original is None:
+            return
+        with tempfile.TemporaryDirectory(dir=root, prefix=".remove-") as temp:
+            staged = Path(temp) / "current"
+            if current.is_symlink():
+                current.rename(staged)
+            try:
                 if original is not None:
-                    write_entry(metadata / DESKTOP_NAME, original)
-                (metadata / PENDING_NAME).touch(mode=0o600)
-                metadata.rename(backup)
-            try:
-                if has_legacy:
-                    link.rename(backup / "chat-layout")
-                staged_link.replace(link)
-                if updated != original:
-                    write_entry(desktop, updated)
-                if has_legacy:
-                    (backup / PENDING_NAME).unlink()
-            except BaseException:
-                if has_legacy:
-                    restore_backup(link, backup, desktop, read_desktop(desktop), source)
-                elif link.is_symlink() and link.resolve() == source:
-                    if read_desktop(desktop) == updated and updated != original:
-                        if original is None:
-                            desktop.unlink()
-                        else:
-                            write_entry(desktop, original)
-                    link.unlink()
+                    desktop.unlink()
+            except OSError:
+                if staged.is_symlink():
+                    staged.rename(current)
                 raise
-    return link, backup if has_legacy else None
+            for release in root.glob("release-*"):
+                if release.is_dir() and not release.is_symlink() and (release / "payload/package.json").is_file():
+                    shutil.rmtree(release)
 
 
-def rollback(data_dir, source=SOURCE):
-    data_dir = Path(data_dir)
-    source = Path(source).resolve()
-    profile = data_dir / PROFILE_NAME
-    link = profile / "chat-layout"
-    backup = profile / BACKUP_NAME
-    desktop = data_dir / "applications" / DESKTOP_NAME
-    with profile_lock(profile) as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        validate_backup(backup)
-        pending = (backup / PENDING_NAME).is_file()
-        if not pending and (not link.is_symlink() or link.resolve() != source):
-            raise InstallError("The current installation does not belong to this checkout")
-        current = read_desktop(desktop)
-        if current is not None:
-            owned_entry(current, link)
-        if backup.exists():
-            restore_backup(link, backup, desktop, current, source)
+def fetch(url, limit):
+    with urlopen(url, timeout=20) as response:
+        if not response.geturl().startswith("https://"):
+            raise InstallError("下载链接发生了无效重定向。")
+        data = response.read(limit + 1)
+        if len(data) > limit:
+            raise InstallError("发布文件超出大小限制。")
+        return data
+
+
+def newer_release(installed):
+    url = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+    info = json.loads(fetch(url, 128 * 1024))
+    tag = info.get("tag_name", "")
+    if not isinstance(tag, str) or not tag.startswith("v") or not VERSION.fullmatch(tag[1:]):
+        raise InstallError("发布版本号无效。")
+    if tuple(map(int, tag[1:].split("."))) <= tuple(map(int, installed.split("."))):
+        return None
+    return tag
+
+
+def package_name(tag):
+    return f"{PROJECT}-{tag}-linux-x11.tar.gz"
+
+
+def unpack_release(path, directory, tag):
+    package_prefix = f"{PROJECT}-{tag}"
+    unpacked = 0
+    with tarfile.open(path, "r:gz") as archive:
+        for member in archive:
+            components = PurePosixPath(member.name).parts
+            if not components or components[0] != package_prefix or ".." in components:
+                raise InstallError("插件包包含无效路径。")
+            relative = components[1:]
+            if member.isdir():
+                continue
+            if not member.isfile():
+                raise InstallError("插件包包含未支持的文件类型。")
+            if relative not in (("package.json",), ("scripts", "install.py")) and relative[:1] != ("src",):
+                continue
+            unpacked += member.size
+            if unpacked > MAX_PACKAGE:
+                raise InstallError("解包大小超出限制。")
+            destination = directory.joinpath(*relative)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as source, destination.open("xb") as output:
+                shutil.copyfileobj(source, output)
+            if relative == ("src", "launch"):
+                destination.chmod(0o755)
+    if read_version(directory) != tag[1:]:
+        raise InstallError("插件包版本与发布版本不一致。")
+
+
+def update(location, installed, tag):
+    asset = package_name(tag)
+    base = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{asset}"
+    checksum = fetch(base + ".sha256", 1024).decode("ascii").split()
+    if len(checksum) != 2 or checksum[1] != asset or not re.fullmatch(r"[0-9a-f]{64}", checksum[0]):
+        raise InstallError("发布包校验文件无效。")
+    package = fetch(base, MAX_PACKAGE)
+    if sha256(package).hexdigest() != checksum[0]:
+        raise InstallError("发布包 SHA-256 校验失败。")
+    with tempfile.TemporaryDirectory(prefix="cpn-update-") as temp:
+        directory = Path(temp)
+        archive = directory / asset
+        archive.write_bytes(package)
+        unpack_release(archive, directory, tag)
+        return install(directory, location, updating_from=installed)
+
+
+def manage_graphically(location, running_version):
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+
+    version = installed_version(location)
+    if not version:
+        raise InstallError("未安装插件。")
+    dialog = Gtk.Dialog(title="Chat Pane Navigator")
+    dialog.set_default_size(420, -1)
+    dialog.add_button("关闭", Gtk.ResponseType.CLOSE)
+    dialog.add_button("检查更新", 1)
+    dialog.add_button("更新", 2)
+    dialog.add_button("卸载", 3)
+    dialog.set_response_sensitive(2, False)
+    version_label = Gtk.Label(label=f"已安装 v{version}", xalign=0)
+    notice = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
+    if running_version and version != running_version:
+        notice.set_text(f"当前运行 v{running_version}。重新启动 ChatGPT 后加载 v{version}。")
+    content = dialog.get_content_area()
+    content.set_border_width(16)
+    content.set_spacing(12)
+    content.add(version_label)
+    content.add(notice)
+    tag = None
+    busy = False
+
+    def finish(response, result, error):
+        nonlocal busy, version, tag
+        busy = False
+        if error:
+            notice.set_text(str(error))
+        elif response == 1:
+            tag = result
+            notice.set_text(f"发现 {tag}。" if tag else "已是最新版本。")
+        elif response == 2:
+            version = result
+            tag = None
+            version_label.set_text(f"已安装 v{version}")
+            notice.set_text("更新完成，退出并重新打开 ChatGPT 后生效。")
+        elif response == 3:
+            version = None
+            version_label.set_text("插件已卸载")
+            notice.set_text("退出 ChatGPT 后重新打开，恢复原有桌面入口。")
+        dialog.set_response_sensitive(1, bool(version))
+        dialog.set_response_sensitive(2, bool(version and tag))
+        dialog.set_response_sensitive(3, bool(version))
+
+    def run(response, action):
+        try:
+            result = action()
+        except (OSError, ValueError, tarfile.TarError) as error:
+            GLib.idle_add(finish, response, None, error)
         else:
-            if current is not None and current not in (
-                create_desktop(profile, link), create_desktop(profile, link, legacy=True),
-            ):
-                raise InstallError("The desktop entry has local edits")
-            desktop.unlink(missing_ok=True)
-            link.unlink()
-    return link
+            GLib.idle_add(finish, response, result, None)
+
+    def respond(_dialog, response):
+        nonlocal busy
+        if response < 0:
+            if not busy:
+                Gtk.main_quit()
+            return
+        if busy:
+            return
+        if response == 3:
+            confirm = Gtk.MessageDialog(transient_for=dialog, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                        buttons=Gtk.ButtonsType.OK_CANCEL, text="卸载 Chat Pane Navigator？")
+            answer = confirm.run()
+            confirm.destroy()
+            if answer != Gtk.ResponseType.OK:
+                return
+        actions = {1: lambda: newer_release(version), 2: lambda: update(location, version, tag),
+                   3: lambda: uninstall(location)}
+        busy = True
+        for button in (1, 2, 3):
+            dialog.set_response_sensitive(button, False)
+        notice.set_text("正在处理…")
+        Thread(target=run, args=(response, actions[response]), daemon=True).start()
+
+    dialog.connect("response", respond)
+    dialog.show_all()
+    Gtk.main()
+    dialog.destroy()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", choices=("install", "status", "rollback"), default="install")
+    parser.add_argument("action", nargs="?", choices=("install", "status", "check", "update", "uninstall", "rollback", "gui"),
+                        default="install")
+    parser.add_argument("--running-version")
     args = parser.parse_args()
+    location = data_home()
     try:
-        location = data_home()
-        if not location.is_absolute():
-            raise InstallError("XDG_DATA_HOME must be an absolute path")
         if args.action == "install":
-            link, backup = install(location)
-            print(f"Chat Pane Navigator: {link} -> {link.resolve()}")
-            if backup:
-                print(f"Previous layout: {backup}")
-        elif args.action == "rollback":
-            print(f"Restored previous installation: {rollback(location)}")
+            print(f"已安装 {PROJECT} v{install(Path(__file__).resolve().parents[1], location)}。重新启动 ChatGPT 后生效。")
+        elif args.action in ("uninstall", "rollback"):
+            uninstall(location)
+            print("插件已卸载。重新启动 ChatGPT 后生效。")
+        elif args.action == "gui":
+            manage_graphically(location, args.running_version)
         else:
-            link = location / PROFILE_NAME / "chat-layout"
-            if not link.is_symlink() or link.resolve() != SOURCE:
-                print("Chat Pane Navigator is not installed from this checkout")
-                return 1
-            print(f"Chat Pane Navigator: {link} -> {link.resolve()}")
-    except (InstallError, OSError, UnicodeError) as error:
-        print(f"Chat Pane Navigator: {error}", file=sys.stderr)
+            version = installed_version(location)
+            if not version:
+                raise InstallError("未安装插件。")
+            print(f"{PROJECT} v{version}")
+            if args.action in ("check", "update"):
+                tag = newer_release(version)
+                if tag and args.action == "update":
+                    print(f"已更新到 v{update(location, version, tag)}。重新启动 ChatGPT 后生效。")
+                else:
+                    print(f"发现 {tag}。" if tag else "已是最新版本。")
+    except (OSError, ValueError, tarfile.TarError) as error:
+        print(f"{PROJECT}: {error}", file=sys.stderr)
         return 1
     return 0
 

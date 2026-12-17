@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('../src/renderer/panes.js', import.meta.url), 'utf8')
   .replace(/^export (?=function)/gm, '') +
-  '\n({ setSplit, hasSecondaryChat, isRight, orientation, releaseSecondaryChat, reproportion })';
+  '\n({ setSplit, hasSecondaryChat, isRight, orientation, releaseSecondaryChat, reproportion, dropEdge })';
 
 function loadPanes() {
   const window = Object.assign(new EventTarget(), { innerWidth: 1400, innerHeight: 900 });
@@ -307,4 +307,12 @@ test('releasing the primary button while another button stays down commits the f
   fire('pointermove', 3, 820);
   fire('pointermove', 2, 880);
   assert.equal(slot.style.width, '515px');
+});
+
+test('pane targets respect the titlebar, sidebar, centre and all four edges', () => {
+  const { panes } = loadPanes();
+  for (const [x, y, expected] of [[245, 420, 'left'], [1390, 420, 'right'], [720, 72, 'top'],
+    [720, 897, 'bottom'], [720, 420, null], [199, 420, null], [720, 30, null]]) {
+    assert.equal(panes.dropEdge(x, y, 200, 48, 1400, 900), expected);
+  }
 });

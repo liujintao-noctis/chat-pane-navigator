@@ -31,17 +31,19 @@ class SplitViewTests(unittest.TestCase):
         with patch.dict(sys.modules, {"gi": gi, "gi.repository": repository}):
             self.split = load_split()
         self.view = self.split.SplitView.__new__(self.split.SplitView)
+        self.view.withdrawn = False
 
     def test_invalid_geometry_does_not_remove_the_stdin_watch_before_eof(self):
         self.view.frames = self.split.GeometryFrames()
         self.view.clip = None
         self.view.shape = None
+        self.view.move_token = None
         self.view.schedule_attach = Mock()
-        with patch.object(self.split.os, "read", side_effect=(b"\xff\nbad\n", b"[0.5,1,0,0,1]\n", b"")):
+        with patch.object(self.split.os, "read", side_effect=(b"\xff\nbad\n", b"[0.5,1,0,0,1,0.5,0]\n", b"")):
             self.assertTrue(self.view.receive(0, self.split.GLib.IO_IN))
             self.assertIsNone(self.view.shape)
             self.assertTrue(self.view.receive(0, self.split.GLib.IO_IN))
-            self.assertEqual([.5, 1, 0, 0, 1], self.view.shape)
+            self.assertEqual([.5, 1, 0, 0, 1, .5, 0], self.view.shape)
             self.assertFalse(self.view.receive(0, self.split.GLib.IO_IN))
         self.view.schedule_attach.assert_called_once()
         self.split.Gtk.main_quit.assert_called_once()
@@ -66,7 +68,7 @@ class SplitViewTests(unittest.TestCase):
         self.view.host, self.view.outer, self.view.inner = ops.host, ops.outer, ops.inner
         self.view.clip, self.view.pane, self.view.display = ops.clip, ops.pane, ops.display
         self.view.x11 = ops.x11
-        self.view.shape = [.5, .5, .1, 1, 1]
+        self.view.shape = [.5, .5, .1, 1, 1, .5, .5]
         self.view.selected = self.view.layout = self.view.surface = self.view.restack_timer = None
         self.view.peer_id = 30
         self.view.read_stack = Mock()
@@ -167,6 +169,7 @@ def xvfb_case(role, *args):
         if args[2] == "crash":
             os._exit(0)
         view = split.SplitView.__new__(split.SplitView)
+        view.withdrawn = False
         view.clip, view.pane, view.x11 = clip, pane, None
         view.close()
         assert parent_of(peer_id) == root.get_xid()
@@ -179,10 +182,12 @@ def xvfb_case(role, *args):
         for mode in ("clean", "crash"):
             subprocess.run([sys.executable, "-B", __file__, "xvfb-worker", str(host.get_xid()),
                             str(peer.get_xid()), mode], timeout=5, check=True)
+            # The X11 save-set reparents to the closest surviving ancestor.
+            expected_parent = root.get_xid() if mode == "clean" else host.get_xid()
             deadline = time.monotonic() + 1
-            while parent_of(peer.get_xid()) != root.get_xid() and time.monotonic() < deadline:
+            while parent_of(peer.get_xid()) != expected_parent and time.monotonic() < deadline:
                 time.sleep(.01)
-            assert parent_of(peer.get_xid()) == root.get_xid(), mode
+            assert parent_of(peer.get_xid()) == expected_parent, mode
 
 
 if __name__ == "__main__":

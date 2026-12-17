@@ -1,6 +1,9 @@
-"""Embed one sibling ChatGPT X11 window. Read five normalized values from the parent process."""
+"""Embed one sibling ChatGPT X11 window using normalized geometry from the parent."""
 
+import json
 import os
+from math import hypot
+from time import monotonic
 import signal
 import sys
 
@@ -28,6 +31,10 @@ class SplitView:
         self.x11 = self.pane = None
         self.restack_timer = None
         self.attach_source = None
+        self.withdrawn = False
+        self.move_token = self.move_start = self.move_point = None
+        self.move_timer = None
+        self.move_active = False
         self.window_watch = self.screen.connect("window-opened", self.window_opened)
         GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
                           self.receive)
@@ -49,11 +56,45 @@ class SplitView:
         shape = self.frames.feed(data)
         if shape is not None:
             self.shape = shape
+            self.track_move(shape[7] if len(shape) == 8 else None)
             if self.clip is None:
                 self.schedule_attach()
-            else:
+            elif self.x11:
                 self.resized()
         return True
+
+    def track_move(self, token):
+        if token == self.move_token:
+            return
+        if self.move_timer:
+            GLib.source_remove(self.move_timer)
+            self.move_timer = None
+        self.move_token = token
+        self.move_start = self.move_point = None
+        self.move_active = False
+        if token:
+            self.move_timer = GLib.timeout_add(24, self.sample_move)
+
+    def sample_move(self):
+        if not self.host or not self.outer:
+            return GLib.SOURCE_CONTINUE
+        pointer = self.display.get_default_seat().get_pointer()
+        _, x, y, modifiers = self.outer.get_device_position(pointer)
+        released = not bool(modifiers & Gdk.ModifierType.BUTTON1_MASK)
+        if self.move_start is None:
+            self.move_start = (x, y)
+        start_x, start_y = self.move_start
+        self.move_active = self.move_active or hypot(x - start_x, y - start_y) >= 5
+        if released or (self.move_active and self.move_point != (x, y)):
+            self.move_point = (x, y)
+            width, height = self.host.get_client_window_geometry()[2:]
+            scale = max(1, self.outer.get_scale_factor())
+            point = [x * scale / max(1, width), y * scale / max(1, height)] if self.move_active else [None, None]
+            print(json.dumps([self.move_token, *point, released]), flush=True)
+        if released:
+            self.move_timer = None
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
 
     def window_opened(self, _screen, window):
         if window.get_xid() in (self.host_id, self.peer_id):
@@ -94,21 +135,36 @@ class SplitView:
         root = self.outer.get_screen().get_root_window().get_xid()
         self.pane = PaneWindows(self.display, self.clip.get_xid(), self.peer_id, root,
                                 peer.get_client_window_geometry())
+        self.was_active = host.is_active() or peer.is_active()
+        # Wait for the window manager to finish unmanaging the peer before
+        # embedding it. Otherwise its pending ReparentWindow can take it back.
+        self.withdrawn = True
+        self.withdraw_deadline = monotonic() + 1
+        self.pane.withdraw()
+        GLib.timeout_add(16, self.embed)
+        return False
+
+    def embed(self):
+        if not self.pane.is_at_root():
+            if monotonic() < self.withdraw_deadline:
+                return GLib.SOURCE_CONTINUE
+            Gtk.main_quit()
+            return GLib.SOURCE_REMOVE
         try:
             self.x11 = PaneConnection(self.host_id, self.clip.get_xid(), self.peer_id)
         except OSError as error:
             print(f"Chat Pane Navigator: {error}", file=sys.stderr)
             Gtk.main_quit()
             return False
-        active = host.is_active() or peer.is_active()
         if not self.pane.attach():
             Gtk.main_quit()
             return False
+        self.withdrawn = False
         self.place()
         GLib.io_add_watch(self.x11.fd, GLib.PRIORITY_DEFAULT,
                           GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.stack_changed)
         self.restack()
-        if active:
+        if self.was_active:
             self.host.activate(Gdk.CURRENT_TIME)
         self.host.connect("geometry-changed", self.resized)
         return False
@@ -205,10 +261,13 @@ class SplitView:
 
     def close(self):
         try:
+            if self.withdrawn and self.pane:
+                self.pane.reveal_peer()
             if self.clip is not None and (self.pane is None or self.pane.detach()):
                 if not self.clip.is_destroyed():
                     self.clip.destroy()
                 self.clip = None
+            return self.clip is None
         finally:
             if self.x11:
                 self.x11.close()
@@ -227,4 +286,5 @@ if __name__ == "__main__":
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, quit_on_signal)
         Gtk.main()
     finally:
-        view.close()
+        if view.close():
+            print('"detached"', flush=True)

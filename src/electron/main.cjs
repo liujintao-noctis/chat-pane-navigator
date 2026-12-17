@@ -1,15 +1,18 @@
 'use strict';
 
-// Private entry for the secondary profile. Load the packaged application intact.
+// Load the packaged application before registering integration for its windows.
 require('./.vite/build/early-bootstrap.js');
 
-const { app, Menu, screen } = require('electron');
+const { app, dialog, Menu, screen } = require('electron');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
 const profile = process.env.CHAT_PANE_NAVIGATOR_PROFILE;
 const source = process.env.CHAT_PANE_NAVIGATOR_SOURCE;
+const manager = process.env.CHAT_PANE_NAVIGATOR_MANAGER;
+const version = process.env.CHAT_PANE_NAVIGATOR_VERSION;
 const channel = 'chat-pane-navigator-geometry-v1';
 const pairChannel = 'chat-pane-navigator-pair-v1';
 const mainPage = 'app://-/index.html';
@@ -23,8 +26,9 @@ const isViewId = value => typeof value === 'string' &&
 const appPage = url => url.split(/[?#]/, 1)[0];
 
 function validShape(shape) {
-  return Array.isArray(shape) && shape.length === 5 && [0, 1, 2, 3, 4].every(i =>
-    Object.hasOwn(shape, i) && Number.isFinite(shape[i]) && shape[i] >= 0 && shape[i] <= 1);
+  return Array.isArray(shape) && shape.length === 7 && [0, 1, 2, 3, 4, 5, 6].every(i =>
+    Object.hasOwn(shape, i) && Number.isFinite(shape[i]) && shape[i] >= 0 && shape[i] <= 1) &&
+    shape[0] + shape[5] <= 1.000001 && shape[1] + shape[6] <= 1.000001;
 }
 
 function directOpenRequest(url) {
@@ -91,6 +95,7 @@ function wireWindows() {
   const pairs = new Map();
   const openingFile = new AsyncLocalStorage();
   const placement = rememberPrimary(app, screen, profile);
+  let managing = false;
 
   function available(state) {
     return !state.win.isDestroyed() && !state.navigation && appPages.has(appPage(state.wc.getURL()));
@@ -109,6 +114,7 @@ function wireWindows() {
     const { id, host, child } = pair;
     if (pairs.get(id) !== pair) return;
     pairs.delete(id);
+    clearTimeout(pair.move?.deadline);
     host.pair = null;
     if (child) child.pair = null;
     restorePaneThrottling(pair);
@@ -157,28 +163,33 @@ function wireWindows() {
   }
 
   function resizePair(pair) {
-    if (!pair.confirmed || !pair.shape) return;
+    if (!pair.confirmed || !pair.shape || pair.promoting) return;
     if (!pair.worker) {
       if (!available(pair.host) || !available(pair.child)) return;
       let subprocess;
       try {
         const xid = state => String(state.win.getNativeWindowHandle().readUInt32LE(0));
         subprocess = spawn('/usr/bin/python3', ['-EsB', path.join(source, 'split.py'),
-          xid(pair.host), xid(pair.child)], { stdio: ['pipe', 'ignore', 'inherit'] });
+          xid(pair.host), xid(pair.child)], { stdio: ['pipe', 'pipe', 'inherit'] });
       } catch {
         finishPair(pair, 'failed');
         return;
       }
       const worker = pair.worker = { process: subprocess };
-      const failed = () => finishPair(pair, 'failed');
+      const failed = () => {
+        if (!pair.promoting) finishPair(pair, 'failed');
+      };
       const exited = () => {
         worker.exited = true;
         clearTimeout(worker.deadline);
-        failed();
+        if (!pair.promoting) failed();
       };
       subprocess.once('exit', exited);
       subprocess.once('close', exited);
       subprocess.on('error', failed);
+      if (subprocess.stdout) {
+        createInterface({ input: subprocess.stdout }).on('line', line => receiveHelper(pair, worker, line));
+      }
       if (!subprocess.stdin) {
         failed();
         return;
@@ -189,8 +200,80 @@ function wireWindows() {
         writeShape(pair);
       });
     }
-    pair.worker.pending = pair.shape;
+    pair.worker.pending = pair.move ? [...pair.shape, pair.move.token] : pair.shape;
     writeShape(pair);
+  }
+
+  function stopMove(pair) {
+    if (!pair.move) return;
+    clearTimeout(pair.move.deadline);
+    pair.move = null;
+    for (const state of [pair.host, pair.child]) send(state, 'move-state', pair, false);
+    resizePair(pair);
+  }
+
+  function receiveHelper(pair, worker, line) {
+    if (pairs.get(pair.id) !== pair) return;
+    let sample;
+    try { sample = JSON.parse(line); } catch { return; }
+    if (sample === 'detached') {
+      worker.detached = true;
+      return;
+    }
+    if (!pair.move) return;
+    if (!Array.isArray(sample) || sample.length !== 4 || sample[0] !== pair.move.token ||
+        typeof sample[3] !== 'boolean') return;
+    const [, x, y, released] = sample;
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      send(pair.host, 'move-point', pair, { x, y, released, child: pair.move.child });
+    }
+    if (released) stopMove(pair);
+  }
+
+  function releaseHost(pair) {
+    const { host, child, worker } = pair;
+    const bounds = host.win.getNormalBounds();
+    const maximized = host.win.isMaximized();
+    pair.promoting = true;
+    const promote = () => {
+      if (pairs.get(pair.id) !== pair) return;
+      if (!available(host) || !available(child)) {
+        finishPair(pair, 'failed');
+        return;
+      }
+      finishPair(pair, 'closed');
+      child.win.setBounds(bounds);
+      if (maximized) child.win.maximize();
+      child.win.show();
+      child.win.focus();
+      placement.track(child.win);
+      // Native beforeunload may still keep the former host as a normal window.
+      host.win.close();
+    };
+    if (worker && !worker.exited) {
+      worker.process.once('close', () => {
+        if (worker.detached) promote();
+        else finishPair(pair, 'failed');
+      });
+      stopWorker(worker);
+    } else promote();
+  }
+
+  function managePlugin(win) {
+    if (managing) return;
+    if (!manager || !path.isAbsolute(manager)) {
+      dialog.showMessageBox(win, { title: 'Chat Pane Navigator', message: 'Chat Pane Navigator' +
+        (version ? ' v' + version : ''), detail: '通过发布包安装后可管理更新和卸载。' });
+      return;
+    }
+    managing = true;
+    const args = ['-EsB', manager, 'gui'];
+    if (version) args.push('--running-version', version);
+    const child = spawn('/usr/bin/python3', args, { stdio: 'ignore' });
+    child.once('close', () => { managing = false; });
+    child.once('error', () => {
+      if (!win.isDestroyed()) dialog.showMessageBox(win, { title: 'Chat Pane Navigator', message: '无法打开插件管理。' });
+    });
   }
 
   app.on('browser-window-created', (_event, win) => {
@@ -290,7 +373,10 @@ function wireWindows() {
       if (action === 'host' && pair?.id === id && pair.confirmed && pair.host === state &&
           validShape(value)) {
         pair.shape = value;
-        if (!value[4]) restorePaneThrottling(pair);
+        if (!value[4]) {
+          restorePaneThrottling(pair);
+          if (pair.move) return stopMove(pair);
+        }
         resizePair(pair);
         return;
       }
@@ -299,6 +385,8 @@ function wireWindows() {
         if (state.viewId && state.viewId !== id && pair) return;
         state.viewId = id;
         offerPair(state);
+      } else if (action === 'manage' && id === state.viewId) {
+        managePlugin(win);
       } else if (pair?.id !== id) {
         return;
       } else if (action === 'open-file' && pair.host === state && !pair.child && !pair.fileStarted) {
@@ -324,26 +412,38 @@ function wireWindows() {
           !pair.confirmed && available(pair.child)) {
         pair.confirmed = true;
         placement.track(win);
-      } else if (action === 'release-request' && pair.confirmed && pair.host === state &&
-          available(pair.child)) {
+      } else if (action === 'move-start' && pair.confirmed && pair.worker && pair.shape?.[4] &&
+          !pair.move && !pair.release && !pair.promoting) {
+        const deadline = setTimeout(() => stopMove(pair), 30000);
+        deadline.unref();
+        pair.move = { token: randomUUID(), child: pair.child === state, deadline };
+        for (const member of [pair.host, pair.child]) send(member, 'move-state', pair, true);
+        resizePair(pair);
+      } else if (action === 'move-cancel') {
+        stopMove(pair);
+      } else if (action === 'release-request' && pair.confirmed && !pair.promoting &&
+          (value === 'current' || (state === pair.host && value === 'companion'))) {
+        const target = value === 'current' ? state : pair.child;
+        const other = target === pair.host ? pair.child : pair.host;
+        if (!available(target) || !available(other)) return;
+        stopMove(pair);
         const token = randomUUID();
-        pair.release = { token, expires: Date.now() + releaseRequestMs };
-        send(pair.child, 'release-check', pair, token);
-      } else if (action === 'release-result' && pair.confirmed && pair.child === state &&
-          available(pair.host) && pair.release && pair.release.token === value?.token &&
+        pair.release = { token, target, requester: state, expires: Date.now() + releaseRequestMs };
+        send(target, 'release-check', pair, token);
+      } else if (action === 'release-result' && pair.confirmed && pair.release?.target === state &&
+          pair.release.token === value?.token &&
           pair.release.expires >= Date.now() && typeof value.allowed === 'boolean') {
+        const { requester } = pair.release;
         pair.release = null;
-        // Use BrowserWindow.close() so the app's native beforeunload can veto.
-        if (value.allowed) win.close();
-        else send(pair.host, 'release-declined', pair);
+        if (!value.allowed) send(requester, 'release-declined', pair);
+        else if (state === pair.host) releaseHost(pair);
+        else win.close();
       }
     });
   });
 }
 
 if (process.platform === 'linux' && process.env.DISPLAY && profile && source &&
-    path.isAbsolute(profile) && path.isAbsolute(source) &&
-    process.env.CODEX_ELECTRON_USER_DATA_PATH === path.join(profile, 'desktop') &&
-    process.env.CODEX_HOME === path.join(profile, 'codex')) {
+    path.isAbsolute(profile) && path.isAbsolute(source)) {
   wireWindows();
 }

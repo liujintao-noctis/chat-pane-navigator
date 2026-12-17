@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -16,7 +18,7 @@ const profile = '/local-data/chatgpt-app-secondary';
 const mainPage = 'app://-/index.html';
 const pairId = '01234567-89ab-cdef-0123-456789abcdef';
 const secondId = '01234567-89ab-cdef-0123-456789abcdee';
-const shape = [0.5, 0.9, 0.1, 0, 1];
+const shape = [0.5, 0.9, 0.1, 0, 1, 0.5, 0.1];
 
 function directURL(id, page = mainPage) {
   return page + '?' + new URLSearchParams({ initialRoute: '/c/example?chat-pane-request=' + id });
@@ -60,6 +62,7 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
       }),
     },
     'node:path': path,
+    'node:readline': { createInterface },
     'node:async_hooks': { AsyncLocalStorage },
     'node:crypto': { randomUUID },
     'node:child_process': {
@@ -69,6 +72,7 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
         const helper = { program, args: Array.from(args), messages: [], signals: [], ended: false, worker };
         worker.kill = signal => helper.signals.push(signal);
         if (spawnMode !== 'no stdin') {
+          worker.stdout = new PassThrough();
           worker.stdin = new EventEmitter();
           worker.stdin.writable = true;
           worker.stdin.write = data => {
@@ -127,6 +131,11 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
     };
     win.getNativeWindowHandle = () => Buffer.from([id, 0, 0, 0]);
     win.closeRequests = 0;
+    win.getNormalBounds = () => ({ x: 10, y: 20, width: 900, height: 800 });
+    win.isMaximized = () => false;
+    win.setBounds = bounds => { win.promotedBounds = bounds; };
+    win.show = () => { win.visible = true; };
+    win.focus = () => { win.promotedFocus = true; };
     win.close = () => { win.closeRequests++; };
     win.destroy = () => { destroyed = true; win.emit('closed'); };
     win.commit = next => {
@@ -300,18 +309,18 @@ test('a release needs a fresh host challenge and waits for the native close to f
   other.send('release-request');
   assert.equal(child.closeRequests, 0);
 
-  host.send('release-request');
+  host.send('release-request', 'companion');
   const first = child.notifications.at(-1).at(-1);
   child.send('release-result', answer(first, false));
   assert.deepEqual(host.notifications.at(-1).slice(0, 3), [pairChannel, 'release-declined', pairId]);
   child.send('release-result', answer(first));
-  host.send('release-request');
+  host.send('release-request', 'companion');
   const second = child.notifications.at(-1).at(-1);
   bridge.advance(5001);
   child.send('release-result', answer(second));
   assert.equal(child.closeRequests, 0);
 
-  host.send('release-request');
+  host.send('release-request', 'companion');
   const latest = child.notifications.at(-1).at(-1);
   child.send('release-result', answer(second));
   host.send('release-result', answer(latest));
@@ -326,6 +335,61 @@ test('a release needs a fresh host challenge and waits for the native close to f
   assert.deepEqual(host.notifications.at(-1), [pairChannel, 'ended', pairId, 'closed']);
 });
 
+test('closing the host verifies its draft and releases the native clip before promotion', () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  host.send('host', shape);
+  host.send('release-request', 'current');
+  const [, challenge, , token] = host.notifications.at(-1);
+  assert.equal(challenge, 'release-check');
+  child.send('release-result', { token, allowed: true });
+  assert.equal(bridge.helpers[0].ended, false);
+  host.send('release-result', { token, allowed: true });
+  assert.equal(bridge.helpers[0].ended, true);
+  assert.equal(host.closeRequests, 0);
+  bridge.helpers[0].worker.emit('exit');
+  assert.equal(host.closeRequests, 0);
+  bridge.helpers[0].worker.stdout.end('"detached"\n');
+  bridge.helpers[0].worker.emit('close');
+  assert.equal(host.closeRequests, 1);
+  assert.equal(child.closeRequests, 0);
+  assert.deepEqual(child.promotedBounds, host.getNormalBounds());
+  assert.equal(child.promotedFocus, true);
+});
+
+test('the host cannot close when native detachment could not be verified', () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  host.send('host', shape);
+  host.send('release-request', 'current');
+  const token = host.notifications.at(-1)[3];
+  host.send('release-result', { token, allowed: true });
+  bridge.helpers[0].worker.stdout.end();
+  bridge.helpers[0].worker.emit('close');
+  assert.equal(host.closeRequests, 0);
+  assert.equal(child.closeRequests, 0);
+  assert.equal(host.notifications.at(-1)[3], 'failed');
+});
+
+test('the native pointer observer is active only for the requested pane move', async () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  host.send('host', shape);
+  const helper = bridge.helpers[0];
+  child.send('move-start');
+  assert.deepEqual(child.notifications.at(-1), [pairChannel, 'move-state', pairId, true]);
+  const token = helper.messages.at(-1)[7];
+  assert.ok(token);
+  helper.worker.stdout.write(JSON.stringify([token, .15, .9, false]) + '\n');
+  assert.equal(host.notifications.at(-1)[1], 'move-point');
+  assert.equal(host.notifications.at(-1)[3].child, true);
+  host.send('move-cancel');
+  assert.deepEqual(helper.messages.at(-1), shape);
+  helper.worker.stdout.write(JSON.stringify([token, .15, .9, true]) + '\n');
+  assert.deepEqual(host.notifications.at(-1), [pairChannel, 'move-state', pairId, false]);
+  helper.worker.stdout.end();
+});
+
 test('same-document, subframe and cancelled navigation preserve a pair until a main-frame commit', () => {
   const bridge = loadBridge();
   const { host, child } = paired(bridge);
@@ -337,7 +401,7 @@ test('same-document, subframe and cancelled navigation preserve a pair until a m
   child.send('child-accepted');
   assert.equal(bridge.helpers[0].ended, false);
   wc.emit('did-fail-provisional-load', {}, -3, 'ERR_ABORTED', next, true);
-  host.send('release-request');
+  host.send('release-request', 'companion');
   assert.equal(child.notifications.at(-1)[1], 'release-check');
   child.start(next);
   child.send('ready', undefined, child.viewId);
@@ -397,8 +461,8 @@ test('backpressure sends only the latest queued geometry and discards it on clea
   const bridge = loadBridge({ spawnMode: 'blocked' });
   const { host, child } = paired(bridge);
   const helper = bridge.helpers[0];
-  const latest = [0.52, 0.9, 0.1, 1, 1];
-  host.send('host', [0.51, 0.9, 0.1, 1, 1]);
+  const latest = [0.52, 0.9, 0.1, 1, 1, 0.48, 0.1];
+  host.send('host', [0.51, 0.9, 0.1, 1, 1, 0.49, 0.1]);
   host.send('host', latest);
   assert.deepEqual(helper.messages, [shape]);
   helper.worker.stdin.emit('drain');
@@ -458,7 +522,7 @@ test('host resizing, folding and minimizing restore the correct child throttling
   assert.deepEqual(child.throttlingChanges, [false, true]);
 
   host.emit('resize');
-  host.send('host', [0.5, 0.9, 0.1, 0, 0]);
+  host.send('host', [0.5, 0.9, 0.1, 0, 0, 0.5, 0.1]);
   host.emit('resize');
   assert.deepEqual(child.throttlingChanges, [false, true, false, true]);
   assert.equal(bridge.timers.size, 0);
@@ -482,14 +546,14 @@ test('an already unthrottled child stays unthrottled', () => {
   assert.equal(bridge.timers.size, 0);
 });
 
-test('window hooks are scoped to the independent profile', () => {
+test('window hooks work with the normal desktop and CLI profile settings', () => {
   const { sessions, window } = loadBridge({ env: { CODEX_HOME: '/other-profile' } });
   window(12);
-  assert.deepEqual(sessions, []);
+  assert.equal(sessions.length, 1);
 });
 
 function loadPreload() {
-  const slot = { dataset: { pair: pairId, rw: '0.5', rh: '0.9', inset: '0.1', selected: '0' },
+  const slot = { dataset: { pair: pairId, rw: '0.5', rh: '0.9', inset: '0.1', selected: '0', rx: '0.5', ry: '0.1' },
     hasAttribute: () => false };
   const window = new EventTarget();
   const ipc = new EventEmitter();
@@ -524,7 +588,7 @@ test('preload measures only a main-confirmed host and sends changed geometry onc
   assert.deepEqual(sends, [
     [channel, pairId, 'host-accepted'],
     [channel, pairId, 'host', shape],
-    [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1]],
+    [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1]],
   ]);
 });
 

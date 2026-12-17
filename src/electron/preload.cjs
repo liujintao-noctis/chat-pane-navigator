@@ -35,15 +35,17 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
         last = '';
       }
       window.dispatchEvent(new CustomEvent('secondary-chat-pair-ended', { detail: { id, reason: value } }));
-    } else if (action === 'release-check' && membership?.id === id && membership.side === 'child') {
+    } else if (action === 'release-check' && membership?.id === id) {
       release = { id, token: value };
       try {
         window.dispatchEvent(new Event('secondary-chat-check-release'));
       } finally {
         release = null;
       }
-    } else if (action === 'release-declined' && membership?.id === id && membership.side === 'host') {
+    } else if (action === 'release-declined' && membership?.id === id) {
       window.dispatchEvent(new Event('secondary-chat-release-declined'));
+    } else if ((action === 'move-state' || action === 'move-point') && membership?.id === id) {
+      window.dispatchEvent(new CustomEvent('secondary-chat-' + action, { detail: value }));
     }
   });
   window.addEventListener('secondary-chat-accept-pair', event => {
@@ -51,9 +53,18 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     membership = offering;
     ipcRenderer.send(channel, membership.id, membership.side + '-accepted');
   });
-  window.addEventListener('secondary-chat-release-request', () => {
-    if (membership?.side === 'host') ipcRenderer.send(channel, membership.id, 'release-request');
+  window.addEventListener('secondary-chat-release-request', event => {
+    if (membership) ipcRenderer.send(channel, membership.id, 'release-request',
+      event.detail === 'current' ? 'current' : 'companion');
   });
+  window.addEventListener('cpn-manage', () => {
+    if (viewId) ipcRenderer.send(channel, viewId, 'manage');
+  });
+  for (const action of ['move-start', 'move-cancel']) {
+    window.addEventListener('secondary-chat-' + action, () => {
+      if (membership) ipcRenderer.send(channel, membership.id, action);
+    });
+  }
   window.addEventListener('secondary-chat-release-result', event => {
     if (!release || typeof event.detail !== 'boolean') return;
     const { id, token } = release;
@@ -63,7 +74,8 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
   // Capture cancellation before any editor/menu shortcuts consume it.
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && (document.getElementById('secondary-chat-divider')?.classList.contains('dragging') ||
-        document.querySelector('#secondary-chat-guide:not([hidden])'))) {
+        document.querySelector('#secondary-chat-guide:not([hidden])') ||
+        document.documentElement.hasAttribute('data-cpn-moving'))) {
       event.preventDefault();
       event.stopImmediatePropagation();
       window.dispatchEvent(new Event('secondary-chat-cancel'));
@@ -74,7 +86,8 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     const slot = document.getElementById('secondary-chat-slot');
     if (slot?.dataset.pair !== membership.id || !slot.dataset.rw || !slot.dataset.rh) return;
     const shape = [Number(slot.dataset.rw), Number(slot.dataset.rh), Number(slot.dataset.inset),
-      slot.dataset.selected === '1' ? 1 : 0, slot.hasAttribute('data-folded') ? 0 : 1]
+      slot.dataset.selected === '1' ? 1 : 0, slot.hasAttribute('data-folded') ? 0 : 1,
+      Number(slot.dataset.rx), Number(slot.dataset.ry)]
       .map(v => Math.max(0, Math.min(1, v)));
     const key = slot.dataset.pair + JSON.stringify(shape);
     if (key === last) return;

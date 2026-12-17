@@ -2,69 +2,38 @@
 set -eu
 
 layout_dir=$(dirname "$(readlink -f "$0")")
-
-profile_error() {
-    printf '%s\n' '请从带独立配置的 ChatGPT 桌面入口启动 Chat Pane Navigator。' >&2
-    exit 2
-}
-
-canonical_path() {
-    case $1 in
-        /*) realpath -m -- "$1" ;;
-        *) return 1 ;;
-    esac
-}
-
 case ${XDG_DATA_HOME:-} in
     /*) data_home=$XDG_DATA_HOME ;;
     *) data_home=$HOME/.local/share ;;
 esac
-data_home=$(canonical_path "$data_home") || profile_error
-profile_dir=${data_home%/}/chatgpt-app-secondary
-desktop_dir=$profile_dir/desktop
-codex_dir=$profile_dir/codex
-
-for path in "$profile_dir" "$desktop_dir" "$codex_dir"; do
-    [ ! -L "$path" ] && { [ ! -e "$path" ] || [ -d "$path" ]; } &&
-        [ "$(canonical_path "$path")" = "$path" ] || profile_error
-done
-[ "$(canonical_path "${CODEX_ELECTRON_USER_DATA_PATH:-}")" = "$desktop_dir" ] &&
-    [ "$(canonical_path "${CODEX_HOME:-}")" = "$codex_dir" ] || profile_error
-
-user_data_arg=
-for argument do
-    if [ -n "$user_data_arg" ]; then
-        [ "$(canonical_path "$argument")" = "$desktop_dir" ] || profile_error
-        user_data_arg=
-    else
-        case $argument in
-            --) break ;;
-            --user-data-dir) user_data_arg=1 ;;
-            --user-data-dir=*)
-                [ "$(canonical_path "${argument#*=}")" = "$desktop_dir" ] || profile_error ;;
-        esac
-    fi
-done
-[ -z "$user_data_arg" ] || profile_error
-
-export XDG_DATA_HOME="$data_home"
-export CODEX_ELECTRON_USER_DATA_PATH="$desktop_dir"
-export CODEX_HOME="$codex_dir"
 case ${XDG_CACHE_HOME:-} in
     /*) ;;
     *) unset XDG_CACHE_HOME ;;
 esac
 
+# Keep account, desktop profile and CLI settings owned by the original launcher.
+install_dir=${data_home%/}/chat-pane-navigator
+if [ "$layout_dir" -ef "$install_dir/current/src" ]; then
+    export CHAT_PANE_NAVIGATOR_MANAGER="$install_dir/current/scripts/install.py"
+    if [ "${1:-}" = --cpn-manage ]; then
+        exec /usr/bin/python3 -EsB "$CHAT_PANE_NAVIGATOR_MANAGER" gui
+    fi
+else
+    unset CHAT_PANE_NAVIGATOR_MANAGER
+fi
 if [ -n "${DISPLAY:-}" ] &&
    [ "${XDG_SESSION_TYPE:-}" != wayland ] &&
    [ -x /usr/bin/bwrap ] &&
+   mkdir -p -- "$install_dir" &&
    /usr/bin/bwrap --die-with-parent --bind / / --dev-bind /dev /dev -- /usr/bin/true >/dev/null 2>&1 &&
    cache=$(/usr/bin/python3 -EsB "$layout_dir/prepare.py"); then
     # Keep a shared lease on this directory until bubblewrap's sandbox exits.
     {
         if /usr/bin/flock -s 9 && [ "$cache" -ef /proc/self/fd/9 ]; then
-            export CHAT_PANE_NAVIGATOR_PROFILE="$profile_dir"
+            export CHAT_PANE_NAVIGATOR_PROFILE="$install_dir"
             export CHAT_PANE_NAVIGATOR_SOURCE="$cache/runtime"
+            export CHAT_PANE_NAVIGATOR_VERSION=$(/usr/bin/python3 -EsB -c \
+                'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$layout_dir/../package.json")
             exec /usr/bin/bwrap --die-with-parent --sync-fd 9 --bind / / --dev-bind /dev /dev \
                 --ro-bind "$cache/webview.asar" /usr/lib/chatgpt/resources/webview.asar \
                 --ro-bind "$cache/app.asar" /usr/lib/chatgpt/resources/app.asar \

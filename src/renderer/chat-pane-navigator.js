@@ -1,5 +1,5 @@
 // Local chat display controls. Read only the rendered conversation and keep its index in memory.
-import { boxZoom, hasSecondaryChat, isRight, isSplit, orientation, releaseSecondaryChat, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
+import { boxZoom, closeCurrentPane, hasSecondaryChat, isRight, isSplit, orientation, paneMoveButton, releaseSecondaryChat, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
 import { DirectoryList } from './directory-list.js';
 import { directoryAppearance } from './directory-appearance.js';
 import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
@@ -99,7 +99,7 @@ function showMenu(buttonNode) {
     splitMenu.append(item);
   }
   if (hasSecondaryChat()) {
-    const label = '关闭副窗并释放内存';
+    const label = '关闭另一栏并释放内存';
     const item = button(label, () => {
       closeMenu();
       releaseSecondaryChat();
@@ -107,6 +107,12 @@ function showMenu(buttonNode) {
     item.setAttribute('role', 'menuitem');
     splitMenu.append(item);
   }
+  const manage = button('插件管理', () => {
+    closeMenu();
+    window.dispatchEvent(new Event('cpn-manage'));
+  }, null, '插件管理');
+  manage.setAttribute('role', 'menuitem');
+  splitMenu.append(manage);
   if (!splitMenu.isConnected) document.body.append(splitMenu);
   splitMenu.hidden = false;
   const anchor = buttonNode.getBoundingClientRect();
@@ -576,7 +582,11 @@ class Directory {
     this.openButton = button('显示或收起目录', () => this.show(!this.panel || this.panel.hidden), 'list', '目录');
     this.widthButton = button('切换全宽与标准宽度', () => this.toggleWidth(), 'expand', '全宽');
     this.splitButton = splitToggle();
-    this.tools.append(this.openButton, this.widthButton, this.splitButton);
+    this.moveButton = paneMoveButton(button('移动窗格', () => {}, null, '⠿'));
+    this.closeButton = button('关闭此窗格', closeCurrentPane, null, '×');
+    this.closeButton.classList.add('cpn-pane-close');
+    this.moveButton.hidden = this.closeButton.hidden = true;
+    this.tools.append(this.openButton, this.widthButton, this.splitButton, this.moveButton, this.closeButton);
     this.toast = element('div', 'local-chat-ui');
     this.toast.id = 'secondary-chat-toast';
     this.toast.setAttribute('role', 'status');
@@ -666,8 +676,8 @@ class Directory {
     const endControls = nativeButtons.map(({ area }) => area).filter(r => r.right <= paneRight + 2 &&
       r.left > paneRight - 139 && r.width < 65 && r.left >= stage.left + 90);
     let right = Math.min(paneRight - 6, ...endControls.map(r => r.left)) - 5;
+    updateRightControls(this.header, true, header);
     if (isRight()) {
-      updateRightControls(this.header, true, header);
       const chooser = document.getElementById('secondary-pane-actions');
       pixels(chooser, 'right', window.innerWidth - right);
       const chooserSize = rect(chooser);
@@ -677,6 +687,8 @@ class Directory {
     const tip = isSplit() ? '切换分屏方向或收起分屏' : '左右分屏或上下分屏';
     if (this.splitButton.title !== tip) this.splitButton.title = tip;
     pressed(this.splitButton, isSplit());
+    const paneControls = !!orientation() && hasSecondaryChat();
+    this.moveButton.hidden = this.closeButton.hidden = !paneControls;
     this.tools.toggleAttribute('data-small', usable < 650);
     this.tools.toggleAttribute('data-tiny', usable < 494);
     const { width: toolsWidth, height: toolsHeight } = rect(this.tools);

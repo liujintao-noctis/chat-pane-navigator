@@ -31,6 +31,7 @@ class Element extends EventTarget {
     this.attributes = new Map();
     this.className = '';
     this.classList = {
+      add: value => this.classList.toggle(value, true),
       contains: name => this.className.split(/\s+/).includes(name),
       toggle: (name, state) => {
         const classes = new Set(this.className.split(/\s+/).filter(Boolean));

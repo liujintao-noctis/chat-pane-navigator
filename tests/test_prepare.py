@@ -16,6 +16,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import prepare
 
+scan_mounts = prepare.mounted_cache_names
+
 
 def fixture_archive(entries):
     tree = {"files": {}}
@@ -38,6 +40,10 @@ class OverlayTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        # Fixture archives are only mounted by tests with explicit mountinfo.
+        parent_mounts = patch.object(prepare, "mounted_cache_names", return_value=set())
+        parent_mounts.start()
+        self.addCleanup(parent_mounts.stop)
         self.system = self.root / "system"
         self.system.mkdir()
         self.cache = self.root / "cache"
@@ -232,11 +238,10 @@ class OverlayTests(unittest.TestCase):
             f"1 0 0:1 {mount_root} /usr/lib/chatgpt/resources/app.asar ro - tmpfs tmpfs ro\n"
             f"2 0 0:1 /other/root {mount_point} ro - tmpfs tmpfs ro\n"
         )
-        scan = prepare.mounted_cache_names
         lease = os.open(leased, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(lease, fcntl.LOCK_SH)
-            with patch.object(prepare, "mounted_cache_names", side_effect=lambda root: scan(root, proc)):
+            with patch.object(prepare, "mounted_cache_names", side_effect=lambda root: scan_mounts(root, proc)):
                 self.assertEqual(current, self.build())
         finally:
             os.close(lease)
@@ -244,7 +249,7 @@ class OverlayTests(unittest.TestCase):
         self.assertFalse(abandoned.exists())
         for path in (current, mounted_root, mounted_point, leased, recent, latest):
             self.assertTrue(path.is_dir(), path)
-        with patch.object(prepare, "mounted_cache_names", side_effect=lambda root: scan(root, proc)):
+        with patch.object(prepare, "mounted_cache_names", side_effect=lambda root: scan_mounts(root, proc)):
             self.assertEqual(current, self.build())
         self.assertFalse(leased.exists())
         self.assertTrue(mounted_root.is_dir())
