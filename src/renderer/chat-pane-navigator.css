@@ -54,6 +54,11 @@ html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-cont
 .thread-scroll-container .conversation-mathml > math {
     font-family: "STIX Two Math", "Latin Modern Math", "DejaVu Math TeX Gyre", math;
 }
+.katex-display > .conversation-mathml-box {
+    display: inline-block;
+    border: .04em solid currentColor;
+    padding: .3em;
+}
 .thread-scroll-container :is(.markdown, [data-virtualized-turn-content]) > pre:not(:focus-within) {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 6em;

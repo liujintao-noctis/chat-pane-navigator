@@ -42,3 +42,29 @@ test('reply math preserves annotations, display classes and KaTeX fallbacks', t 
     'mathml', undefined, 'mathml', undefined, 'mathml', undefined, 'mathml', undefined,
   ]);
 });
+
+test('an exterior display box keeps its MathML and TeX annotation', t => {
+  globalThis.MathMLElement = class {};
+  t.after(() => { delete globalThis.MathMLElement; });
+
+  const source = String.raw`\boxed{x}`;
+  const expression = '<menclose notation="box"><mi>x</mi></menclose>';
+  const katex = {
+    renderToString(tex, { output }) {
+      if (output !== 'mathml') return 'full markup';
+      const contents = tex === source ? expression : expression + '<mo>+</mo><mi>y</mi>';
+      return '<span class="katex"><math display="block"><semantics><mrow>' + contents +
+        '</mrow><annotation encoding="application/x-tex">' + tex + '</annotation></semantics></math></span>';
+    },
+  };
+
+  const box = renderConversationMath(katex, source, { displayMode: true, fleqn: true });
+  assert.match(box, /^<span class="katex-display fleqn"><span class="katex conversation-mathml conversation-mathml-box">/);
+  assert.ok(box.includes('<semantics><mrow><mi>x</mi></mrow>'));
+  assert.ok(box.includes('<annotation encoding="application/x-tex">' + source + '</annotation>'));
+  assert.doesNotMatch(box, /menclose/);
+  assert.equal(renderConversationMath(katex, source + '+y', { displayMode: true }), 'full markup');
+  assert.equal(renderConversationMath(katex, source, { displayMode: true, minRuleThickness: 0.06 }), 'full markup');
+  assert.equal(renderConversationMath(katex, String.raw`\boxed{\begin{matrix}x\end{matrix}}`,
+    { displayMode: true }), 'full markup');
+});
