@@ -77,6 +77,64 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(desktop, self.desktop.read_text())
         self.assertEqual(1, len(list(current.parent.glob("release-*"))))
 
+    def test_default_command_ownership_is_checked_even_when_a_plugin_action_remains(self):
+        install.install(ROOT, self.data)
+        current = self.data / install.PROJECT / "current"
+        old = current.resolve()
+        desktop = self.desktop.read_text()
+        old_exec = next(line for line in desktop.splitlines() if line.startswith("Exec="))
+        custom = desktop.replace(old_exec, "Exec=chatgpt --local %U", 1)
+        self.desktop.write_text(custom)
+        with self.assertRaises(install.InstallError):
+            install.install(ROOT, self.data)
+        with self.assertRaises(install.InstallError):
+            install.uninstall(self.data)
+        self.assertEqual(custom, self.desktop.read_text())
+        self.assertEqual(old, current.resolve())
+
+    def test_stock_entry_rejects_a_duplicate_first_action(self):
+        stock = self.stock.read_text().replace("Window;", "ChatPaneNavigator;").replace(
+            "[Desktop Action Window]", "[Desktop Action ChatPaneNavigator]")
+        with self.assertRaises(install.InstallError):
+            install.managed_entry(stock, self.data / install.PROJECT)
+
+    def test_interrupted_desktop_publish_leaves_current_version_usable(self):
+        install.install(ROOT, self.data)
+        current = self.data / install.PROJECT / "current"
+        old = current.resolve()
+        desktop = self.desktop.read_text()
+        self.stock.write_text(self.stock.read_text().replace("--example", "--changed"))
+        with patch.object(install, "publish", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                install.install(ROOT, self.data)
+        self.assertEqual(old, current.resolve())
+        self.assertTrue((current / "src/launch").is_file())
+        self.assertEqual(desktop, self.desktop.read_text())
+
+    def test_interrupt_after_publishing_restores_the_old_desktop_entry(self):
+        install.install(ROOT, self.data)
+        old = self.desktop.read_text()
+        self.stock.write_text(self.stock.read_text().replace("--example", "--changed"))
+        publish = install.publish
+
+        def interrupt_after_write(path, text):
+            publish(path, text)
+            if text != old:
+                raise KeyboardInterrupt
+
+        with patch.object(install, "publish", side_effect=interrupt_after_write):
+            with self.assertRaises(KeyboardInterrupt):
+                install.install(ROOT, self.data)
+        self.assertEqual(old, self.desktop.read_text())
+
+    def test_metadata_must_be_a_json_object(self):
+        (self.root / "package.json").write_text("[]")
+        with self.assertRaises(install.InstallError):
+            install.read_version(self.root)
+        with patch.object(install, "fetch", return_value=b"null"):
+            with self.assertRaises(install.InstallError):
+                install.newer_release("0.2.3")
+
     def bundle(self, tag, extra=None):
         buffer = BytesIO()
         package_prefix = install.PROJECT + "-" + tag

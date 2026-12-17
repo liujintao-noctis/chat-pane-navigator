@@ -19,6 +19,7 @@ const mainPage = 'app://-/index.html';
 const appPages = new Set([mainPage, 'app://-/detached-window.html']);
 const resizeVisibilityGraceMs = 320;
 const helperExitGraceMs = 1000;
+const openingRequestMs = 20000;
 const releaseRequestMs = 5000;
 const { rememberPrimary } = require('./chat-pane-navigator-window-placement.cjs');
 const isViewId = value => typeof value === 'string' &&
@@ -114,6 +115,7 @@ function wireWindows() {
     const { id, host, child } = pair;
     if (pairs.get(id) !== pair) return;
     pairs.delete(id);
+    clearTimeout(pair.openDeadline);
     clearTimeout(pair.move?.deadline);
     pair.move = null;
     host.pair = null;
@@ -184,10 +186,13 @@ function wireWindows() {
       const exited = () => {
         worker.exited = true;
         clearTimeout(worker.deadline);
-        if (!pair.promoting) failed();
       };
       subprocess.once('exit', exited);
-      subprocess.once('close', exited);
+      // The embedding acknowledgement can still be in stdout when 'exit' arrives.
+      subprocess.once('close', () => {
+        exited();
+        failed();
+      });
       subprocess.on('error', failed);
       if (subprocess.stdout) {
         createInterface({ input: subprocess.stdout }).on('line', line => receiveHelper(pair, worker, line));
@@ -227,6 +232,8 @@ function wireWindows() {
     }
     if (sample === 'embedded') {
       worker.embedded = true;
+      clearTimeout(pair.openDeadline);
+      pair.openDeadline = null;
       return;
     }
     if (!pair.move) return;
@@ -316,7 +323,7 @@ function wireWindows() {
   app.on('browser-window-created', (_event, win) => {
     const wc = win.webContents;
     const session = wc.session;
-    const state = { win, wc };
+    const state = { win, wc, session };
     const request = openingFile.getStore();
     if (!sessions.has(session)) {
       session.registerPreloadScript({
@@ -358,9 +365,12 @@ function wireWindows() {
       state.loaded = false;
       state.navigation = null;
       if (state.viewId || !appPages.has(appPage(url))) leave('closed');
-      else if (request && !request.child) {
+      else if (request && !request.child && request.host.session === session) {
         if (pairs.get(request.id) === request) reserveChild(request, state);
-        else win.close();
+        else {
+          request.child = state;
+          win.close();
+        }
       }
       if (appPage(url) !== mainPage) placement.untrack(win);
     });
@@ -406,6 +416,7 @@ function wireWindows() {
       }
       if (!trusted) return;
       const pair = state.pair;
+      if (pair?.release && pair.release.expires < Date.now()) pair.release = null;
       // Geometry can continue during a provisional navigation for an
       // established pair. A new document must register its own open request.
       if (action === 'host' && pair?.id === id && pair.confirmed && pair.host === state &&
@@ -434,6 +445,8 @@ function wireWindows() {
           finishPair(pair, 'failed');
           return;
         }
+        pair.openDeadline = setTimeout(() => finishPair(pair, 'failed'), openingRequestMs);
+        pair.openDeadline.unref();
         try {
           Promise.resolve(openingFile.run(pair, () =>
             item.click({ triggeredByAccelerator: false }, win, wc))).catch(() => finishPair(pair, 'failed'));

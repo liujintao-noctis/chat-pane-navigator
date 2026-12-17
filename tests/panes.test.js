@@ -242,14 +242,14 @@ test('sidebar placement uses a single managed window and delivers the latest con
   assert.deepEqual(menuRequests, opened);
 });
 
-test('an unpaired sidebar opening expires even if the new view captured focus', async () => {
-  const { panes, window, opened, menuRequests, runTimer } = loadPanes();
-  const canceled = [];
-  window.addEventListener('secondary-chat-cancel-open', event => canceled.push(event.detail));
+test('a native opening failure clears the provisional pane and permits a retry', () => {
+  const { panes, window, opened, menuRequests } = loadPanes();
   panes.setSplit('columns', { key: 'chat-1' });
-  await runTimer(20000);
+  window.dispatchEvent(new CustomEvent('secondary-chat-pair-ended',
+    { detail: { id: opened[0], reason: 'failed' } }));
   assert.equal(panes.orientation(), null);
-  assert.deepEqual(canceled, opened);
+  panes.setSplit('rows', { key: 'chat-1' });
+  assert.equal(opened.length, 2);
   assert.deepEqual(menuRequests, opened);
 });
 
@@ -345,4 +345,9 @@ test('the other title strip swaps panes without changing the layout direction', 
   assert.equal(panes.dockTarget(680, 510, true, geometry), 'bottom');
   assert.equal(panes.dockTarget(680, 65, false, geometry), 'top');
   assert.equal(panes.dockTarget(680, 510, false, geometry), null);
+
+  geometry = { workspace: { ...workspace, height: 96 }, tabHeight, leading: false, stacked: true,
+    primaryPane: { left: 240, top: 48, width: 1260, height: 43 },
+    nativePane: { left: 240, top: 101, width: 1260, height: 43 } };
+  assert.equal(panes.dockTarget(680, 148, false, geometry), null);
 });

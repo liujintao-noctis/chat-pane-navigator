@@ -38,6 +38,8 @@ def data_home():
 
 def read_version(source):
     metadata = json.loads((source / "package.json").read_text(encoding="utf-8"))
+    if not isinstance(metadata, dict):
+        raise InstallError("插件包缺少有效版本号。")
     release = metadata.get("version")
     if metadata.get("name") != PROJECT or not isinstance(release, str) or not VERSION.fullmatch(release):
         raise InstallError("插件包缺少有效版本号。")
@@ -86,11 +88,22 @@ def quote_exec(path):
     return '"' + argument.replace("\\", "\\\\") + '"'
 
 
+def desktop_sections(text):
+    groups = list(re.finditer(r"(?m)^\[Desktop Entry\][ \t]*$", text))
+    if len(groups) != 1:
+        raise InstallError("ChatGPT 桌面入口必须有一个 Desktop Entry 段。")
+    end = groups[0].end()
+    entry, boundary, actions = text[end:].partition("\n[")
+    return text[:end] + "\n", entry.strip("\n"), (("[" + actions) if boundary else "").rstrip()
+
+
 def is_managed(text, root):
-    lines = text.splitlines()
+    _, entry, _ = desktop_sections(text)
+    lines = entry.splitlines()
     command = "Exec=" + quote_exec(launcher(root))
-    return MARKER in lines and any(line == command or line.startswith((command + " ", command + "\t"))
-                                   for line in lines)
+    exec_lines = [line for line in lines if re.match(r"^Exec[ \t]*=", line)]
+    return (MARKER in lines and len(exec_lines) == 1
+            and (exec_lines[0] == command or exec_lines[0].startswith((command + " ", command + "\t"))))
 
 
 def stock_entry(location):
@@ -104,26 +117,23 @@ def stock_entry(location):
 
 
 def managed_entry(stock, root):
-    header, separator, rest = stock.partition("[Desktop Entry]\n")
-    if not separator:
-        raise InstallError("ChatGPT 桌面入口缺少 Desktop Entry 段。")
-    entry, group_boundary, actions = rest.partition("\n[")
-    entry, count = EXEC.subn(lambda _: "Exec=" + quote_exec(launcher(root)), entry.strip("\n"))
+    header, entry, actions = desktop_sections(stock)
+    entry, count = EXEC.subn(lambda _: "Exec=" + quote_exec(launcher(root)), entry)
     if count != 1:
         raise InstallError("ChatGPT 桌面入口的启动命令不受支持。")
     entry = re.sub(r"(?m)^DBusActivatable=true$", "DBusActivatable=false", entry)
     action_id = "ChatPaneNavigator"
-    if f"[Desktop Action {action_id}]" in actions:
+    if re.search(rf"(?m)^\[Desktop Action {action_id}\][ \t]*$", actions):
         raise InstallError("ChatGPT 桌面入口已使用插件管理操作名。")
     if re.search(r"(?m)^Actions=", entry):
         entry = re.sub(r"(?m)^(Actions=[^\r\n]*?);?$", lambda match: match[1].rstrip(";") + ";" + action_id + ";", entry)
     else:
         entry += "\nActions=" + action_id + ";"
     actions = EXEC.sub(lambda _: "Exec=" + quote_exec(launcher(root)), actions)
-    return header + separator + MARKER + "\n" + entry + "\n" + (
-        "[" + actions if group_boundary else ""
-    ).rstrip() + (f"\n\n[Desktop Action {action_id}]\nName=Chat Pane Navigator\n"
-                  f"Name[zh_CN]=插件管理\nExec={quote_exec(launcher(root))} --cpn-manage\n")
+    if actions:
+        entry += "\n\n" + actions
+    return (header + MARKER + "\n" + entry + f"\n\n[Desktop Action {action_id}]\nName=Chat Pane Navigator\n"
+            f"Name[zh_CN]=插件管理\nExec={quote_exec(launcher(root))} --cpn-manage\n")
 
 
 def existing_desktop(location, root):
@@ -166,24 +176,33 @@ def install(source, location, *, updating_from=None):
             return release
         updated = managed_entry(stock_entry(location), root)
         release_dir = Path(tempfile.mkdtemp(prefix=f"release-{release}-", dir=root))
+        payload = release_dir / "payload"
         try:
-            copy_release(source, release_dir / "payload")
+            copy_release(source, payload)
             with tempfile.TemporaryDirectory(dir=root, prefix=".switch-") as temp:
                 pointer = Path(temp) / "current"
-                pointer.symlink_to(release_dir / "payload", target_is_directory=True)
-                pointer.replace(current)
+                pointer.symlink_to(payload, target_is_directory=True)
                 try:
+                    pointer.replace(current)
                     if updated != original:
                         publish(desktop, updated)
-                except OSError:
-                    if previous is None:
-                        current.unlink()
-                    else:
-                        pointer.symlink_to(previous)
-                        pointer.replace(current)
+                except BaseException:
+                    if current.is_symlink() and current.resolve() == payload:
+                        if previous is None:
+                            current.unlink()
+                        else:
+                            pointer.symlink_to(previous)
+                            pointer.replace(current)
+                    if (updated != original and desktop.is_file() and not desktop.is_symlink()
+                            and desktop.read_text(encoding="utf-8") == updated):
+                        if original is None:
+                            desktop.unlink()
+                        else:
+                            publish(desktop, original)
                     raise
         except BaseException:
-            shutil.rmtree(release_dir)
+            if not current.is_symlink() or current.resolve() != payload:
+                shutil.rmtree(release_dir)
             raise
     return release
 
@@ -224,6 +243,8 @@ def fetch(url, limit):
 def newer_release(installed):
     url = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
     info = json.loads(fetch(url, 128 * 1024))
+    if not isinstance(info, dict):
+        raise InstallError("发布信息格式无效。")
     tag = info.get("tag_name", "")
     if not isinstance(tag, str) or not tag.startswith("v") or not VERSION.fullmatch(tag[1:]):
         raise InstallError("发布版本号无效。")

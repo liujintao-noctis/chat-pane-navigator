@@ -11,7 +11,6 @@ let axis = 'columns';
 let leading = false;
 const ratios = { columns: .5, rows: .5 };
 let root;
-let timeout;
 let controls;
 let hadThread = false;
 let tipTimer = 0;
@@ -130,7 +129,6 @@ function close() {
   if (choosing) setPicking(false);
   open = false;
   selectedChat = null;
-  clearTimeout(timeout);
   // Keep the native child alive when folded, including its draft and reading position.
   if (childId) send('folded', childId);
   else delete slot.dataset.pair;
@@ -171,7 +169,6 @@ window.addEventListener('secondary-chat-paired', event => {
   } else if (side === 'host' && opening === id && open && !childId) {
     childId = peer;
     opening = '';
-    clearTimeout(timeout);
     slot.textContent = '';
     requestWindow('accept-pair', id);
     notifyWindow();
@@ -259,11 +256,6 @@ export function setSplit(direction, chat = null) {
       return;
     }
     requestWindow('open-file', id);
-    timeout = setTimeout(() => {
-      if (opening !== id) return;
-      close();
-      announce('第二个聊天区未能打开，请重试');
-    }, 20000);
   } else {
     send('revealed', childId);
     deliverSelection();
@@ -565,7 +557,7 @@ function dockLayout(edge, child) {
 export function dockTarget(x, y, child, geometry) {
   const { workspace, nativePane, primaryPane, tabHeight, leading, stacked } = geometry;
   const inTabStrip = pane => x >= pane.left && x < pane.left + pane.width &&
-    y >= pane.top && y < pane.top + tabHeight;
+    y >= pane.top && y < pane.top + Math.min(tabHeight, pane.height);
   if (inTabStrip(child ? nativePane : primaryPane)) return null;
   if (inTabStrip(child ? primaryPane : nativePane)) {
     const first = child ? !leading : leading;

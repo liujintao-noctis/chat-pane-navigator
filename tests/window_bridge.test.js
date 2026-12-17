@@ -194,6 +194,7 @@ function paired(bridge, host = bridge.window(12), id = pairId, childId = 34) {
   const child = host.openPeer(childId, id);
   confirmPair(host, child, id);
   host.send('host', shape, id);
+  bridge.helpers.at(-1)?.worker.stdout?.write('"embedded"\n');
   return { host, child };
 }
 
@@ -262,6 +263,8 @@ test('cancelled requests and later navigations of unrelated windows cannot claim
   const old = native[0].child;
   assert.deepEqual(old.notifications, []);
   assert.equal(old.closeRequests, 1);
+  native[0].create([58]);
+  assert.equal(native[0].child.closeRequests, 0);
   const unrelated = window(56, legacyURL(secondId));
   assert.deepEqual(unrelated.notifications, []);
   assert.equal(unrelated.closeRequests, 0);
@@ -269,6 +272,62 @@ test('cancelled requests and later navigations of unrelated windows cannot claim
   confirmPair(host, child, secondId);
   host.send('host', shape, secondId);
   assert.deepEqual(helpers.map(helper => helper.args.slice(-2)), [['12', '57']]);
+});
+
+test('a confirmed split that never embeds expires and closes its unused window', () => {
+  const bridge = loadBridge();
+  const host = bridge.window(12);
+  requestPair(host);
+  const child = host.openPeer(34);
+  confirmPair(host, child);
+  host.send('host', shape);
+  bridge.runTimer(20000);
+  assert.deepEqual(host.notifications.at(-1), [pairChannel, 'ended', pairId, 'failed']);
+  assert.equal(child.closeRequests, 1);
+  assert.equal(bridge.helpers[0].ended, true);
+  requestPair(host, secondId);
+});
+
+test('the opening deadline stops when the native helper confirms embedding', () => {
+  const bridge = loadBridge();
+  const host = bridge.window(12);
+  requestPair(host);
+  const child = host.openPeer(34);
+  confirmPair(host, child);
+  host.send('host', shape);
+  assert.ok([...bridge.timers.values()].some(timer => timer.delay === 20000));
+  bridge.helpers[0].worker.stdout.write('"embedded"\n');
+  assert.equal([...bridge.timers.values()].some(timer => timer.delay === 20000), false);
+  assert.equal(child.closeRequests, 0);
+  assert.equal(host.notifications.at(-1)[1], 'host');
+});
+
+test('helper exit waits for the embedding acknowledgement before choosing window cleanup', () => {
+  const bridge = loadBridge();
+  const host = bridge.window(12);
+  requestPair(host);
+  const child = host.openPeer(34);
+  confirmPair(host, child);
+  host.send('host', shape);
+  const { worker } = bridge.helpers[0];
+  worker.emit('exit');
+  worker.stdout.end('"embedded"\n');
+  worker.emit('close');
+  assert.deepEqual(host.notifications.at(-1), [pairChannel, 'ended', pairId, 'failed']);
+  assert.equal(child.closeRequests, 0);
+});
+
+test('a close check that expired does not disable dragging', () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  const helper = bridge.helpers[0];
+  host.send('release-request', 'companion');
+  const token = child.notifications.at(-1)[3];
+  bridge.advance(5001);
+  child.send('release-result', { token, allowed: true });
+  assert.equal(child.closeRequests, 0);
+  host.send('move-start', { kind: 'resize', point: [.5, .5] });
+  assert.ok(helper.messages.at(-1)[7], 'an expired check must not block the next drag');
 });
 
 test('cancelling after the child replies clears its offer before the host can confirm', () => {
