@@ -106,14 +106,17 @@ class SplitView:
         if condition & (GLib.IO_HUP | GLib.IO_ERR):
             Gtk.main_quit()
             return False
-        changed, unmapped = self.x11.read_events()
+        self.read_stack()
+        return True
+
+    def read_stack(self):
+        changed, unmapped = self.x11.read_events(self.layout is not None)
         # A delayed window-manager unmap can arrive after the embed, for example
         # during a resize. Repair only while the pane is meant to be visible.
         if unmapped and self.layout and not self.inner.is_destroyed():
             self.x11.remap()
         if changed and not self.restack_timer:
             self.restack_timer = GLib.idle_add(self.restack)
-        return True
 
     def restack(self):
         self.restack_timer = None
@@ -170,7 +173,10 @@ class SplitView:
         if self.selected == right:
             return
         if not self.host.is_active():
-            if self.x11.focused_window() not in (self.peer_id, self.host_id):
+            focused = self.x11.focused_window()
+            # The focus reply can leave stack replies and events in XCB's queue.
+            self.read_stack()
+            if focused not in (self.peer_id, self.host_id):
                 return
         if self.selected is not None or right:
             wid = self.peer_id if right else self.host_id

@@ -31,8 +31,10 @@ change_attributes = bind(xcb, "xcb_change_window_attributes_checked", Cookie,
                          c_void_p, c_uint32, c_uint32, POINTER(c_uint32))
 request_error = bind(xcb, "xcb_request_check", c_void_p, c_void_p, Cookie)
 poll_event = bind(xcb, "xcb_poll_for_event", c_void_p, c_void_p)
+poll_queued_event = bind(xcb, "xcb_poll_for_queued_event", c_void_p, c_void_p)
 query_tree = bind(xcb, "xcb_query_tree", Cookie, c_void_p, c_uint32)
-tree_reply = bind(xcb, "xcb_query_tree_reply", c_void_p, c_void_p, Cookie, c_void_p)
+poll_reply = bind(xcb, "xcb_poll_for_reply", c_int,
+                  c_void_p, c_uint32, POINTER(c_void_p), c_void_p)
 children_count = bind(xcb, "xcb_query_tree_children_length", c_int, c_void_p)
 children = bind(xcb, "xcb_query_tree_children", POINTER(c_uint32), c_void_p)
 configure = bind(xcb, "xcb_configure_window", Cookie,
@@ -57,6 +59,8 @@ class PaneConnection:
         self.host = host
         self.clip = clip
         self.peer = peer
+        self.stack_sequence = None
+        self.stack_dirty = False
         self.connection = connect(None, None)
         if has_error(self.connection):
             self.close()
@@ -77,10 +81,18 @@ class PaneConnection:
             disconnect(self.connection)
             self.connection = None
 
-    def read_events(self):
+    def read_events(self, visible):
+        changed, unmapped = self.read_notifications(poll_event)
+        repeat = self.finish_stack_check(visible)
+        # Polling for a reply can read more events from the socket. Drain
+        # them from XCB's queue before going back to the GLib socket watch.
+        queued_changed, queued_unmapped = self.read_notifications(poll_queued_event)
+        return changed or repeat or queued_changed, unmapped or queued_unmapped
+
+    def read_notifications(self, poll):
         stack_changed = False
         unmapped = False
-        while event := poll_event(self.connection):
+        while event := poll(self.connection):
             notice = cast(event, POINTER(WindowNotify)).contents
             if notice.type & 0x7f:
                 stack_changed |= notice.event == self.host
@@ -90,19 +102,37 @@ class PaneConnection:
         return stack_changed, unmapped
 
     def keep_on_top(self):
+        if self.stack_sequence is not None:
+            self.stack_dirty = True
+            return
+        # Let the X11 socket watch consume the reply so a busy X server
+        # cannot stall the GTK loop while the pane is resizing.
+        self.stack_sequence = query_tree(self.connection, self.host).sequence
+        flush(self.connection)
+
+    def finish_stack_check(self, visible):
+        if self.stack_sequence is None:
+            return False
+        reply = c_void_p()
+        if not poll_reply(self.connection, self.stack_sequence, reply, None):
+            return False
+        self.stack_sequence = None
+        repeat = visible and self.stack_dirty
+        self.stack_dirty = False
+        if not reply:
+            return repeat
         # A replacement Chromium compositor window can be mapped over the
         # clip. The child list is bottom-to-top. Raising an already-top child
         # would create an unnecessary stream of notifications.
-        reply = tree_reply(self.connection, query_tree(self.connection, self.host), None)
-        if not reply:
-            return
         try:
-            siblings = children(reply)[:children_count(reply)]
-            if siblings and siblings[-1] != self.clip and self.clip in siblings:
-                configure(self.connection, self.clip, STACK_MODE, c_uint32(ABOVE))
-                flush(self.connection)
+            if visible:
+                siblings = children(reply)[:children_count(reply)]
+                if siblings and siblings[-1] != self.clip and self.clip in siblings:
+                    configure(self.connection, self.clip, STACK_MODE, c_uint32(ABOVE))
+                    flush(self.connection)
         finally:
             free(reply)
+        return repeat
 
     def remap(self):
         map_window(self.connection, self.peer)
