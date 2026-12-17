@@ -31,15 +31,6 @@ function validShape(shape) {
     shape[0] + shape[5] <= 1.000001 && shape[1] + shape[6] <= 1.000001;
 }
 
-function directOpenRequest(url) {
-  try {
-    const route = new URL(url).searchParams.get('initialRoute');
-    return route?.startsWith('/') ? new URL('app://-' + route).searchParams.get('chat-pane-request') : null;
-  } catch {
-    return null;
-  }
-}
-
 function fileNewWindowItem() {
   const items = Menu.getApplicationMenu()?.getMenuItemById('file-menu')?.submenu?.items ?? [];
   return items.find(item => ['newWindow', 'new-window'].includes(item.id)) ??
@@ -132,7 +123,8 @@ function wireWindows() {
     if (host !== departing && reason) send(host, 'ended', pair, reason);
     if (child && child !== departing) {
       if (pair.offered) send(child, 'ended', pair, reason);
-      trackMain(child);
+      if (!pair.promoting && !pair.worker?.embedded && !child.win.isDestroyed()) child.win.close();
+      else trackMain(child);
     }
   }
 
@@ -233,6 +225,10 @@ function wireWindows() {
       worker.detached = true;
       return;
     }
+    if (sample === 'embedded') {
+      worker.embedded = true;
+      return;
+    }
     if (!pair.move) return;
     if (!Array.isArray(sample) || sample.length !== 4 || sample[0] !== pair.move.token ||
         typeof sample[3] !== 'boolean') return;
@@ -321,7 +317,7 @@ function wireWindows() {
     const wc = win.webContents;
     const session = wc.session;
     const state = { win, wc };
-    reserveChild(openingFile.getStore(), state);
+    const request = openingFile.getStore();
     if (!sessions.has(session)) {
       session.registerPreloadScript({
         type: 'frame',
@@ -359,14 +355,12 @@ function wireWindows() {
       if ((details.isMainFrame ?? mainFrame) && state.navigation) state.navigation.url = details.url ?? url;
     });
     wc.on('did-navigate', (_event, url) => {
-      const initial = !state.committed && !state.viewId;
-      state.committed = true;
       state.loaded = false;
       state.navigation = null;
-      if (!initial || !appPages.has(appPage(url))) leave('closed');
-      else if (!state.pair) {
-        const request = pairs.get(directOpenRequest(url));
-        if (request && !request.fileStarted) reserveChild(request, state);
+      if (state.viewId || !appPages.has(appPage(url))) leave('closed');
+      else if (request && !request.child) {
+        if (pairs.get(request.id) === request) reserveChild(request, state);
+        else win.close();
       }
       if (appPage(url) !== mainPage) placement.untrack(win);
     });

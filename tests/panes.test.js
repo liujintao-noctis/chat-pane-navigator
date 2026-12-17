@@ -17,18 +17,12 @@ function loadPanes() {
   const approvals = [];
   const notices = [];
   const timers = new Map();
-  const nativeWindows = [];
-  let menuItems = [];
   let queries = () => [];
-  let focused = false;
   let port;
   class Channel {
     constructor() { port = this; }
     postMessage(message) { messages.push(message); }
     close() {}
-  }
-  class NativePort {
-    postMessage(message) { nativeWindows.push(message); }
   }
   function dataKey(name) {
     return name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
@@ -95,9 +89,7 @@ function loadPanes() {
     }
     return null;
   };
-  document.querySelectorAll = selector =>
-    selector.startsWith('#application-menu-content') ? menuItems : queries(selector);
-  document.hasFocus = () => focused;
+  document.querySelectorAll = selector => queries(selector);
 
   let view;
   window.addEventListener('secondary-chat-view-ready', event => { view = event.detail; });
@@ -105,7 +97,7 @@ function loadPanes() {
   window.addEventListener('secondary-chat-open-file', event => menuRequests.push(event.detail));
   window.addEventListener('secondary-chat-release-result', event => approvals.push(event.detail));
   const panes = runInNewContext(script, {
-    window, document, BroadcastChannel: Channel, MessagePort: NativePort, URL, Event, CustomEvent,
+    window, document, BroadcastChannel: Channel, URL, Event, CustomEvent,
     KeyboardEvent: class extends Event { constructor(type, options) { super(type, options); this.key = options.key; } },
     crypto: { randomUUID }, CSS: { escape: value => value },
     setTimeout(fn, ms) { const id = Symbol(); timers.set(id, { fn, ms }); return id; },
@@ -128,16 +120,8 @@ function loadPanes() {
   function receive(type, from, rest) {
     port.onmessage({ data: { ...rest, type, from, to: view } });
   }
-  function menu(...items) {
-    focused = true;
-    const trigger = new Element();
-    trigger.id = 'application-menu-trigger-file-menu';
-    document.body.append(trigger);
-    menuItems = items;
-    return trigger;
-  }
-  return { panes, document, window, Element, NativePort, messages, opened, menuRequests, approvals, notices,
-    nativeWindows, pair, receive, menu, view, runTimer, checkNodes: callback => { queries = callback; } };
+  return { panes, document, window, Element, messages, opened, menuRequests, approvals, notices,
+    pair, receive, view, runTimer, checkNodes: callback => { queries = callback; } };
 }
 
 test('an unrelated ready broadcast or a late result cannot claim a renderer', () => {
@@ -241,51 +225,32 @@ test('the host asks the local bridge to release its secondary window', () => {
   assert.equal(messages.some(message => message.type === 'release'), false);
 });
 
-test('the File menu recognizes zh-TW, zh-CN and English, and prefers a stable identifier', async () => {
-  for (const label of ['新增視窗', '新建窗口 Ctrl+N', 'New Window', 'another locale']) {
-    const { panes, Element, menu, opened, menuRequests, runTimer } = loadPanes();
-    const action = new Element();
-    action.setAttribute('aria-label', label);
-    const other = new Element();
-    other.setAttribute('aria-label', label === 'another locale' ? 'New Window' : 'Close Window');
-    if (label === 'another locale') action.matches = selector => selector.includes('data-command-id="newWindow"');
-    const trigger = menu(other, action);
-    let fileOpened = false;
-    let dismissed = false;
-    trigger.addEventListener('click', () => { fileOpened = true; });
-    action.addEventListener('keydown', event => { dismissed = event.key === 'Escape'; });
-    panes.setSplit('columns');
-    await runTimer(35);
-    assert.equal(fileOpened, true);
-    assert.equal(dismissed, true);
-    assert.deepEqual(menuRequests, opened);
-  }
+test('sidebar placement uses a single managed window and delivers the latest conversation to it', () => {
+  const { panes, pair, opened, messages, menuRequests } = loadPanes();
+  panes.setSplit('columns', { key: 'first' });
+  panes.setSplit('rows', { key: 'second' });
+  assert.equal(opened.length, 1);
+  assert.deepEqual(menuRequests, opened);
+  assert.equal(panes.orientation(), 'rows');
+  assert.equal(messages.length, 0);
+  pair('host', 'child');
+  const choice = messages.find(message => message.type === 'choose');
+  assert.equal(choice.to, 'child');
+  assert.equal(choice.selection.key, 'second');
+  panes.setSplit('columns', { key: 'third' });
+  assert.equal(messages.at(-1).selection.key, 'third');
+  assert.deepEqual(menuRequests, opened);
 });
 
-test('the direct conversation command tags only its native open call and keeps the conversation route', () => {
-  const { panes, pair, NativePort, nativeWindows, opened, messages, menuRequests } = loadPanes();
-  const send = NativePort.prototype.postMessage;
-  const desktop = new NativePort();
-  const chat = { key: 'chat-1' };
-  const original = '/c/chat-1?section=thread#bottom';
-  const unrelated = ['push', ['pipeline', 1, ['differentMethod'], [[{ path: '/other' }]]]];
-  const command = ['push', ['pipeline', 2, ['openInNewWindow'], [[{ path: original }]]]];
-  assert.equal(panes.setSplit('columns', chat, () => {
-    desktop.postMessage(unrelated);
-    desktop.postMessage(command);
-    return true;
-  }), true);
-  assert.equal(nativeWindows[0], unrelated);
-  const tag = new URL('app://-' + nativeWindows[1][1][3][0][0].path);
-  assert.equal(tag.searchParams.get('chat-pane-request'), opened[0]);
-  assert.equal(tag.searchParams.get('section'), 'thread');
-  assert.equal(tag.pathname, '/c/chat-1');
-  assert.equal(tag.hash, '#bottom');
-  assert.equal(command[1][3][0][0].path, original);
-  assert.equal(NativePort.prototype.postMessage, send);
-  pair('host', 'child');
-  assert.equal(messages.some(message => message.type === 'choose'), false);
-  assert.deepEqual(menuRequests, []);
+test('an unpaired sidebar opening expires even if the new view captured focus', async () => {
+  const { panes, window, opened, menuRequests, runTimer } = loadPanes();
+  const canceled = [];
+  window.addEventListener('secondary-chat-cancel-open', event => canceled.push(event.detail));
+  panes.setSplit('columns', { key: 'chat-1' });
+  await runTimer(20000);
+  assert.equal(panes.orientation(), null);
+  assert.deepEqual(canceled, opened);
+  assert.deepEqual(menuRequests, opened);
 });
 
 test('releasing the primary button while another button stays down commits the final coordinates', () => {

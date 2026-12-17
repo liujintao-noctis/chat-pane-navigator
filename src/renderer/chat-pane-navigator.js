@@ -158,17 +158,10 @@ function installSidebarCommands(menu, selection, signal) {
     const action = button(label, event => {
       event.preventDefault();
       event.stopPropagation();
-      const opened = setSplit(direction, selection, () => {
-        if (!target.isConnected || target.hasAttribute('data-disabled') ||
-            target.getAttribute('aria-disabled') === 'true') return false;
-        target.click();
-        return true;
-      });
-      if (!opened) {
-        menu.dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
-        }));
-      }
+      menu.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
+      }));
+      setSplit(direction, selection);
     }, icon, label, 'secondary-chat-command');
     action.setAttribute('role', 'menuitem');
     action.tabIndex = -1;

@@ -159,6 +159,7 @@ class SplitView:
             return False
         self.withdrawn = False
         self.place()
+        print('"embedded"', flush=True)
         GLib.io_add_watch(self.x11.fd, GLib.PRIORITY_DEFAULT,
                           GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.stack_changed)
         self.restack()

@@ -20,7 +20,7 @@ const pairId = '01234567-89ab-cdef-0123-456789abcdef';
 const secondId = '01234567-89ab-cdef-0123-456789abcdee';
 const shape = [0.5, 0.9, 0.1, 0, 1, 0.5, 0.1];
 
-function directURL(id, page = mainPage) {
+function legacyURL(id, page = mainPage) {
   return page + '?' + new URLSearchParams({ initialRoute: '/c/example?chat-pane-request=' + id });
 }
 
@@ -43,10 +43,10 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
   let now = 10;
   const item = {
     enabled: true, visible: true,
-    async click(_event, host) {
-      const request = { host };
-      const args = await new Promise(resolve => { request.create = resolve; native.push(request); });
-      request.child = window(...args);
+    click(_event, host) {
+      const scoped = AsyncLocalStorage.snapshot();
+      const request = { host, create: args => scoped(() => { request.child = window(...args); }) };
+      native.push(request);
     },
     ...nativeItem,
   };
@@ -153,6 +153,13 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
       assert.ok(answers.length <= 1, 'Electron sends only the first synchronous reply');
       return answers[0];
     };
+    win.openPeer = (peerId, id = pairId) => {
+      win.send('open-file', undefined, id);
+      const request = native.at(-1);
+      assert.equal(request.host, win);
+      request.create([peerId, 'app://-/detached-window.html']);
+      return request.child;
+    };
     app.emit('browser-window-created', {}, win);
     if (initialURL) {
       win.start(initialURL);
@@ -184,7 +191,7 @@ function confirmPair(host, child, id = pairId) {
 
 function paired(bridge, host = bridge.window(12), id = pairId, childId = 34) {
   requestPair(host, id);
-  const child = bridge.window(childId, directURL(id, 'app://-/detached-window.html'));
+  const child = host.openPeer(childId, id);
   confirmPair(host, child, id);
   host.send('host', shape, id);
   return { host, child };
@@ -194,7 +201,7 @@ test('the native helper starts only after both windows confirm the same request'
   const { sessions, helpers, window } = loadBridge();
   const host = window(12);
   requestPair(host);
-  const child = window(34, directURL(pairId, 'app://-/detached-window.html'));
+  const child = host.openPeer(34);
   assert.deepEqual(host.notifications, []);
   host.send('host', shape);
   child.send('child-accepted');
@@ -254,13 +261,11 @@ test('cancelled requests and later navigations of unrelated windows cannot claim
   await Promise.resolve();
   const old = native[0].child;
   assert.deepEqual(old.notifications, []);
-  old.start(directURL(secondId));
-  old.commit(directURL(secondId));
-  old.send('ready', undefined, old.viewId);
-  const lateDirect = window(56, directURL(pairId));
-  assert.deepEqual(lateDirect.notifications, []);
-  assert.deepEqual(old.notifications, []);
-  const child = window(57, directURL(secondId));
+  assert.equal(old.closeRequests, 1);
+  const unrelated = window(56, legacyURL(secondId));
+  assert.deepEqual(unrelated.notifications, []);
+  assert.equal(unrelated.closeRequests, 0);
+  const child = host.openPeer(57, secondId);
   confirmPair(host, child, secondId);
   host.send('host', shape, secondId);
   assert.deepEqual(helpers.map(helper => helper.args.slice(-2)), [['12', '57']]);
@@ -270,7 +275,7 @@ test('cancelling after the child replies clears its offer before the host can co
   const { helpers, window } = loadBridge();
   const host = window(12);
   requestPair(host);
-  const child = window(34, directURL(pairId));
+  const child = host.openPeer(34);
   child.send('child-accepted');
   host.send('cancel-open');
   host.send('host-accepted');
@@ -287,7 +292,7 @@ test('other origins or frames cannot open a pair and sparse or nonfinite geometr
   const host = window(12);
   assert.equal(host.send('open', host.viewId, pairId, {}), false);
   requestPair(host);
-  const child = window(34, directURL(pairId));
+  const child = host.openPeer(34);
   confirmPair(host, child);
   for (const value of [[0.5, , 0.1, 0, 1], [0.5, 0.9, Infinity, 0, 1], [1.5, 0.9, 0.1, 0, 1],
     [0.5, 0.9, NaN, 0, 1], [0.5, 0.9, 0.1, 0], [0.5, 0.9, 0.1, 0, 1, 0]]) {
@@ -471,7 +476,7 @@ test('new registrations wait for provisional navigation to cancel or commit', as
   host.start(next);
   host.webContents.emit('did-fail-provisional-load', {}, -3, 'ERR_ABORTED', earlier, true);
   assert.equal(host.send('open', host.viewId), false);
-  const stale = window(34, directURL(pairId));
+  const stale = window(34, legacyURL(pairId));
   assert.deepEqual(stale.notifications, []);
   host.webContents.emit('will-navigate', { defaultPrevented: true });
   await Promise.resolve();
@@ -483,7 +488,7 @@ test('new registrations wait for provisional navigation to cancel or commit', as
   host.viewId = randomUUID();
   host.send('ready', undefined, host.viewId);
   requestPair(host, secondId);
-  const child = window(35, directURL(secondId));
+  const child = host.openPeer(35, secondId);
   confirmPair(host, child, secondId);
   host.send('host', shape, secondId);
   assert.deepEqual(helpers.map(helper => helper.args.slice(-2)), [['12', '35']]);
@@ -496,6 +501,7 @@ test('spawn exceptions and missing helper pipes leave both windows unpaired', ()
     const ended = [pairChannel, 'ended', pairId, 'failed'];
     assert.deepEqual(host.notifications.at(-1), ended);
     assert.deepEqual(child.notifications.at(-1), ended);
+    assert.equal(child.closeRequests, 1);
     requestPair(host, secondId);
     if (bridge.helpers.length) {
       bridge.helpers[0].worker.emit('error', new Error('cannot spawn'));

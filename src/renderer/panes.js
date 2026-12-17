@@ -6,7 +6,6 @@ let parentId = '';
 let childId = '';
 let childPair = '';
 let opening = '';
-let directlyOpenedChat = null;
 let open = false;
 let axis = 'columns';
 let leading = false;
@@ -130,7 +129,6 @@ function close() {
   if (controls && !parentId) controls.hidden = true;
   if (choosing) setPicking(false);
   open = false;
-  directlyOpenedChat = null;
   selectedChat = null;
   clearTimeout(timeout);
   // Keep the native child alive when folded, including its draft and reading position.
@@ -179,9 +177,6 @@ window.addEventListener('secondary-chat-paired', event => {
     notifyWindow();
     publishPreviewLayout();
     onChange();
-    // A newer selection can arrive while the first window is loading.
-    if (selectedChat === directlyOpenedChat) selectedChat = null;
-    directlyOpenedChat = null;
     deliverSelection();
   }
 });
@@ -229,83 +224,13 @@ function canReleaseChat() {
     /^(停止(生成|產生|回复|回覆|回答|响应|響應|听写|聽寫|录音|錄音)?|Stop( generating| generation| response| streaming| dictation| recording)?)$/i.test(button.getAttribute('aria-label')));
 }
 
-function openDirectly(openConversation, id) {
-  if (!openConversation) return false;
-  // The desktop AppView RPC carries the initial route through to the new
-  // window. Tag only the native open call issued by this conversation action.
-  const port = MessagePort.prototype;
-  const post = port.postMessage;
-  let tagged = false;
-  port.postMessage = function (message, ...args) {
-    const call = Array.isArray(message) && message[0] === 'push' && message[1];
-    const params = call?.[3]?.[0];
-    const path = params?.[0]?.path;
-    if (!tagged && call?.[0] === 'pipeline' && call[2]?.at(-1) === 'openInNewWindow' &&
-        typeof path === 'string' && /^\/(?!\/)/.test(path)) {
-      const route = new URL('app://-' + path);
-      route.searchParams.set('chat-pane-request', id);
-      const options = { ...params[0], path: route.pathname + route.search + route.hash };
-      message = ['push', [...call.slice(0, 3), [[options]]]];
-      tagged = true;
-    }
-    return post.call(this, message, ...args);
-  };
-  try {
-    return openConversation() === true && tagged;
-  } finally {
-    port.postMessage = post;
-  }
-}
-
-// Activate the desktop's own File > New Window command. Restrict the lookup
-// to native menu items, never links or buttons inside the conversation.
-async function openSecondWindow(id) {
-  const current = () => open && opening === id;
-  while (current()) {
-    const trigger = document.getElementById('application-menu-trigger-file-menu');
-    if (document.hasFocus() && trigger) {
-      trigger.click();
-      for (let i = 0; i < 20 && current(); i++) {
-        await new Promise(resolve => setTimeout(resolve, 35));
-        if (!current()) return;
-        const items = [...document.querySelectorAll('#application-menu-content [role="menuitem"], #application-menu-content button')]
-          .filter(item => !item.closest('main, #app-shell-sidebar, .local-chat-ui') &&
-            item.getClientRects().length && !item.hasAttribute('data-disabled') &&
-            item.getAttribute('aria-disabled') !== 'true');
-        const action = items.find(item => item.matches(
-          '#application-menu-item-new-window, [data-command-id="newWindow"], [data-command-id="new-window"]')) ??
-          items.find(item => /^(新建窗口|新增視窗|新建視窗|New Window)(?:\s|Ctrl|⌘|$)/i.test(
-            (item.getAttribute('aria-label') || item.innerText || '').trim()));
-        if (action) {
-          action.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape',
-            bubbles: true, cancelable: true }));
-          requestWindow('open-file', id);
-          return;
-        }
-        if (i === 4 && trigger.getAttribute('aria-expanded') !== 'true') {
-          trigger.dispatchEvent(new KeyboardEvent('keydown', {
-            key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true,
-          }));
-        }
-      }
-      if (current()) {
-        close();
-        announce('找不到“文件”中的新建窗口，请重新打开分屏');
-      }
-      return;
-    }
-    await new Promise(resolve => setTimeout(resolve, 250));
-  }
-}
-
-export function setSplit(direction, chat = null, openConversation = null) {
+export function setSplit(direction, chat = null) {
   if (isRight()) {
-    send('collapse', parentId);
-    return false;
+    return;
   }
   if (!direction) {
     close();
-    return false;
+    return;
   }
   if (choosing) setPicking(false);
   if (axis !== direction) cancelPanePublish();
@@ -317,7 +242,7 @@ export function setSplit(direction, chat = null, openConversation = null) {
   if (open) {
     onChange();
     deliverSelection();
-    return false;
+    return;
   }
   open = true;
   if (!slot.isConnected) document.body.append(slot, separator);
@@ -325,40 +250,25 @@ export function setSplit(direction, chat = null, openConversation = null) {
   slot.setAttribute('aria-label', '第二聊天区');
   slot.textContent = childId ? '' : '正在打开第二个聊天区…';
   slot.hidden = separator.hidden = false;
-  let openedDirectly = false;
   if (!childId) {
     const id = opening = crypto.randomUUID();
     slot.dataset.pair = id;
     if (!window.dispatchEvent(new CustomEvent('secondary-chat-open-request', { detail: id, cancelable: true }))) {
       close();
       announce('第二个聊天区未能打开，请重试');
-      return false;
+      return;
     }
-    // The native context menu can open the chosen conversation directly.
-    // This avoids loading a blank page and searching its sidebar on startup.
-    openedDirectly = openDirectly(openConversation, id);
-    directlyOpenedChat = openedDirectly ? chat : null;
-    if (!openedDirectly) openSecondWindow(id);
-    // The native File menu can only service a request while its owner has
-    // focus. Switching applications briefly must not discard the selection.
-    let foregroundTicks = 0;
-    const checkOpening = () => {
-      if (!open || opening !== id) return;
-      if (document.hasFocus()) foregroundTicks++;
-      if (foregroundTicks >= 20) {
-        close();
-        announce('第二个聊天区未能打开，请重试');
-      } else {
-        timeout = setTimeout(checkOpening, 1000);
-      }
-    };
-    timeout = setTimeout(checkOpening, 1000);
+    requestWindow('open-file', id);
+    timeout = setTimeout(() => {
+      if (opening !== id) return;
+      close();
+      announce('第二个聊天区未能打开，请重试');
+    }, 20000);
   } else {
     send('revealed', childId);
     deliverSelection();
   }
   onChange();
-  return openedDirectly;
 }
 
 function releaseUpper(stage) {
