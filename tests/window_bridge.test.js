@@ -132,6 +132,7 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
     win.getNativeWindowHandle = () => Buffer.from([id, 0, 0, 0]);
     win.closeRequests = 0;
     win.getNormalBounds = () => ({ x: 10, y: 20, width: 900, height: 800 });
+    win.getContentBounds = win.getNormalBounds;
     win.isMaximized = () => false;
     win.setBounds = bounds => { win.promotedBounds = bounds; };
     win.show = () => { win.visible = true; };
@@ -371,22 +372,43 @@ test('the host cannot close when native detachment could not be verified', () =>
   assert.equal(host.notifications.at(-1)[3], 'failed');
 });
 
-test('the native pointer observer is active only for the requested pane move', async () => {
+test('native pane moves start beyond the pressed point and ignore canceled samples', () => {
   const bridge = loadBridge();
   const { host, child } = paired(bridge);
   host.send('host', shape);
   const helper = bridge.helpers[0];
-  child.send('move-start');
+  child.send('move-start', { point: [.5, .01], title: 'Companion title' });
   assert.deepEqual(child.notifications.at(-1), [pairChannel, 'move-state', pairId, true]);
   const token = helper.messages.at(-1)[7];
   assert.ok(token);
+  helper.worker.stdout.write(JSON.stringify([token, .75, .109, false]) + '\n');
+  assert.equal(host.notifications.at(-1)[1], 'move-state');
   helper.worker.stdout.write(JSON.stringify([token, .15, .9, false]) + '\n');
   assert.equal(host.notifications.at(-1)[1], 'move-point');
   assert.equal(host.notifications.at(-1)[3].child, true);
+  assert.equal(host.notifications.at(-1)[3].title, 'Companion title');
   host.send('move-cancel');
   assert.deepEqual(helper.messages.at(-1), shape);
   helper.worker.stdout.write(JSON.stringify([token, .15, .9, true]) + '\n');
   assert.deepEqual(host.notifications.at(-1), [pairChannel, 'move-state', pairId, false]);
+  helper.worker.stdout.end();
+});
+
+test('a stationary title click stays a click and a quick release carries the landing position', () => {
+  const bridge = loadBridge();
+  const { host } = paired(bridge);
+  host.send('host', shape);
+  const helper = bridge.helpers[0];
+  host.send('move-start', { point: [.22, .13], title: 'Title' });
+  helper.worker.stdout.write(JSON.stringify([helper.messages.at(-1)[7], .221, .13, true]) + '\n');
+  assert.equal(host.notifications.some(([, action]) => action === 'move-point'), false);
+  host.send('move-start', { point: [.22, .13], title: 'Title' });
+  helper.worker.stdout.write(JSON.stringify([helper.messages.at(-1)[7], .78, .95, true]) + '\n');
+  const [, action, , detail] = host.notifications.at(-2);
+  assert.equal(action, 'move-point');
+  assert.equal(detail.released, true);
+  assert.equal(detail.child, false);
+  assert.equal(detail.y, .95);
   helper.worker.stdout.end();
 });
 

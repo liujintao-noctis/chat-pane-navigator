@@ -1,5 +1,5 @@
 // Layout-only coordination between two views of the same local app profile.
-// Only view controls and a sidebar selection travel between the two local views.
+// The paired views share layout controls, drag previews and sidebar selections.
 const channel = new BroadcastChannel('chat-pane-navigator-layout');
 const viewId = crypto.randomUUID();
 let parentId = '';
@@ -41,12 +41,17 @@ let drag;
 let childHeader = 0;
 let panePublishFrame = null;
 let moving = false;
-let previewEdge = null;
-const dropLabel = document.createElement('div');
-dropLabel.id = 'cpn-pane-drop';
-dropLabel.className = 'local-chat-ui';
-dropLabel.setAttribute('aria-hidden', 'true');
-dropLabel.hidden = true;
+let titlePress;
+let suppressTitleClick = false;
+const dockPreview = document.createElement('div');
+const draggedTab = document.createElement('div');
+dockPreview.id = 'cpn-dock-preview';
+draggedTab.id = 'cpn-dragged-tab';
+for (const node of [dockPreview, draggedTab]) {
+  node.className = 'local-chat-ui';
+  node.setAttribute('aria-hidden', 'true');
+  node.hidden = true;
+}
 
 // Never derive the next width from the previous rounded width. Native CSS
 // zoom is invariant under reflow, unlike a fractional rect / integer offset.
@@ -397,17 +402,14 @@ export function reproportion(header, stage) {
   const height = window.innerHeight - top;
   if (bar.width < 1 || height < 1) return;
   const side = Math.max(0, bar.left - (dimensions?.stacked ? 0 : oldOffset));
-  const available = Math.max(grip, stacked ? height : total - side);
-  const low = Math.min((available - grip) / 2,
-    Math.max(stacked ? 230 : 390, available * .22 - grip / 2));
-  const high = available - grip - low;
-  const size = Math.round(clamp(available * ratios[axis] - grip / 2, low, high));
+  const workspace = { left: side, top, width: total - side, height };
+  const { available, low, high, size } = paneSize(workspace, stacked, ratios[axis]);
   // CSS zoom can differ between the shell and the fixed split controls.
   const scale = boxZoom(root, root.getBoundingClientRect());
   const reserve = Math.round((size + grip) / scale);
   const fingerprint = [axis, leading, total, side, top, height, size, reserve].join('/');
   const upper = stacked ? stage : null;
-  const body = stacked ? upper?.closest('main') || root.querySelector('main') : null;
+  const body = stage?.closest('main') || root.querySelector('main');
   if (dimensions?.fingerprint === fingerprint && dimensions.header === header &&
       dimensions.body === body && dimensions.stage === upper) {
     if (upper) fitUpper(upper, leading ? window.innerHeight : window.innerHeight - size - grip);
@@ -419,13 +421,12 @@ export function reproportion(header, stage) {
   if (drag) endDrag(false);
   if (dimensions && dimensions.header !== header) dimensions.header.style.removeProperty('--pane-space');
   if (dimensions?.body && dimensions.body !== body) dimensions.body.style.removeProperty('--pane-space');
+  const [nativePane, primaryPane] = paneBoxes(workspace, stacked, leading, size);
   dimensions = { fingerprint, size, low, high, available, side, top, height, header, body, stage: upper,
+    workspace, nativePane, primaryPane, tabHeight: bar.height,
     leading, offset: reserve * scale,
     total, stacked, ratio: (size + grip / 2) / available };
-  const paneTop = stacked && !leading ? window.innerHeight - size : top;
-  const paneLeft = stacked || leading ? side : total - size;
-  const paneWidth = stacked ? total - side : size;
-  const paneHeight = stacked ? size : height;
+  const { left: paneLeft, top: paneTop, width: paneWidth, height: paneHeight } = nativePane;
   root.dataset.localSplitMain = axis;
   Object.assign(slot.style, {
     left: paneLeft + 'px', top: paneTop + 'px', width: paneWidth + 'px', height: paneHeight + 'px',
@@ -468,6 +469,25 @@ export function reproportion(header, stage) {
 
 function clamp(value, low, high) {
   return Math.max(low, Math.min(high, value));
+}
+
+function paneSize(workspace, stacked, ratio) {
+  const available = Math.max(grip, stacked ? workspace.height : workspace.width);
+  const low = Math.min((available - grip) / 2,
+    Math.max(stacked ? 230 : 390, available * .22 - grip / 2));
+  const high = available - grip - low;
+  const size = Math.round(clamp(available * ratio - grip / 2, low, high));
+  return { available, low, high, size };
+}
+
+function paneBoxes(workspace, stacked, childFirst, size) {
+  const position = stacked ? 'top' : 'left';
+  const extent = stacked ? 'height' : 'width';
+  const remaining = Math.max(0, workspace[extent] - size - grip);
+  return [
+    { ...workspace, [position]: workspace[position] + (childFirst ? 0 : remaining + grip), [extent]: size },
+    { ...workspace, [position]: workspace[position] + (childFirst ? size + grip : 0), [extent]: remaining },
+  ];
 }
 
 function changeRatio(value) {
@@ -577,7 +597,10 @@ function cancelPreview() {
   } else endDrag(false);
 }
 window.addEventListener('secondary-chat-cancel', cancelPreview);
-window.addEventListener('resize', () => endDrag(false));
+window.addEventListener('resize', () => {
+  endDrag(false);
+  if (moving && !isRight()) requestWindow('move-cancel');
+});
 window.addEventListener('keydown', event => {
   if ((!drag && guide.hidden && !moving) || event.key !== 'Escape') return;
   event.preventDefault();
@@ -594,7 +617,7 @@ separator.addEventListener('keydown', event => {
   }
 });
 
-const edges = { left: '左侧', right: '右侧', top: '上方', bottom: '下方' };
+const edges = new Set(['left', 'right', 'top', 'bottom']);
 
 export function dropEdge(x, y, left, top, right, bottom) {
   const horizontal = (x - left) / (right - left);
@@ -607,27 +630,74 @@ export function dropEdge(x, y, left, top, right, bottom) {
   return nearest === vertical ? 'top' : 'bottom';
 }
 
-function showDrop(edge) {
-  if (edge && !dropLabel.isConnected) document.body.append(dropLabel);
-  if (edge) {
-    dropLabel.dataset.edge = edge;
-    dropLabel.textContent = '移到' + edges[edge];
-  }
-  dropLabel.hidden = !edge;
-}
-
 function clearMove() {
   moving = false;
-  previewEdge = null;
-  showDrop(null);
+  dockPreview.hidden = draggedTab.hidden = true;
   document.documentElement.removeAttribute('data-cpn-moving');
 }
 
+function dockLayout(edge, child) {
+  const axis = edge === 'left' || edge === 'right' ? 'columns' : 'rows';
+  return { axis, childFirst: (edge === 'left' || edge === 'top') === child };
+}
+
+export function dockTarget(x, y, child, geometry) {
+  const { workspace, nativePane, primaryPane, tabHeight, leading, stacked } = geometry;
+  const inTabStrip = pane => x >= pane.left && x < pane.left + pane.width &&
+    y >= pane.top && y < pane.top + tabHeight;
+  if (inTabStrip(child ? nativePane : primaryPane)) return null;
+  if (inTabStrip(child ? primaryPane : nativePane)) {
+    const first = child ? !leading : leading;
+    return stacked ? (first ? 'top' : 'bottom') : (first ? 'left' : 'right');
+  }
+  const { left, top, width, height } = workspace;
+  return dropEdge(x, y, left, top, left + width, top + height);
+}
+
+export function dockBounds(edge, child, workspace, sizes) {
+  if (!edges.has(edge)) return null;
+  const { axis, childFirst } = dockLayout(edge, child);
+  const stacked = axis === 'rows';
+  const { size } = paneSize(workspace, stacked, sizes[axis]);
+  return paneBoxes(workspace, stacked, childFirst, size)[child ? 0 : 1];
+}
+
 function movePane(edge, movingChild) {
-  if (!open || !childId || !Object.hasOwn(edges, edge)) return;
-  const childFirst = (edge === 'left' || edge === 'top') === movingChild;
-  leading = childFirst;
-  setSplit(edge === 'left' || edge === 'right' ? 'columns' : 'rows');
+  if (!open || !childId || !edges.has(edge)) return;
+  const layout = dockLayout(edge, movingChild);
+  if (axis === layout.axis && leading === layout.childFirst) return;
+  leading = layout.childFirst;
+  setSplit(layout.axis);
+}
+
+function placeOverlay(node, x, y, width, height) {
+  if (!node.isConnected) document.body.append(node);
+  node.style.width = Math.round(width) + 'px';
+  if (height !== undefined) node.style.height = Math.round(height) + 'px';
+  node.style.transform = `translate3d(${Math.round(x)}px,${Math.round(y)}px,0)`;
+  node.hidden = false;
+}
+
+function paintDock(bounds, pointer, pane, child = false) {
+  // The X11 companion surface obscures the host overlay. Paint the same
+  // rectangle in the companion's coordinate space and let X11 clip it.
+  const sx = child ? window.innerWidth / Math.max(1, pane.width) : 1;
+  const sy = child ? (window.innerHeight - childHeader) / Math.max(1, pane.height) : 1;
+  const x = value => child ? (value - pane.left) * sx : value;
+  const y = value => child ? (value - pane.top) * sy + childHeader : value;
+  if (titlePress) suppressTitleClick = true;
+  if (bounds) placeOverlay(dockPreview, x(bounds.left), y(bounds.top), bounds.width * sx, bounds.height * sy);
+  else dockPreview.hidden = true;
+  if (!pointer) {
+    draggedTab.hidden = true;
+    return;
+  }
+  const width = Math.max(1, Math.min(222, pane.width * sx - 16));
+  const left = clamp(x(pointer.x) + 14, x(pane.left) + 8, x(pane.left + pane.width) - width - 8);
+  const top = clamp(y(pointer.y) + 16, y(pane.top) + 4, y(pane.top + pane.height) - 32);
+  const title = pointer.title || '对话';
+  if (draggedTab.textContent !== title) draggedTab.textContent = title;
+  placeOverlay(draggedTab, left, top, width);
 }
 
 window.addEventListener('secondary-chat-move-state', event => {
@@ -640,28 +710,53 @@ window.addEventListener('secondary-chat-move-state', event => {
 
 window.addEventListener('secondary-chat-move-point', event => {
   if (!moving || !open || !dimensions) return;
-  const { x, y, released, child } = event.detail;
-  const { side, top, total, height } = dimensions;
+  const { x, y, released, child, title } = event.detail;
+  const { top, total, height, workspace, primaryPane, nativePane } = dimensions;
   const bottom = top + height;
-  const edge = dropEdge(x * total, y * bottom, side, top, total, bottom);
-  if (released) movePane(edge, child);
-  else if (edge !== previewEdge) {
-    previewEdge = edge;
-    showDrop(edge);
-    channel.postMessage({ type: 'move-preview', from: viewId, to: childId, edge });
+  const pointer = { x: x * total, y: y * bottom, title };
+  const edge = dockTarget(pointer.x, pointer.y, child, dimensions);
+  if (released) {
+    movePane(edge, child);
+    return;
   }
+  const bounds = dockBounds(edge, child, workspace, ratios);
+  const inside = box => pointer.x >= box.left && pointer.x < box.left + box.width &&
+    pointer.y >= box.top && pointer.y < box.top + box.height;
+  paintDock(bounds, inside(primaryPane) ? pointer : null, primaryPane);
+  channel.postMessage({ type: 'move-preview', from: viewId, to: childId,
+    bounds, pane: nativePane, pointer: inside(nativePane) ? pointer : null });
 });
+
+document.addEventListener('pointerdown', event => {
+  suppressTitleClick = false;
+  titlePress = null;
+  if (!event.isPrimary || event.button !== 0 || event.pointerType !== 'mouse' || moving ||
+      !(parentId || (open && childId))) return;
+  const control = event.target.closest?.('[data-local-chat-caption], .cpn-pane-move');
+  if (!control) return;
+  if (control.hasAttribute('data-local-chat-caption')) {
+    titlePress = { control, x: event.clientX, y: event.clientY };
+  } else event.preventDefault();
+  const title = titlePress?.control || document.querySelector('header.shell-header-controls [data-local-chat-caption]');
+  const inset = parentId ? childHeader : 0;
+  const point = [event.clientX / window.innerWidth, (event.clientY - inset) / (window.innerHeight - inset)];
+  requestWindow('move-start', { title: title?.textContent?.trim().slice(0, 160), point });
+}, true);
+window.addEventListener('pointermove', event => {
+  if (titlePress && (event.buttons & 1) &&
+      Math.hypot(event.clientX - titlePress.x, event.clientY - titlePress.y) >= 6) suppressTitleClick = true;
+}, true);
+window.addEventListener('click', event => {
+  if (event.detail && suppressTitleClick && titlePress?.control.contains(event.target)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
 
 export function paneMoveButton(button) {
   button.classList.add('cpn-pane-move');
   button.setAttribute('aria-label', '拖动窗格到左、右、上或下，也可使用方向键');
   button.title = button.getAttribute('aria-label');
-  button.addEventListener('pointerdown', event => {
-    if (!event.isPrimary || event.button !== 0 || event.pointerType !== 'mouse' ||
-        moving || !(childId || parentId)) return;
-    event.preventDefault();
-    requestWindow('move-start');
-  });
   button.addEventListener('keydown', event => {
     const edge = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom' }[event.key];
     if (!edge) return;
@@ -916,7 +1011,8 @@ channel.onmessage = event => {
       showRightList(false);
     } else onChange();
   } else if (type === 'move-preview' && moving && parentId && from === parentId) {
-    showDrop(Object.hasOwn(edges, event.data.edge) ? event.data.edge : null);
+    const { bounds, pointer, pane } = event.data;
+    paintDock(bounds, pointer, pane, true);
   } else if (type === 'guide' && parentId && from === parentId) {
     childPreview(event.data.fraction, !!event.data.stacked);
   } else if (type === 'choose' && parentId && from === parentId && selection &&

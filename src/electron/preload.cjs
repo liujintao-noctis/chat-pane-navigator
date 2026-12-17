@@ -61,8 +61,8 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     if (viewId) ipcRenderer.send(channel, viewId, 'manage');
   });
   for (const action of ['move-start', 'move-cancel']) {
-    window.addEventListener('secondary-chat-' + action, () => {
-      if (membership) ipcRenderer.send(channel, membership.id, action);
+    window.addEventListener('secondary-chat-' + action, event => {
+      if (membership) ipcRenderer.send(channel, membership.id, action, event.detail);
     });
   }
   window.addEventListener('secondary-chat-release-result', event => {

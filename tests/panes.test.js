@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('../src/renderer/panes.js', import.meta.url), 'utf8')
   .replace(/^export (?=function)/gm, '') +
-  '\n({ setSplit, hasSecondaryChat, isRight, orientation, releaseSecondaryChat, reproportion, dropEdge })';
+  '\n({ setSplit, hasSecondaryChat, isRight, orientation, releaseSecondaryChat, reproportion, dropEdge, dockBounds, dockTarget })';
 
 function loadPanes() {
   const window = Object.assign(new EventTarget(), { innerWidth: 1400, innerHeight: 900 });
@@ -315,4 +315,39 @@ test('pane targets respect the titlebar, sidebar, centre and all four edges', ()
     [720, 897, 'bottom'], [720, 420, null], [199, 420, null], [720, 30, null]]) {
     assert.equal(panes.dropEdge(x, y, 200, 48, 1400, 900), expected);
   }
+});
+
+test('the dock preview shows the future size and position of the dragged pane', () => {
+  const { panes } = loadPanes();
+  const workspace = { left: 240, top: 48, width: 1260, height: 880 };
+  const sizes = { columns: .6, rows: .5 };
+  const box = (direction, child) => JSON.parse(JSON.stringify(panes.dockBounds(direction, child, workspace, sizes)));
+  assert.deepEqual(box('left', true), { left: 240, top: 48, width: 751, height: 880 });
+  assert.deepEqual(box('right', true), { left: 749, top: 48, width: 751, height: 880 });
+  assert.deepEqual(box('left', false), { left: 240, top: 48, width: 499, height: 880 });
+  assert.deepEqual(box('right', false), { left: 1001, top: 48, width: 499, height: 880 });
+  for (const child of [true, false]) {
+    assert.deepEqual(box('top', child), { left: 240, top: 48, width: 1260, height: 435 });
+    assert.deepEqual(box('bottom', child), { left: 240, top: 493, width: 1260, height: 435 });
+  }
+  assert.equal(panes.dockBounds(null, true, workspace, sizes), null);
+});
+
+test('the other title strip swaps panes without changing the layout direction', () => {
+  const { panes } = loadPanes();
+  const workspace = { left: 240, top: 48, width: 1260, height: 880 };
+  const tabHeight = 48;
+  let geometry = { workspace, tabHeight, leading: false, stacked: false,
+    primaryPane: { left: 240, top: 48, width: 625, height: 880 },
+    nativePane: { left: 875, top: 48, width: 625, height: 880 } };
+  assert.equal(panes.dockTarget(955, 64, false, geometry), 'right');
+  assert.equal(panes.dockTarget(405, 64, true, geometry), 'left');
+  assert.equal(panes.dockTarget(955, 64, true, geometry), null);
+  assert.equal(panes.dockTarget(985, 130, false, geometry), 'top');
+  geometry = { workspace, tabHeight, leading: true, stacked: true,
+    nativePane: { left: 240, top: 48, width: 1260, height: 435 },
+    primaryPane: { left: 240, top: 493, width: 1260, height: 435 } };
+  assert.equal(panes.dockTarget(680, 510, true, geometry), 'bottom');
+  assert.equal(panes.dockTarget(680, 65, false, geometry), 'top');
+  assert.equal(panes.dockTarget(680, 510, false, geometry), null);
 });

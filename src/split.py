@@ -2,7 +2,6 @@
 
 import json
 import os
-from math import hypot
 from time import monotonic
 import signal
 import sys
@@ -32,9 +31,8 @@ class SplitView:
         self.restack_timer = None
         self.attach_source = None
         self.withdrawn = False
-        self.move_token = self.move_start = self.move_point = None
+        self.move_token = self.move_point = None
         self.move_timer = None
-        self.move_active = False
         self.window_watch = self.screen.connect("window-opened", self.window_opened)
         GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
                           self.receive)
@@ -70,8 +68,7 @@ class SplitView:
             GLib.source_remove(self.move_timer)
             self.move_timer = None
         self.move_token = token
-        self.move_start = self.move_point = None
-        self.move_active = False
+        self.move_point = None
         if token:
             self.move_timer = GLib.timeout_add(24, self.sample_move)
 
@@ -81,15 +78,11 @@ class SplitView:
         pointer = self.display.get_default_seat().get_pointer()
         _, x, y, modifiers = self.outer.get_device_position(pointer)
         released = not bool(modifiers & Gdk.ModifierType.BUTTON1_MASK)
-        if self.move_start is None:
-            self.move_start = (x, y)
-        start_x, start_y = self.move_start
-        self.move_active = self.move_active or hypot(x - start_x, y - start_y) >= 5
-        if released or (self.move_active and self.move_point != (x, y)):
+        if released or self.move_point != (x, y):
             self.move_point = (x, y)
             width, height = self.host.get_client_window_geometry()[2:]
             scale = max(1, self.outer.get_scale_factor())
-            point = [x * scale / max(1, width), y * scale / max(1, height)] if self.move_active else [None, None]
+            point = [x * scale / max(1, width), y * scale / max(1, height)]
             print(json.dumps([self.move_token, *point, released]), flush=True)
         if released:
             self.move_timer = None

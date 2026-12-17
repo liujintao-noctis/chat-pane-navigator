@@ -695,7 +695,7 @@ class Directory {
     pixels(this.tools, 'left', Math.max(header.left + 4, right - toolsWidth));
     pixels(this.tools, 'top', header.top + (header.height - toolsHeight) / 2);
     const title = nativeButtons.find(({ node, area }) => area.left < header.left + 110 &&
-      area.width > 36 && (area.width > 68 || node === this.titleArea));
+      area.width > 36 && (area.width > 68 || node === this.titleArea || node.textContent?.trim()));
     if (this.titleArea && title?.node !== this.titleArea) {
       this.titleArea.removeAttribute('data-local-chat-caption');
       this.titleArea.style.removeProperty('--local-chat-toolbar-space');

@@ -224,10 +224,29 @@ function wireWindows() {
     if (!Array.isArray(sample) || sample.length !== 4 || sample[0] !== pair.move.token ||
         typeof sample[3] !== 'boolean') return;
     const [, x, y, released] = sample;
+    const move = pair.move;
     if (Number.isFinite(x) && Number.isFinite(y)) {
-      send(pair.host, 'move-point', pair, { x, y, released, child: pair.move.child });
+      const { origin, width, height, child, title } = move;
+      move.dragging ||= Math.hypot((x - origin[0]) * width, (y - origin[1]) * height) >= 6;
+      if (move.dragging) send(pair.host, 'move-point', pair, { x, y, released, child, title });
     }
     if (released) stopMove(pair);
+  }
+
+  function startMove(pair, state, value) {
+    const point = value?.point;
+    if (!Array.isArray(point) || point.length !== 2 ||
+        ![point[0], point[1]].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return;
+    const child = pair.child === state;
+    const [w, h, , , , left, top] = pair.shape;
+    const origin = child ? [left + point[0] * w, top + point[1] * h] : point;
+    const { width, height } = pair.host.win.getContentBounds();
+    const title = typeof value.title === 'string' ? value.title.slice(0, 160) : '';
+    const deadline = setTimeout(() => stopMove(pair), 30000);
+    deadline.unref();
+    pair.move = { token: randomUUID(), child, origin, width, height, title, deadline };
+    for (const member of [pair.host, pair.child]) send(member, 'move-state', pair, true);
+    resizePair(pair);
   }
 
   function releaseHost(pair) {
@@ -414,11 +433,7 @@ function wireWindows() {
         placement.track(win);
       } else if (action === 'move-start' && pair.confirmed && pair.worker && pair.shape?.[4] &&
           !pair.move && !pair.release && !pair.promoting) {
-        const deadline = setTimeout(() => stopMove(pair), 30000);
-        deadline.unref();
-        pair.move = { token: randomUUID(), child: pair.child === state, deadline };
-        for (const member of [pair.host, pair.child]) send(member, 'move-state', pair, true);
-        resizePair(pair);
+        startMove(pair, state, value);
       } else if (action === 'move-cancel') {
         stopMove(pair);
       } else if (action === 'release-request' && pair.confirmed && !pair.promoting &&
