@@ -385,11 +385,15 @@ html[data-local-chat-child] [data-local-tip] {
     translate: 0 var(--local-tip-y) !important;
 }
 html[data-chat-paired="compact"]:not([data-local-choosing]) [data-local-split-main] > aside.app-shell-left-panel,
-html[data-local-chat-child]:not([data-local-pick-chat]) :is(aside.app-shell-left-panel, #app-shell-sidebar) {
+html[data-local-chat-child]:not([data-local-pick-chat]) :is(
+    aside.app-shell-left-panel, #app-shell-sidebar, [data-testid="app-shell-floating-left-panel"]
+) {
     display: none !important;
 }
 /* A background lookup must never add another visible sidebar or reserve width. */
-html[data-local-chat-child][data-local-pick-chat] :is(aside.app-shell-left-panel, #app-shell-sidebar) {
+html[data-local-chat-child][data-local-pick-chat] :is(
+    aside.app-shell-left-panel, #app-shell-sidebar, [data-testid="app-shell-floating-left-panel"]
+) {
     position: absolute !important;
     inset: 0 auto 0 0 !important;
     width: 260px !important;
