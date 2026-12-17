@@ -48,10 +48,19 @@ function fileNewWindowItem() {
 }
 
 function restorePaneThrottling(pair) {
-  if (!pair.resizeTimer) return;
   clearTimeout(pair.resizeTimer);
   pair.resizeTimer = null;
+  if (pair.move || !pair.restoreThrottling) return;
+  pair.restoreThrottling = false;
   if (!pair.child.win.isDestroyed()) pair.child.wc.setBackgroundThrottling(true);
+}
+
+function keepPaneVisible(pair) {
+  const child = pair.child.wc;
+  if (child.getBackgroundThrottling()) {
+    child.setBackgroundThrottling(false);
+    pair.restoreThrottling = true;
+  }
 }
 
 function holdPaneVisibilityDuringResize(pair, window) {
@@ -66,9 +75,9 @@ function holdPaneVisibilityDuringResize(pair, window) {
   if (pair.resizeTimer) {
     clearTimeout(pair.resizeTimer);
   } else {
-    const child = pair.child.wc;
-    if (window !== host || !child.getBackgroundThrottling()) return;
-    child.setBackgroundThrottling(false);
+    if (window !== host) return;
+    keepPaneVisible(pair);
+    if (!pair.restoreThrottling) return;
   }
   pair.resizeTimer = setTimeout(() => restorePaneThrottling(pair), resizeVisibilityGraceMs);
   pair.resizeTimer.unref();
@@ -115,6 +124,7 @@ function wireWindows() {
     if (pairs.get(id) !== pair) return;
     pairs.delete(id);
     clearTimeout(pair.move?.deadline);
+    pair.move = null;
     host.pair = null;
     if (child) child.pair = null;
     restorePaneThrottling(pair);
@@ -204,10 +214,13 @@ function wireWindows() {
     writeShape(pair);
   }
 
-  function stopMove(pair) {
+  function stopMove(pair, released = false) {
     if (!pair.move) return;
+    const keepVisible = released && pair.move.kind === 'resize' && pair.move.dragging;
     clearTimeout(pair.move.deadline);
     pair.move = null;
+    if (keepVisible) holdPaneVisibilityDuringResize(pair, pair.host.win);
+    else if (!pair.resizeTimer) restorePaneThrottling(pair);
     for (const state of [pair.host, pair.child]) send(state, 'move-state', pair, false);
     resizePair(pair);
   }
@@ -226,11 +239,17 @@ function wireWindows() {
     const [, x, y, released] = sample;
     const move = pair.move;
     if (Number.isFinite(x) && Number.isFinite(y)) {
-      const { origin, width, height, child, title } = move;
-      move.dragging ||= Math.hypot((x - origin[0]) * width, (y - origin[1]) * height) >= 6;
-      if (move.dragging) send(pair.host, 'move-point', pair, { x, y, released, child, title });
+      const { origin, width, height, child, kind, title } = move;
+      const dx = x - origin[0];
+      const dy = y - origin[1];
+      move.dragging ||= Math.hypot(dx * width, dy * height) >= (kind === 'resize' ? 2 : 6);
+      if (move.dragging) {
+        const point = { x, y, dx, dy, released, child, kind, title };
+        send(pair.host, 'move-point', pair, point);
+        if (!released) send(pair.child, 'move-point', pair, point);
+      }
     }
-    if (released) stopMove(pair);
+    if (released) stopMove(pair, true);
   }
 
   function startMove(pair, state, value) {
@@ -238,13 +257,16 @@ function wireWindows() {
     if (!Array.isArray(point) || point.length !== 2 ||
         ![point[0], point[1]].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return;
     const child = pair.child === state;
+    const kind = value.kind === 'resize' ? 'resize' : 'dock';
+    if (kind === 'resize' && child) return;
     const [w, h, , , , left, top] = pair.shape;
     const origin = child ? [left + point[0] * w, top + point[1] * h] : point;
     const { width, height } = pair.host.win.getContentBounds();
     const title = typeof value.title === 'string' ? value.title.slice(0, 160) : '';
     const deadline = setTimeout(() => stopMove(pair), 30000);
     deadline.unref();
-    pair.move = { token: randomUUID(), child, origin, width, height, title, deadline };
+    pair.move = { token: randomUUID(), child, kind, origin, width, height, title, deadline };
+    keepPaneVisible(pair);
     for (const member of [pair.host, pair.child]) send(member, 'move-state', pair, true);
     resizePair(pair);
   }
@@ -319,7 +341,10 @@ function wireWindows() {
     });
     for (const event of ['hide', 'minimize']) {
       win.on(event, () => {
-        if (state.pair?.host === state) restorePaneThrottling(state.pair);
+        if (state.pair?.host === state) {
+          stopMove(state.pair);
+          restorePaneThrottling(state.pair);
+        }
       });
     }
     wc.on('did-start-navigation', (details, url, sameDocument, mainFrame) => {

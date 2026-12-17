@@ -309,6 +309,36 @@ test('releasing the primary button while another button stays down commits the f
   assert.equal(slot.style.width, '515px');
 });
 
+test('mouse resizing uses native pointer coordinates and lays out only on release', () => {
+  const { panes, pair, document, Element, window } = loadPanes();
+  const container = new Element();
+  container.rect = { left: 0, top: 0, width: 1400, height: 900 };
+  const header = new Element();
+  header.rect = { left: 200, top: 55, width: 1200, height: 40 };
+  container.append(header);
+  document.body.append(container);
+  panes.setSplit('columns');
+  pair('host', 'child');
+  panes.reproportion(header, null);
+  const divider = document.getElementById('secondary-chat-divider');
+  const slot = document.getElementById('secondary-chat-slot');
+  let request;
+  window.addEventListener('secondary-chat-move-start', event => { request = event.detail; });
+  divider.dispatchEvent(Object.assign(new Event('pointerdown', { cancelable: true }), {
+    pointerType: 'mouse', pointerId: 1, isPrimary: true, button: 0, clientX: 800, clientY: 400,
+  }));
+  assert.equal(request.kind, 'resize');
+  window.dispatchEvent(new CustomEvent('secondary-chat-move-state', { detail: true }));
+  window.dispatchEvent(new CustomEvent('secondary-chat-move-point', {
+    detail: { kind: 'resize', dx: -120 / 1400, dy: 0, released: false },
+  }));
+  assert.equal(slot.style.width, '595px');
+  window.dispatchEvent(new CustomEvent('secondary-chat-move-point', {
+    detail: { kind: 'resize', dx: 115 / 1400, dy: 0, released: true },
+  }));
+  assert.equal(slot.style.width, '480px');
+});
+
 test('pane targets respect the titlebar, sidebar, centre and all four edges', () => {
   const { panes } = loadPanes();
   for (const [x, y, expected] of [[245, 420, 'left'], [1390, 420, 'right'], [720, 72, 'top'],

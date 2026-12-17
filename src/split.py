@@ -32,6 +32,7 @@ class SplitView:
         self.attach_source = None
         self.withdrawn = False
         self.move_token = self.move_point = None
+        self.move_scale = None
         self.move_timer = None
         self.window_watch = self.screen.connect("window-opened", self.window_opened)
         GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
@@ -53,11 +54,12 @@ class SplitView:
             return False
         shape = self.frames.feed(data)
         if shape is not None:
+            geometry_changed = self.shape is None or self.shape[:7] != shape[:7]
             self.shape = shape
             self.track_move(shape[7] if len(shape) == 8 else None)
             if self.clip is None:
                 self.schedule_attach()
-            elif self.x11:
+            elif self.x11 and geometry_changed:
                 self.resized()
         return True
 
@@ -69,20 +71,23 @@ class SplitView:
             self.move_timer = None
         self.move_token = token
         self.move_point = None
+        self.move_scale = None
         if token:
-            self.move_timer = GLib.timeout_add(24, self.sample_move)
+            self.move_timer = GLib.timeout_add(8, self.sample_move)
 
     def sample_move(self):
         if not self.host or not self.outer:
             return GLib.SOURCE_CONTINUE
+        if self.move_scale is None:
+            width, height = self.host.get_client_window_geometry()[2:]
+            scale = max(1, self.outer.get_scale_factor())
+            self.move_scale = (scale / max(1, width), scale / max(1, height))
         pointer = self.display.get_default_seat().get_pointer()
         _, x, y, modifiers = self.outer.get_device_position(pointer)
         released = not bool(modifiers & Gdk.ModifierType.BUTTON1_MASK)
         if released or self.move_point != (x, y):
             self.move_point = (x, y)
-            width, height = self.host.get_client_window_geometry()[2:]
-            scale = max(1, self.outer.get_scale_factor())
-            point = [x * scale / max(1, width), y * scale / max(1, height)]
+            point = [x * self.move_scale[0], y * self.move_scale[1]]
             print(json.dumps([self.move_token, *point, released]), flush=True)
         if released:
             self.move_timer = None

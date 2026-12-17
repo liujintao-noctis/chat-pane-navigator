@@ -412,6 +412,32 @@ test('a stationary title click stays a click and a quick release carries the lan
   helper.worker.stdout.end();
 });
 
+test('divider resize previews reach both windows and restore the pane throttling after the final frame', () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  host.send('host', shape);
+  const helper = bridge.helpers[0];
+  const detail = { kind: 'resize', point: [.5, .6] };
+  child.send('move-start', detail);
+  assert.deepEqual(helper.messages.at(-1), shape);
+  host.send('move-start', detail);
+  const token = helper.messages.at(-1)[7];
+  assert.deepEqual(child.throttlingChanges, [false]);
+  helper.worker.stdout.write(JSON.stringify([token, .504, .6, false]) + '\n');
+  for (const window of [host, child]) {
+    const [, action, , point] = window.notifications.at(-1);
+    assert.equal(action, 'move-point');
+    assert.equal(point.kind, 'resize');
+    assert.equal(point.x, .504);
+  }
+  helper.worker.stdout.write(JSON.stringify([token, .6, .6, true]) + '\n');
+  assert.equal(host.notifications.at(-2)[3].released, true);
+  assert.deepEqual(child.throttlingChanges, [false]);
+  bridge.runTimer(320);
+  assert.deepEqual(child.throttlingChanges, [false, true]);
+  helper.worker.stdout.end();
+});
+
 test('same-document, subframe and cancelled navigation preserve a pair until a main-frame commit', () => {
   const bridge = loadBridge();
   const { host, child } = paired(bridge);
