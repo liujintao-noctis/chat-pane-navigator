@@ -581,9 +581,10 @@ document.addEventListener('pointerover', event => {
   }
 }, true);
 
-export function updateRightControls(header, hasThread) {
+export function updateRightControls(header, hasThread, headerBounds) {
   if (!isRight()) return;
-  if (header) childHeader = header.getBoundingClientRect().top;
+  const bounds = headerBounds ?? header?.getBoundingClientRect();
+  if (bounds) childHeader = bounds.top;
   checkHeaderTips(header);
   if (!controls) {
     controls = document.createElement('div');
@@ -607,12 +608,15 @@ export function updateRightControls(header, hasThread) {
     chooseButton(choosing);
   }
   if (controls.hidden) controls.hidden = false;
-  const hasTitle = header && [...header.querySelectorAll('button')].some(b => {
-    const bounds = b.getBoundingClientRect();
-    return bounds.width > 64 && bounds.left < header.getBoundingClientRect().left + 60;
+  const hasTitle = !hasThread && header && [...header.querySelectorAll('button')].some(button => {
+    const { width, left } = button.getBoundingClientRect();
+    return width > 64 && left < bounds.left + 60;
   });
   controls.toggleAttribute('data-empty', !hasThread && !hasTitle);
-  if (!hasThread) controls.style.top = (header ? header.getBoundingClientRect().top + 5 : 47) + 'px';
+  if (!hasThread) {
+    const top = (bounds ? bounds.top + 5 : 47) + 'px';
+    if (controls.style.top !== top) controls.style.top = top;
+  }
   if (hasThread && !hadThread) {
     showRightList(false);
   }

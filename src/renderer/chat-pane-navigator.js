@@ -603,20 +603,21 @@ class Directory {
       r.left > paneRight - 139 && r.width < 65 && r.left >= stage.left + 90);
     let right = Math.min(paneRight - 6, ...endControls.map(r => r.left)) - 5;
     if (isRight()) {
-      updateRightControls(this.header, true);
+      updateRightControls(this.header, true, header);
       const chooser = document.getElementById('secondary-pane-actions');
       pixels(chooser, 'right', window.innerWidth - right);
-      pixels(chooser, 'top', header.top + (header.height - rect(chooser).height) / 2);
-      right -= rect(chooser).width + 5;
+      const chooserSize = rect(chooser);
+      pixels(chooser, 'top', header.top + (header.height - chooserSize.height) / 2);
+      right -= chooserSize.width + 5;
     }
     const tip = isSplit() ? '切换分屏方向或收起分屏' : '左右分屏或上下分屏';
     if (this.splitButton.title !== tip) this.splitButton.title = tip;
     pressed(this.splitButton, isSplit());
     this.tools.toggleAttribute('data-small', usable < 650);
     this.tools.toggleAttribute('data-tiny', usable < 494);
-    const toolsWidth = rect(this.tools).width;
+    const { width: toolsWidth, height: toolsHeight } = rect(this.tools);
     pixels(this.tools, 'left', Math.max(header.left + 4, right - toolsWidth));
-    pixels(this.tools, 'top', header.top + (header.height - rect(this.tools).height) / 2);
+    pixels(this.tools, 'top', header.top + (header.height - toolsHeight) / 2);
     const title = nativeButtons.find(({ node, area }) => area.left < header.left + 110 &&
       area.width > 36 && (area.width > 68 || node === this.titleArea));
     if (title) {
