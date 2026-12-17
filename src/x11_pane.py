@@ -82,24 +82,27 @@ class PaneConnection:
             self.connection = None
 
     def read_events(self, visible):
-        changed, unmapped = self.read_notifications(poll_event)
+        changed, clip_unmapped, peer_unmapped = self.read_notifications(poll_event)
         repeat = self.finish_stack_check(visible)
         # Polling for a reply can read more events from the socket. Drain
         # them from XCB's queue before going back to the GLib socket watch.
-        queued_changed, queued_unmapped = self.read_notifications(poll_queued_event)
-        return changed or repeat or queued_changed, unmapped or queued_unmapped
+        queued_changed, queued_clip, queued_peer = self.read_notifications(poll_queued_event)
+        return (changed or repeat or queued_changed,
+                clip_unmapped or queued_clip, peer_unmapped or queued_peer)
 
     def read_notifications(self, poll):
         stack_changed = False
-        unmapped = False
+        clip_unmapped = False
+        peer_unmapped = False
         while event := poll(self.connection):
             notice = cast(event, POINTER(WindowNotify)).contents
             if notice.type & 0x7f:
                 stack_changed |= notice.event == self.host
-                unmapped |= (notice.type == UNMAP_NOTIFY and notice.event == self.clip
-                             and notice.window == self.peer)
+                if notice.type == UNMAP_NOTIFY:
+                    clip_unmapped |= notice.event == self.host and notice.window == self.clip
+                    peer_unmapped |= notice.event == self.clip and notice.window == self.peer
             free(event)
-        return stack_changed, unmapped
+        return stack_changed, clip_unmapped, peer_unmapped
 
     def keep_on_top(self):
         if self.stack_sequence is not None:
@@ -134,8 +137,11 @@ class PaneConnection:
             free(reply)
         return repeat
 
-    def remap(self):
-        map_window(self.connection, self.peer)
+    def remap(self, *, clip=False, peer=True):
+        if peer:
+            map_window(self.connection, self.peer)
+        if clip:
+            map_window(self.connection, self.clip)
         flush(self.connection)
 
     def focused_window(self):

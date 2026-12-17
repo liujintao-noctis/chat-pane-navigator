@@ -110,11 +110,13 @@ class SplitView:
         return True
 
     def read_stack(self):
-        changed, unmapped = self.x11.read_events(self.layout is not None)
-        # A delayed window-manager unmap can arrive after the embed, for example
-        # during a resize. Repair only while the pane is meant to be visible.
-        if unmapped and self.layout and not self.inner.is_destroyed():
-            self.x11.remap()
+        visible = self.layout is not None
+        changed, clip_unmapped, peer_unmapped = self.x11.read_events(visible)
+        # Mapping the peer cannot make it visible while its clip is unmapped.
+        # Leave both windows alone when the user has folded the pane.
+        if visible and (clip_unmapped or peer_unmapped) and not (
+                self.clip.is_destroyed() or self.inner.is_destroyed()):
+            self.x11.remap(clip=clip_unmapped, peer=peer_unmapped)
         if changed and not self.restack_timer:
             self.restack_timer = GLib.idle_add(self.restack)
 
