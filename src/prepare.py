@@ -26,11 +26,15 @@ RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
-    "code-visibility.js", "portal-zoom.js",
+    "code-visibility.js", "portal-zoom.js", "reading-anchor.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
 ASAR_BLOCK_SIZE = 4 * 1024 * 1024
 NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
+READING_ANCHOR_ASSET = "841092.457e822f90.js"
+READING_ANCHOR_DIGEST = "4bdf6d039fc4d909f1f579b8a88657ae3221a837cf6ab804d0a20db6c28aec36"
+READING_ANCHOR_ALLOWED = b'tN&&rx.current?.routeBookmark==null&&"browser"!==rb.dataset.threadReading'
+READING_ANCHOR_UPDATE = b"rA.current=null," + READING_ANCHOR_ALLOWED + b"&&!d()&&r9()"
 CODEMIRROR_ASSET = "473403.79cff65f58.js"
 CODEMIRROR_DIGEST = "c7247a426da9714396028161a606aa00375197476d21438f95edd6fd3fee6881"
 EDITOR_FONT_READY = (
@@ -486,6 +490,17 @@ def build(source, destination, archive, assets):
             )
             imported = b'import { watchPortalZoom } from "../chat-pane-navigator/portal-zoom.js";\n'
             register(modules, PORTAL_ZOOM_ASSET, imported + portal.replace(PORTAL_ZOOM_EFFECT, zoom, 1))
+
+        # Clear the completed input immediately, then measure its reading anchor
+        # after a paint opportunity if the scroller is still settled.
+        reading = recognized_module(READING_ANCHOR_ASSET, READING_ANCHOR_DIGEST)
+        if reading.count(READING_ANCHOR_UPDATE) == 1:
+            update = (
+                b"rA.current=null," + READING_ANCHOR_ALLOWED
+                + b"&&scheduleReadingAnchor(rb,c.signal,()=>{" + READING_ANCHOR_ALLOWED + b"&&!d()&&r9()})"
+            )
+            imported = b'import { scheduleReadingAnchor } from "../chat-pane-navigator/reading-anchor.js";\n'
+            register(modules, READING_ANCHOR_ASSET, imported + reading.replace(READING_ANCHOR_UPDATE, update, 1))
 
         base = f"/assets/{RENDERER_DIR}"
         include = (

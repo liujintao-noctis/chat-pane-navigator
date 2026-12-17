@@ -133,6 +133,26 @@ class OverlayTests(unittest.TestCase):
                     self.assertEqual(sha256(editor).hexdigest(), entry['integrity']['hash'])
                 self.assertEqual(source, package.read_bytes())
 
+    def test_reading_anchor_patch_requires_matching_bundle(self):
+        path = f"webview/assets/async/{prepare.READING_ANCHOR_ASSET}"
+        original = prepare.READING_ANCHOR_UPDATE
+        digest = sha256(original).hexdigest()
+        for suffix in (b"", b"\n// different build"):
+            with self.subTest(suffix=suffix), patch.object(prepare, "READING_ANCHOR_DIGEST", digest):
+                packaged = original + suffix
+                (self.system / "webview.asar").write_bytes(fixture_archive({
+                    "webview/index.html": b"<html><body></body></html>",
+                    path: packaged,
+                }))
+                renderer, _ = self.read(self.build(), "webview.asar", path)
+                if suffix:
+                    self.assertEqual(packaged, renderer)
+                else:
+                    self.assertIn(b"../chat-pane-navigator/reading-anchor.js", renderer)
+                    self.assertIn(b"scheduleReadingAnchor(rb,c.signal", renderer)
+                    self.assertEqual(2, renderer.count(prepare.READING_ANCHOR_ALLOWED))
+                    self.assertNotIn(prepare.READING_ANCHOR_UPDATE, renderer)
+
     def test_math_patch_targets_the_recognized_markdown_renderer(self):
         path = f"webview/assets/async/{prepare.REPLY_MATH_ASSET}"
         call = prepare.REPLY_MATH_RENDER + b"options)"
