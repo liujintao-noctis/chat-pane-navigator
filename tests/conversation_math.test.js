@@ -103,3 +103,27 @@ test('plain display matrices use CSS cell spacing and preserve TeX', t => {
     assert.equal(renderConversationMath(katex, source, { displayMode: true }), 'full markup');
   }
 });
+
+test('the read-only renderer can retain its fixed integral macro', t => {
+  globalThis.MathMLElement = class {};
+  t.after(() => { delete globalThis.MathMLElement; });
+
+  const macro = '\\iiiint';
+  const expansion = String.raw`\mathop{\iint\!\!\!\iint}\nolimits`;
+  const options = { macros: { [macro]: expansion } };
+  const katex = {
+    renderToString(source, opts) {
+      if (opts.output !== 'mathml') return 'full markup';
+      assert.equal(opts.macros[macro], expansion);
+      opts.macros['\\temporary'] = 'x';
+      return '<span class="katex"><math display="block"><semantics><mo>∫</mo>' +
+        '<annotation encoding="application/x-tex">' + source + '</annotation></semantics></math></span>';
+    },
+  };
+
+  assert.equal(renderConversationMath(katex, macro, options), 'full markup');
+  assert.match(renderConversationMath(katex, macro, options, true), /conversation-mathml/);
+  assert.deepEqual(options.macros, { [macro]: expansion });
+  assert.equal(renderConversationMath(katex, macro, { macros: { [macro]: 'x' } }, true), 'full markup');
+  assert.equal(renderConversationMath(katex, String.raw`\gdef\newmacro{x}`, options, true), 'full markup');
+});

@@ -1,10 +1,11 @@
-const fullRenderingCommands = /\\(?:tag|label|ref|eqref|href|url|includegraphics|html\w*|cancel|bcancel|xcancel|cancelto|enclose|raisebox|rule|smash|phantom|vphantom|hphantom|fbox|colorbox|fcolorbox|def|gdef|newcommand|renewcommand|providecommand|let|futurelet)\b/;
+const fullRenderingCommands = /\\(?:tag|label|ref|eqref|href|url|includegraphics|html\w*|cancel|bcancel|xcancel|cancelto|enclose|raisebox|rule|smash|phantom|vphantom|hphantom|fbox|colorbox|fcolorbox|def|gdef|edef|xdef|global|newcommand|renewcommand|providecommand|let|futurelet)\b/;
 const fullRenderingElements = /<(?:menclose|mfenced|mlabeledtr|maction|mglyph|mphantom)\b/;
 const boxedCommand = /\\boxed\b/;
 const displayBoxStart = /^\s*\\boxed\s*\{/;
 const mathMLBox = /<semantics><mrow><menclose notation="box">([\s\S]+)<\/menclose><\/mrow>(?=<annotation encoding="application\/x-tex">)/;
 const matrixEnvironment = /^\\begin\s*\{(?:matrix|pmatrix|[bB]matrix)\}$/;
 const mathMLMatrix = /<mtable rowspacing="0\.16em" columnalign="center(?: center)*"(?: columnspacing="1em")?>/;
+const quadrupleIntegral = String.raw`\mathop{\iint\!\!\!\iint}\nolimits`;
 
 function canUseMatrix(source, displayMode) {
   if (!displayMode || /\\\\\s*\[|\\(?:hline|hdashline|arraystretch|cr|substack|bordermatrix|multicolumn|vspace|displaylines)\b/.test(source)) {
@@ -16,9 +17,12 @@ function canUseMatrix(source, displayMode) {
 
 // Markdown replies can display the accessible MathML directly. Preserve the
 // display wrapper used by the wide layout and LaTeX copy handler.
-export function renderConversationMath(katex, source, options) {
+export function renderConversationMath(katex, source, options, allowDisplayMacro = false) {
+  const macroNames = Object.keys(options.macros ?? {});
+  const builtInMacro = allowDisplayMacro && macroNames.length === 1 && macroNames[0] === '\\iiiint' &&
+    options.macros['\\iiiint'] === quadrupleIntegral;
   if (typeof MathMLElement !== 'function' || options.output != null ||
-      Object.keys(options.macros ?? {}).length || fullRenderingCommands.test(source)) {
+      (macroNames.length && !builtInMacro) || fullRenderingCommands.test(source)) {
     return katex.renderToString(source, options);
   }
   const boxed = boxedCommand.test(source);
@@ -30,7 +34,10 @@ export function renderConversationMath(katex, source, options) {
 
   let markup;
   try {
-    markup = katex.renderToString(source, { ...options, output: 'mathml' });
+    const mathml = { ...options, output: 'mathml' };
+    // KaTeX may write to its macro table during a render attempt.
+    if (builtInMacro) mathml.macros = { ...options.macros };
+    markup = katex.renderToString(source, mathml);
   } catch (error) {
     if (error instanceof katex.ParseError) throw error;
     return katex.renderToString(source, options);
@@ -59,4 +66,21 @@ export function renderConversationMath(katex, source, options) {
   if (options.leqno) classes.push('leqno');
   if (options.fleqn) classes.push('fleqn');
   return `<span class="${classes.join(' ')}">${math}</span>`;
+}
+
+// Native math search maps TeX match ranges onto KaTeX's visible text nodes.
+export function restoreKaTeXForSearch(katex, element, source, options) {
+  if (!element.isConnected || element.dataset.mathSource !== source ||
+      !element.querySelector('.conversation-mathml')) return null;
+
+  const template = element.ownerDocument.createElement('template');
+  try {
+    template.innerHTML = katex.renderToString(source, { ...options, throwOnError: false });
+  } catch {
+    return null;
+  }
+  const html = template.content.querySelector('.katex-html');
+  if (!html) return null;
+  element.replaceChildren(template.content);
+  return html;
 }

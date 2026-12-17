@@ -154,6 +154,33 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(b"// generic library", katex)
         self.assertEqual(source, package.read_bytes())
 
+    def test_read_only_math_patch_keeps_native_search_available(self):
+        path = f"webview/assets/async/{prepare.DISPLAY_MATH_ASSET}"
+        search_path = f"webview/assets/async/{prepare.MATH_SEARCH_ASSET}"
+        original = prepare.DISPLAY_MATH_RENDER
+        search = b"\n".join(marker for marker, _ in prepare.MATH_SEARCH_PATCH)
+        package = self.system / "webview.asar"
+        variant = b"\n// changed vendor build"
+        for data, search_data in ((original, search), (original + variant, search), (original, search + variant)):
+            with self.subTest(renderer=len(data), search=len(search_data)):
+                package.write_bytes(fixture_archive({
+                    "webview/index.html": b"<html><body></body></html>",
+                    path: data,
+                    search_path: search_data,
+                }))
+                with patch.object(prepare, "DISPLAY_MATH_DIGEST", sha256(original).hexdigest()), \
+                        patch.object(prepare, "MATH_SEARCH_DIGEST", sha256(search).hexdigest()):
+                    updated, entry = self.read(self.build(), "webview.asar", path)
+                    search_updated, _ = self.read(self.build(), "webview.asar", search_path)
+                if data != original or search_data != search:
+                    self.assertEqual(data, updated)
+                    self.assertEqual(search_data, search_updated)
+                else:
+                    self.assertIn(b"../chat-pane-navigator/conversation-math.js", updated)
+                    self.assertIn(b"renderConversationMath(n.default,e,{...i(t),throwOnError:a},true)", updated)
+                    self.assertIn(b"restoreKaTeXForSearch(o,e,r,i(", search_updated)
+                    self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
+
     def test_chart_patch_preserves_native_box_props_and_skips_different_builds(self):
         path = f"webview/assets/async/{prepare.CHAT_CHART_ASSET}"
         props = b"let{data:t=[],series:n=[],...eR}=i.c(e)"

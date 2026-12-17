@@ -47,6 +47,28 @@ CHAT_CODE_RENDER = (
 REPLY_MATH_ASSET = "897833.49f453380e.js"
 REPLY_MATH_DIGEST = "7f0be053ee4c1887c9ca3b56f5dc029f642368926bdee5eb8925ede7d16621c0"
 REPLY_MATH_RENDER = b"N.default.renderToString(T,"
+DISPLAY_MATH_ASSET = "559373.2adc2009ca.js"
+DISPLAY_MATH_DIGEST = "99a73199556ceb188a2d53d288988acf3883435faac88661568b2810cb8e79d7"
+DISPLAY_MATH_RENDER = b"n.default.renderToString(e,{...i(t),throwOnError:a})"
+MATH_SEARCH_ASSET = "317311.cfed706bc2.js"
+MATH_SEARCH_DIGEST = "ada0db269c508e17dbcfc1e8172ffa30f52fbe3fbefeb007af3115c720a8c362"
+MATH_SEARCH_PATCH = (
+    (
+        b"v=async(e,t,l)=>{let r=K.current;if(null==r||null==z)return;",
+        b"v=async(e,t,l)=>{let r=K.current;if(null==r||null==z)return;const cpnSignal=e,cpnObserver=t;",
+    ),
+    (
+        b'async function(e,t){let l=e.querySelector(".katex-html"),r=e.dataset.mathSource;'
+        b'if(null==l||null==r||0===t.length)return()=>t.map(()=>[]);'
+        b'let{katex:o,mathOptions:i}=await Promise.all([n.e(990054),n.e(559373)]).then(()=>n("RlG8")),u=m(l)',
+        b'async function(e,t){let l=e.querySelector(".katex-html"),r=e.dataset.mathSource;'
+        b'if(null==r||0===t.length||null==l&&!e.querySelector(".conversation-mathml"))return()=>t.map(()=>[]);'
+        b'let{katex:o,mathOptions:i}=await Promise.all([n.e(990054),n.e(559373)]).then(()=>n("RlG8"));'
+        b'if(cpnSignal.aborted)return()=>t.map(()=>[]);'
+        b'if(null==l){l=restoreKaTeXForSearch(o,e,r,i(null!=e.querySelector(".katex-display")));'
+        b'if(null==l)return()=>t.map(()=>[]);cpnObserver.takeRecords()}let u=m(l)',
+    ),
+)
 CHAT_CHART_ASSET = "721120.294d28b665.js"
 CHAT_CHART_DIGEST = "932903306c2cb5e2c04c6afbd96b451a599f6d971289080cc91dea9cb9c358c1"
 CHAT_CHART_ENTRY = b"function H(e){let{data:t=[],series:n=[]"
@@ -320,11 +342,26 @@ def build(source, destination, archive, assets):
             register(modules, CHAT_CODE_ASSET, code_import + code)
 
         # Scope MathML output to this Markdown renderer's formula calls.
+        math_import = b'import { renderConversationMath } from "../chat-pane-navigator/conversation-math.js";\n'
         reply_math = recognized_module(REPLY_MATH_ASSET, REPLY_MATH_DIGEST)
         if reply_math.count(REPLY_MATH_RENDER) == 2:
-            math_import = b'import { renderConversationMath } from "../chat-pane-navigator/conversation-math.js";\n'
             patched = reply_math.replace(REPLY_MATH_RENDER, b"renderConversationMath(N.default,T,")
             register(modules, REPLY_MATH_ASSET, math_import + patched)
+
+        # Older replies also use the lazily loaded read-only math renderer.
+        display_math = recognized_module(DISPLAY_MATH_ASSET, DISPLAY_MATH_DIGEST)
+        math_search = recognized_module(MATH_SEARCH_ASSET, MATH_SEARCH_DIGEST)
+        if display_math.count(DISPLAY_MATH_RENDER) == 1 and all(
+            math_search.count(marker) == 1 for marker, _ in MATH_SEARCH_PATCH
+        ):
+            patched = display_math.replace(
+                DISPLAY_MATH_RENDER, b"renderConversationMath(n.default,e,{...i(t),throwOnError:a},true)", 1,
+            )
+            register(modules, DISPLAY_MATH_ASSET, math_import + patched)
+            for marker, replacement in MATH_SEARCH_PATCH:
+                math_search = math_search.replace(marker, replacement, 1)
+            search_import = b'import { restoreKaTeXForSearch } from "../chat-pane-navigator/conversation-math.js";\n'
+            register(modules, MATH_SEARCH_ASSET, search_import + math_search)
 
         chart = recognized_module(CHAT_CHART_ASSET, CHAT_CHART_DIGEST)
         if chart.count(CHAT_CHART_ENTRY) == chart.count(CHAT_CHART_BOX_PROPS) == 1:
