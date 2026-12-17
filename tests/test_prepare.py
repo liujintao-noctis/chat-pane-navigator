@@ -382,10 +382,10 @@ class OverlayTests(unittest.TestCase):
                         self.assertIn(expected, result)
                         self.assertEqual(sha256(result).hexdigest(), entry["integrity"]["hash"])
 
-    def test_svg_deferral_keeps_native_build_for_streaming_and_box_changes(self):
+    def test_svg_deferral_and_carousel_batching_share_the_widget_bundle(self):
         path = f"webview/assets/async/{prepare.DIL_SVG_ASSET}"
         markers = prepare.DIL_SVG_PATCH + prepare.SVG_VISIBILITY_PATCH
-        original = b"\n".join(marker for marker, _ in markers)
+        original = b"\n".join(marker for marker, _ in markers) + b"\n" + prepare.DIL_CAROUSEL_WATCH
         (self.system / "webview.asar").write_bytes(fixture_archive({
             "webview/index.html": b"<html><body></body></html>",
             path: original,
@@ -396,6 +396,8 @@ class OverlayTests(unittest.TestCase):
         self.assertIn(b'if(t||l||permitted||!f.aspectRatio||f.viewBox!==e.props.viewBox', patched)
         self.assertIn(b'f.height!==e.props.height)return void draw()', patched)
         self.assertIn(b'cpnPermit.current=e;cpnResume()', patched)
+        self.assertIn(b'import { watchCarouselEdges }', patched)
+        self.assertIn(b'const stop=watchCarouselEdges(t,O,r);if(stop)return stop;let i=', patched)
         self.assertEqual(sha256(patched).hexdigest(), entry["integrity"]["hash"])
 
     def test_reply_size_patches_are_scoped_and_hash_every_archive_block(self):

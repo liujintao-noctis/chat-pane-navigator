@@ -26,7 +26,7 @@ RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
-    "code-visibility.js", "portal-zoom.js", "reading-anchor.js",
+    "code-visibility.js", "portal-zoom.js", "reading-anchor.js", "carousel-edges.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
 ASAR_BLOCK_SIZE = 4 * 1024 * 1024
@@ -108,6 +108,7 @@ FLUID_ANIMATION_PATCH = (
 )
 DIL_SVG_ASSET = "858142.506e34038c.js"
 DIL_SVG_DIGEST = "4ea40b11650203c1b26f60ba71cdee182ae1f8fe66bd3a5f030ec88536dc5dbe"
+DIL_CAROUSEL_WATCH = b'?e:d)},i="u"<typeof ResizeObserver?null:new ResizeObserver(r),'
 DIL_SVG_PATCH = (
     (
         b'function tz(e,t=0,n,r,i){let a=document.implementation.createHTMLDocument("").createElementNS(tT,"svg")',
@@ -407,16 +408,27 @@ def build(source, destination, archive, assets):
         # Build fresh detached SVG trees in one inert document per renderer.
         # The native tree builder and XML serialization remain in use.
         svg = recognized_module(DIL_SVG_ASSET, DIL_SVG_DIGEST)
-        if all(svg.count(marker) == 1 for marker, _ in DIL_SVG_PATCH):
+        updated_svg = svg
+        if all(updated_svg.count(marker) == 1 for marker, _ in DIL_SVG_PATCH):
             for marker, replacement in DIL_SVG_PATCH:
-                svg = svg.replace(marker, replacement, 1)
+                updated_svg = updated_svg.replace(marker, replacement, 1)
             # Defer image work when the current box can reserve its size. The
             # near notification wakes the native React effect to do the draw.
-            if all(svg.count(marker) == 1 for marker, _ in SVG_VISIBILITY_PATCH):
+            if all(updated_svg.count(marker) == 1 for marker, _ in SVG_VISIBILITY_PATCH):
                 for marker, replacement in SVG_VISIBILITY_PATCH:
-                    svg = svg.replace(marker, replacement, 1)
-                svg = b'import { watchNearConversation } from "../chat-pane-navigator/viewport-work.js";\n' + svg
-            register(modules, DIL_SVG_ASSET, svg)
+                    updated_svg = updated_svg.replace(marker, replacement, 1)
+                viewport_import = b'import { watchNearConversation } from "../chat-pane-navigator/viewport-work.js";\n'
+                updated_svg = viewport_import + updated_svg
+
+        # The carousel edge fades can share one measurement across a frame.
+        if updated_svg.count(DIL_CAROUSEL_WATCH) == 1:
+            coalesced = DIL_CAROUSEL_WATCH.replace(
+                b'},i=', b'};const stop=watchCarouselEdges(t,O,r);if(stop)return stop;let i=', 1,
+            )
+            carousel_import = b'import { watchCarouselEdges } from "../chat-pane-navigator/carousel-edges.js";\n'
+            updated_svg = carousel_import + updated_svg.replace(DIL_CAROUSEL_WATCH, coalesced, 1)
+        if updated_svg != svg:
+            register(modules, DIL_SVG_ASSET, updated_svg)
 
         # Replies already observe the border box of embedded popover controls.
         # Wait for that first notification rather than flushing layout at mount.
