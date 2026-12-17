@@ -1,6 +1,7 @@
 """Embed one sibling ChatGPT X11 window. Read five normalized values from the parent process."""
 
 import os
+import signal
 import sys
 
 import gi
@@ -11,8 +12,8 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Wnck", "3.0")
 from gi.repository import Gdk, GdkX11, GLib, Gtk, Wnck
 
-from pane_geometry import bounds, decode, surface_size
-from x11_pane import PaneConnection
+from pane_geometry import GeometryFrames, bounds, surface_size
+from x11_pane import PaneConnection, PaneWindows
 
 
 class SplitView:
@@ -22,9 +23,9 @@ class SplitView:
         self.host_id, self.peer_id = host, peer
         self.host = self.clip = None
         self.layout = self.selected = self.shape = self.surface = None
-        self.buffer = b""
+        self.frames = GeometryFrames()
         self.size_timer = None
-        self.x11 = None
+        self.x11 = self.pane = None
         self.restack_timer = None
         self.attach_source = None
         self.window_watch = self.screen.connect("window-opened", self.window_opened)
@@ -33,14 +34,21 @@ class SplitView:
         self.screen.force_update()
 
     def receive(self, fd, condition):
-        data = os.read(fd, 8192)
-        if not data or condition & (GLib.IO_HUP | GLib.IO_ERR):
+        if condition & (GLib.IO_HUP | GLib.IO_ERR):
             Gtk.main_quit()
             return False
-        lines = (self.buffer + data).split(b"\n")
-        self.buffer = lines.pop()
-        if lines:
-            self.shape = decode(lines[-1])
+        try:
+            data = os.read(fd, 8192)
+        except InterruptedError:
+            return True
+        except OSError:
+            data = b""
+        if not data:
+            Gtk.main_quit()
+            return False
+        shape = self.frames.feed(data)
+        if shape is not None:
+            self.shape = shape
             if self.clip is None:
                 self.schedule_attach()
             else:
@@ -83,6 +91,9 @@ class SplitView:
         self.clip = Gdk.Window.new(self.outer, attrs, Gdk.WindowAttributesType.X | Gdk.WindowAttributesType.Y)
         self.clip.ensure_native()
         self.display.sync()
+        root = self.outer.get_screen().get_root_window().get_xid()
+        self.pane = PaneWindows(self.display, self.clip.get_xid(), self.peer_id, root,
+                                peer.get_client_window_geometry())
         try:
             self.x11 = PaneConnection(self.host_id, self.clip.get_xid(), self.peer_id)
         except OSError as error:
@@ -90,10 +101,10 @@ class SplitView:
             Gtk.main_quit()
             return False
         active = host.is_active() or peer.is_active()
-        self.inner.reparent(self.clip, 0, 0)
-        self.inner.show()
+        if not self.pane.attach():
+            Gtk.main_quit()
+            return False
         self.place()
-        self.display.sync()
         GLib.io_add_watch(self.x11.fd, GLib.PRIORITY_DEFAULT,
                           GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.stack_changed)
         self.restack()
@@ -117,6 +128,7 @@ class SplitView:
         if visible and (clip_unmapped or peer_unmapped) and not (
                 self.clip.is_destroyed() or self.inner.is_destroyed()):
             self.x11.remap(clip=clip_unmapped, peer=peer_unmapped)
+            self.resized()
         if changed and not self.restack_timer:
             self.restack_timer = GLib.idle_add(self.restack)
 
@@ -124,6 +136,7 @@ class SplitView:
         self.restack_timer = None
         if self.layout and not self.clip.is_destroyed():
             self.x11.keep_on_top()
+            self.focus(bool(self.shape[3]))
         return False
 
     def resized(self, *_):
@@ -142,8 +155,8 @@ class SplitView:
             Gtk.main_quit()
             return
         scale = max(1, self.outer.get_scale_factor())
-        size = tuple(round(x / scale) for x in self.host.get_client_window_geometry()[2:])
-        layout = bounds(size, self.shape)
+        size = self.host.get_client_window_geometry()[2:]
+        layout = bounds(size, self.shape, scale)
         surface = surface_size(layout)
         self.display.error_trap_push()
         try:
@@ -153,17 +166,19 @@ class SplitView:
                     self.clip.hide()
                 else:
                     left, top, width, height, inset = layout
-                    self.clip.move_resize(left, top, width, height)
+                    self.pane.resize_clip(left, top, width, height)
                     if self.surface != surface or not self.layout or inset != self.layout[4]:
-                        self.inner.move_resize(0, -inset, *surface)
+                        self.pane.resize_peer(inset, *surface)
                         self.surface = surface
                     if revealing:
                         self.clip.show()
                         self.clip.raise_()
                 self.layout = layout
-                self.display.flush()
                 if revealing:
+                    self.display.sync()
                     self.x11.remap()
+                else:
+                    self.display.flush()
                 if layout and not self.restack_timer:
                     self.restack_timer = GLib.idle_add(self.restack)
         finally:
@@ -182,15 +197,34 @@ class SplitView:
                 return
         if self.selected is not None or right:
             wid = self.peer_id if right else self.host_id
-            self.x11.focus(wid)
+            focused = self.x11.focus(wid)
+            self.read_stack()
+            if not focused:
+                return
         self.selected = right
+
+    def close(self):
+        try:
+            if self.clip is not None and (self.pane is None or self.pane.detach()):
+                if not self.clip.is_destroyed():
+                    self.clip.destroy()
+                self.clip = None
+        finally:
+            if self.x11:
+                self.x11.close()
+                self.x11 = None
+
+
+def quit_on_signal():
+    Gtk.main_quit()
+    return GLib.SOURCE_REMOVE
 
 
 if __name__ == "__main__":
     GLib.set_application_name("Chat Pane Navigator")
     view = SplitView(int(sys.argv[1]), int(sys.argv[2]))
     try:
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, quit_on_signal)
         Gtk.main()
     finally:
-        if view.x11:
-            view.x11.close()
+        view.close()

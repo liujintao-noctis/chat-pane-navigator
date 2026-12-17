@@ -2,6 +2,8 @@
 
 import json
 
+MAX_FRAME_BYTES = 1024
+
 
 def decode(line):
     values = json.loads(line)
@@ -11,13 +13,39 @@ def decode(line):
     return values
 
 
-def bounds(size, shape):
-    """Anchor the pane to the bottom and right in either orientation."""
+class GeometryFrames:
+    """Keep the latest valid update from each read of a line-delimited pipe."""
+
+    def __init__(self):
+        self.buffer = b""
+        self.discarding = False
+
+    def feed(self, data):
+        *lines, tail = data.split(b"\n")
+        latest = None
+        for line in lines:
+            if not self.discarding and len(self.buffer) + len(line) <= MAX_FRAME_BYTES:
+                try:
+                    latest = decode(self.buffer + line)
+                except (ValueError, RecursionError):
+                    pass
+            self.buffer = b""
+            self.discarding = False
+        if len(self.buffer) + len(tail) > MAX_FRAME_BYTES:
+            self.buffer = b""
+            self.discarding = True
+        if not self.discarding:
+            self.buffer += tail
+        return latest
+
+
+def bounds(size, shape, scale=1):
+    """Anchor the pane to the physical bottom and right edges."""
     host_width, host_height = size
     width_fraction, height_fraction, inset_fraction, _, visible = shape
     width = round(host_width * width_fraction)
     height = round(host_height * height_fraction)
-    if not visible or min(width, height) < 80:
+    if not visible or min(width, height) < 80 * scale:
         return None
     return host_width - width, host_height - height, width, height, round(host_height * inset_fraction)
 

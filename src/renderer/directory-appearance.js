@@ -120,7 +120,13 @@ export function directoryAppearance(panel, signal, onMetricsChange) {
   reset.addEventListener('click', () => save(defaults), { signal });
   view.addEventListener('storage', event => {
     if (event.key !== storageKey && event.key !== null) return;
-    appearance = readAppearance(event.newValue);
+    try {
+      const storage = view.localStorage;
+      if (event.storageArea != null && event.storageArea !== storage) return;
+      appearance = readAppearance(storage.getItem(storageKey));
+    } catch {
+      return;
+    }
     render();
   }, { signal });
   const setOpen = open => {

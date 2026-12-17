@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderConversationMath } from '../src/renderer/conversation-math.js';
+import { renderConversationMath, restoreKaTeXForSearch } from '../src/renderer/conversation-math.js';
+import { installGlobals } from './directory_dom_fixture.js';
 
 test('reply math preserves annotations, display classes and KaTeX fallbacks', t => {
   globalThis.MathMLElement = class {};
@@ -126,4 +127,86 @@ test('the read-only renderer can retain its fixed integral macro', t => {
   assert.deepEqual(options.macros, { [macro]: expansion });
   assert.equal(renderConversationMath(katex, macro, { macros: { [macro]: 'x' } }, true), 'full markup');
   assert.equal(renderConversationMath(katex, String.raw`\gdef\newmacro{x}`, options, true), 'full markup');
+});
+
+test('circled text and explicit line breaks use the full KaTeX renderer', t => {
+  installGlobals(t, { MathMLElement: class {} });
+  const options = { displayMode: true };
+  const katex = {
+    renderToString(tex, passed) {
+      assert.equal(passed, options);
+      return tex;
+    },
+  };
+  for (const tex of [String.raw`\textcircled{A}`, String.raw`a\allowbreak2`, String.raw`a\nobreak_b`]) {
+    assert.equal(renderConversationMath(katex, tex, options), tex);
+  }
+});
+
+function searchableMath() {
+  const math = { className: 'conversation-mathml' };
+  const lightweight = { className: 'katex-display', children: [math] };
+  const html = { className: 'katex-html' };
+  const full = { className: 'katex-display', children: [html] };
+  const whitespace = { textContent: ' ' };
+  const template = {
+    content: { querySelector: selector => selector === '.katex-html' ? html : null },
+  };
+  function contains(nodes, predicate) {
+    return nodes.some(node => predicate(node) || contains(node.children ?? [], predicate));
+  }
+  const element = {
+    isConnected: true,
+    dataset: { mathSource: 'x' },
+    childNodes: [whitespace, lightweight],
+    ownerDocument: { createElement(tag) {
+      assert.equal(tag, 'template');
+      return template;
+    } },
+    querySelector(selector) {
+      return contains(this.childNodes, node => '.' + node.className === selector);
+    },
+    contains(node) { return contains(this.childNodes, child => child === node); },
+    replaceChildren(...nodes) { this.childNodes = nodes[0] === template.content ? [full] : nodes; },
+  };
+  const katex = {
+    renderToString(source, options) {
+      assert.equal(source, 'x');
+      assert.deepEqual(options, { displayMode: true, throwOnError: false });
+      return '<span class="katex-html">x</span>';
+    },
+  };
+  const expand = (...args) => restoreKaTeXForSearch(katex, element, 'x', { displayMode: true }, ...args);
+  return { element, html, full, lightweight, whitespace, expand };
+}
+
+test('math search abort restores the original subtree and four arguments retain native KaTeX', () => {
+  const { element, html, full, lightweight, whitespace, expand } = searchableMath();
+  const controller = new AbortController();
+  assert.equal(expand(controller.signal), html);
+  assert.deepEqual(element.childNodes, [full]);
+  html.children = [{ className: 'highlight' }];
+  controller.abort();
+  assert.deepEqual(element.childNodes, [whitespace, lightweight]);
+  assert.equal(element.childNodes[1], lightweight);
+  assert.equal(element.contains(html), false);
+
+  assert.equal(expand(controller.signal), null);
+  assert.equal(element.childNodes[1], lightweight);
+  assert.equal(expand(), html);
+  assert.deepEqual(element.childNodes, [full]);
+});
+
+test('math search abort leaves changed sources, replaced nodes and detached holders alone', () => {
+  for (const change of ['source', 'fresh node', 'detached']) {
+    const { element, html, expand } = searchableMath();
+    const controller = new AbortController();
+    assert.equal(expand(controller.signal), html);
+    if (change === 'source') element.dataset.mathSource = 'y';
+    if (change === 'fresh node') element.replaceChildren({ className: 'katex-html' });
+    if (change === 'detached') element.isConnected = false;
+    const current = element.childNodes;
+    controller.abort();
+    assert.equal(element.childNodes, current, change);
+  }
 });

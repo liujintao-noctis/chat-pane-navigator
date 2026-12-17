@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -56,4 +56,56 @@ test('only the tracked primary geometry is restored and saved', t => {
   replacement.emit('close');
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')),
     { bounds: replacement.getNormalBounds(), maximized: false });
+});
+
+function eligibleWindow(width) {
+  const win = new EventEmitter();
+  Object.assign(win, {
+    isVisible: () => true,
+    isDestroyed: () => false,
+    isMaximized: () => false,
+    getNormalBounds: () => ({ ...area, width }),
+  });
+  return win;
+}
+
+test('closing a second split host resumes saving another live eligible main window', t => {
+  const data = mkdtempSync(join(tmpdir(), 'cpn-placement-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const app = new EventEmitter();
+  const manager = rememberPrimary(app, {}, data);
+  const first = eligibleWindow(1000);
+  const second = eligibleWindow(1100);
+  const child = eligibleWindow(1250);
+  manager.track(first, false);
+  manager.track(second, false);
+  manager.track(child, false);
+  manager.untrack(child);
+  manager.track(second);
+  second.emit('close');
+  second.emit('closed');
+  const file = join(data, 'navigator-primary-window.json');
+  assert.equal(JSON.parse(readFileSync(file)).bounds.width, 1100);
+  assert.equal(manager.hasPrimary(), true);
+  first.getNormalBounds = () => ({ ...area, width: 1180 });
+  app.emit('before-quit');
+  assert.equal(JSON.parse(readFileSync(file)).bounds.width, 1180);
+});
+
+test('a failed atomic rename cleans its temporary file and a later save succeeds', t => {
+  const data = mkdtempSync(join(tmpdir(), 'cpn-placement-'));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const file = join(data, 'navigator-primary-window.json');
+  mkdirSync(file);
+  const manager = rememberPrimary(new EventEmitter(), {}, data);
+  const win = eligibleWindow(1050);
+  manager.track(win);
+  win.emit('close');
+  assert.deepEqual(readdirSync(data), ['navigator-primary-window.json']);
+  rmSync(file, { recursive: true });
+  const oldTemp = file + '.' + process.pid + '.tmp';
+  writeFileSync(oldTemp, 'stale temp file');
+  win.emit('close');
+  assert.equal(JSON.parse(readFileSync(file)).bounds.width, 1050);
+  assert.equal(readFileSync(oldTemp, 'utf8'), 'stale temp file');
 });

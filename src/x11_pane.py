@@ -1,6 +1,7 @@
 """Keep the embedded ChatGPT window mapped above the host's drawing surfaces."""
 
-from ctypes import CDLL, POINTER, Structure, c_int, c_uint8, c_uint16, c_uint32, c_void_p, cast
+from ctypes import (CDLL, POINTER, Structure, c_char_p, c_int, c_uint, c_uint8, c_uint16,
+                    c_uint32, c_ulong, c_void_p, cast, py_object, pythonapi)
 
 
 class Cookie(Structure):
@@ -42,8 +43,17 @@ configure = bind(xcb, "xcb_configure_window", Cookie,
 map_window = bind(xcb, "xcb_map_window", Cookie, c_void_p, c_uint32)
 get_focus = bind(xcb, "xcb_get_input_focus", Cookie, c_void_p)
 focus_reply = bind(xcb, "xcb_get_input_focus_reply", c_void_p, c_void_p, Cookie, c_void_p)
-set_focus = bind(xcb, "xcb_set_input_focus", Cookie, c_void_p, c_uint8, c_uint32, c_uint32)
+set_focus = bind(xcb, "xcb_set_input_focus_checked", Cookie, c_void_p, c_uint8, c_uint32, c_uint32)
 flush = bind(xcb, "xcb_flush", c_int, c_void_p)
+
+xlib = CDLL("libX11.so.6")
+add_to_save_set = bind(xlib, "XAddToSaveSet", c_int, c_void_p, c_ulong)
+remove_from_save_set = bind(xlib, "XRemoveFromSaveSet", c_int, c_void_p, c_ulong)
+reparent_window = bind(xlib, "XReparentWindow", c_int, c_void_p, c_ulong, c_ulong, c_int, c_int)
+unmap_window = bind(xlib, "XUnmapWindow", c_int, c_void_p, c_ulong)
+map_native_window = bind(xlib, "XMapWindow", c_int, c_void_p, c_ulong)
+move_resize_window = bind(xlib, "XMoveResizeWindow", c_int, c_void_p, c_ulong,
+                          c_int, c_int, c_uint, c_uint)
 
 EVENT_MASK = 1 << 11
 SUBSTRUCTURE_NOTIFY = 1 << 19
@@ -52,6 +62,58 @@ STACK_MODE = 1 << 6
 ABOVE = 0
 REVERT_TO_PARENT = 2
 CURRENT_TIME = 0
+
+
+def native_display(display):
+    # PyGObject exposes GdkDisplay as a capsule. GDK supplies its own Display*.
+    pointer = bind(pythonapi, "PyCapsule_GetPointer", c_void_p, py_object, c_char_p)
+    gdk = CDLL("libgdk-3.so.0")
+    get_xdisplay = bind(gdk, "gdk_x11_display_get_xdisplay", c_void_p, c_void_p)
+    return get_xdisplay(pointer(display.__gpointer__, None))
+
+
+class PaneWindows:
+    def __init__(self, display, clip, peer, root, geometry):
+        self.display = display
+        self.xdisplay = native_display(display)
+        self.clip, self.peer, self.root = clip, peer, root
+        self.geometry = geometry
+        self.saved = False
+
+    def attach(self):
+        # The save-set belongs to the client that created the clip window.
+        self.display.error_trap_push()
+        add_to_save_set(self.xdisplay, self.peer)
+        if self.display.error_trap_pop():
+            return False
+        self.saved = True
+        self.display.error_trap_push()
+        reparent_window(self.xdisplay, self.peer, self.clip, 0, 0)
+        return self.display.error_trap_pop() == 0
+
+    def detach(self):
+        if not self.saved:
+            return True
+        self.display.error_trap_push()
+        unmap_window(self.xdisplay, self.peer)
+        reparent_window(self.xdisplay, self.peer, self.root, *self.geometry[:2])
+        if self.display.error_trap_pop():
+            # The caller leaves the clip to X11's save-set processing.
+            return False
+        self.display.error_trap_push()
+        move_resize_window(self.xdisplay, self.peer, *self.geometry)
+        map_native_window(self.xdisplay, self.peer)
+        remove_from_save_set(self.xdisplay, self.peer)
+        self.display.error_trap_pop_ignored()
+        self.display.sync()
+        self.saved = False
+        return True
+
+    def resize_clip(self, left, top, width, height):
+        move_resize_window(self.xdisplay, self.clip, left, top, width, height)
+
+    def resize_peer(self, inset, width, height):
+        move_resize_window(self.xdisplay, self.peer, 0, -inset, width, height)
 
 
 class PaneConnection:
@@ -155,5 +217,9 @@ class PaneConnection:
             free(reply)
 
     def focus(self, window):
-        set_focus(self.connection, REVERT_TO_PARENT, window, CURRENT_TIME)
-        flush(self.connection)
+        cookie = set_focus(self.connection, REVERT_TO_PARENT, window, CURRENT_TIME)
+        error = request_error(self.connection, cookie)
+        if error:
+            free(error)
+            return False
+        return not has_error(self.connection)

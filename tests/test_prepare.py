@@ -1,8 +1,13 @@
+import fcntl
 from hashlib import sha256
 from pathlib import Path
 import io
 import json
+import os
 import shutil
+import stat
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -120,6 +125,141 @@ class OverlayTests(unittest.TestCase):
         page, _ = self.read(cache, "webview.asar", "webview/index.html")
         self.assertIn(b"chat-pane-navigator.js", page)
 
+    def test_manifest_rebuilds_nonempty_truncated_archive_and_same_size_tampered_helper(self):
+        cache = self.build()
+        manifest = json.loads((cache / "manifest.json").read_bytes())
+        self.assertEqual(set(prepare.CACHE_ARTIFACTS), set(manifest))
+        for relative in ("webview.asar", "runtime/pane_geometry.py"):
+            with self.subTest(artifact=relative):
+                path = cache / relative
+                original = path.read_bytes()
+                self.assertEqual({"size": len(original), "sha256": sha256(original).hexdigest()}, manifest[relative])
+                corrupt = original[:len(original) // 2] if path.suffix == ".asar" else b"!" + original[1:]
+                self.assertTrue(corrupt)
+                path.write_bytes(corrupt)
+                self.assertEqual(cache, self.build())
+                self.assertEqual(original, path.read_bytes())
+        with patch.object(prepare, "build", side_effect=AssertionError("valid cache was rebuilt")):
+            self.assertEqual(cache, self.build())
+
+    def test_symlinked_cache_target_and_artifacts_are_rebuilt_without_traversing_them(self):
+        cache = self.build()
+        for path in (cache / "app.asar", cache / "runtime" / "split.py", cache / "runtime",
+                     cache / "manifest.json", cache):
+            with self.subTest(path=path):
+                outside = self.root / "linked-entry"
+                path.rename(outside)
+                path.symlink_to(outside, target_is_directory=outside.is_dir())
+                marker = outside if outside.is_file() else outside / next(iter(outside.iterdir())).name
+                if marker.is_dir():
+                    marker = next(marker.iterdir())
+                original = marker.read_bytes()
+                self.assertEqual(cache, self.build())
+                self.assertFalse(path.is_symlink())
+                self.assertEqual(original, marker.read_bytes())
+                if outside.is_dir():
+                    shutil.rmtree(outside)
+                else:
+                    outside.unlink()
+
+    def test_cache_root_must_be_owned_private_and_not_symlinked(self):
+        outside = self.root / "outside-cache"
+        outside.mkdir(mode=0o700)
+        self.cache.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(prepare.ArchiveError, "private cache entry"):
+            self.build()
+        self.assertEqual([], list(outside.iterdir()))
+        self.cache.unlink()
+        self.cache.mkdir(mode=0o700)
+        for mode in (0o755, 0o770, 0o777):
+            with self.subTest(mode=oct(mode)):
+                self.cache.chmod(mode)
+                with self.assertRaisesRegex(prepare.ArchiveError, "private cache entry"):
+                    self.build()
+                self.assertEqual([], list(self.cache.iterdir()))
+        self.cache.chmod(0o700)
+        with patch.object(prepare.os, "geteuid", return_value=os.geteuid() + 1):
+            with self.assertRaisesRegex(prepare.ArchiveError, "owned by the current user"):
+                self.build()
+        self.assertTrue((self.build() / "manifest.json").is_file())
+
+    def test_symlinked_cache_lock_is_refused(self):
+        self.cache.mkdir(mode=0o700)
+        outside = self.root / "other-lock"
+        outside.write_text("unchanged")
+        (self.cache / "prepare.lock").symlink_to(outside)
+        with self.assertRaises(OSError):
+            self.build()
+        self.assertEqual("unchanged", outside.read_text())
+
+    def test_legacy_group_writable_cache_lock_is_tightened(self):
+        self.cache.mkdir(mode=0o700)
+        lock = self.cache / "prepare.lock"
+        lock.write_text("")
+        lock.chmod(0o664)
+        self.assertTrue((self.build() / "app.asar").is_file())
+        self.assertEqual(0o600, stat.S_IMODE(lock.lstat().st_mode))
+
+    def test_relative_xdg_cache_uses_home_cache(self):
+        home = self.root / "home"
+        cwd = Path.cwd()
+        try:
+            os.chdir(self.root)
+            with patch.dict(os.environ, {"HOME": str(home), "XDG_CACHE_HOME": "relative-cache"}):
+                cache = prepare.prepare(self.system, source_dir=self.source)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(home / ".cache" / prepare.RENDERER_DIR, cache.parent)
+        self.assertFalse((self.root / "relative-cache").exists())
+
+    def test_prunes_abandoned_builds_and_old_versions_but_keeps_mounted_and_leased_versions(self):
+        self.cache = self.root / "cache with space"
+        current = self.build()
+        stale, mounted_root, mounted_point, leased, recent, latest = [
+            self.cache / (letter * 64) for letter in "012345"
+        ]
+        abandoned = self.cache / ".build-abandoned"
+        for age, path in enumerate((stale, mounted_root, mounted_point, leased, recent, latest, abandoned)):
+            path.mkdir(mode=0o700)
+            (path / "marker").write_text("fixture")
+            os.utime(path, (age, age))
+        proc = self.root / "proc"
+        pid = proc / "1234"
+        pid.mkdir(parents=True)
+        mount_root = str(mounted_root / "app.asar").replace(" ", r"\040")
+        mount_point = str(mounted_point / "runtime").replace(" ", r"\040")
+        (pid / "mountinfo").write_text(
+            f"1 0 0:1 {mount_root} /usr/lib/chatgpt/resources/app.asar ro - tmpfs tmpfs ro\n"
+            f"2 0 0:1 /other/root {mount_point} ro - tmpfs tmpfs ro\n"
+        )
+        scan = prepare.mounted_cache_names
+        lease = os.open(leased, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lease, fcntl.LOCK_SH)
+            with patch.object(prepare, "mounted_cache_names", side_effect=lambda root: scan(root, proc)):
+                self.assertEqual(current, self.build())
+        finally:
+            os.close(lease)
+        self.assertFalse(stale.exists())
+        self.assertFalse(abandoned.exists())
+        for path in (current, mounted_root, mounted_point, leased, recent, latest):
+            self.assertTrue(path.is_dir(), path)
+        with patch.object(prepare, "mounted_cache_names", side_effect=lambda root: scan(root, proc)):
+            self.assertEqual(current, self.build())
+        self.assertFalse(leased.exists())
+        self.assertTrue(mounted_root.is_dir())
+        self.assertTrue(mounted_point.is_dir())
+
+    def test_corrupted_mounted_target_is_kept_until_it_can_be_rebuilt(self):
+        cache = self.build()
+        (cache / "app.asar").write_bytes(b"valid length is insufficient")
+        with patch.object(prepare, "mounted_cache_names", return_value={cache.name}):
+            with self.assertRaisesRegex(prepare.ArchiveError, "may be mounted"):
+                self.build()
+        self.assertEqual(b"valid length is insufficient", (cache / "app.asar").read_bytes())
+        self.assertEqual(cache, self.build())
+        self.assertTrue(prepare.valid_cache(cache))
+
     def test_package_update_during_build_does_not_publish_a_mixed_cache(self):
         build = prepare.build
 
@@ -135,6 +275,22 @@ class OverlayTests(unittest.TestCase):
                 self.build()
         self.assertEqual(["prepare.lock"], [path.name for path in self.cache.iterdir()])
         self.assertTrue((self.build() / "webview.asar").is_file())
+
+    def test_resource_update_during_cache_validation_rejects_the_old_pair(self):
+        cache = self.build()
+        validate = prepare.valid_cache
+
+        def validate_and_update(target):
+            result = validate(target)
+            replacement = self.system / "replacement"
+            replacement.write_bytes(self.stock["webview.asar"])
+            replacement.replace(self.system / "webview.asar")
+            return result
+
+        with (patch.object(prepare, "valid_cache", side_effect=validate_and_update),
+              self.assertRaisesRegex(prepare.ArchiveError, "resources changed")):
+            self.build()
+        self.assertNotEqual(cache, self.build())
 
     def test_editor_font_patch_requires_matching_bundle(self):
         editor_path = f"webview/assets/async/{prepare.CODEMIRROR_ASSET}"
@@ -224,8 +380,78 @@ class OverlayTests(unittest.TestCase):
                 else:
                     self.assertIn(b"../chat-pane-navigator/conversation-math.js", updated)
                     self.assertIn(b"renderConversationMath(n.default,e,{...i(t),throwOnError:a},true)", updated)
-                    self.assertIn(b"restoreKaTeXForSearch(o,e,r,i(", search_updated)
+                    self.assertIn(
+                        b'restoreKaTeXForSearch(o,e,r,i(null!=e.querySelector(".katex-display")),cpnSignal)',
+                        search_updated,
+                    )
+                    self.assertNotIn(b"cpnObserver.takeRecords()", search_updated)
                     self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to exercise the patched observer")
+    def test_math_search_preserves_streaming_records_and_filters_expansion_and_abort(self):
+        display_path = f"webview/assets/async/{prepare.DISPLAY_MATH_ASSET}"
+        search_path = f"webview/assets/async/{prepare.MATH_SEARCH_ASSET}"
+        start, restore, observe = (marker for marker, _ in prepare.MATH_SEARCH_PATCH)
+        search = b"""
+import assert from "node:assert/strict";
+const controller = new AbortController();
+const original = {kind: "MathML"}, rendered = {kind: "KaTeX"}, streamed = {};
+const K = {current: {}}, z = {};
+const element = {childNodes: [original], dataset: {mathSource: "x"},
+    querySelector(selector) { return selector === ".conversation-mathml" ? original : null; }};
+const n = () => ({katex: {}, mathOptions: () => ({})});
+n.e = async () => {};
+n.abort = () => controller.abort();
+const m = node => node;
+const seen = [];
+const c = {m(records) { seen.push(...records); }};
+class MutationObserver {
+    records = [];
+    constructor(callback) { this.callback = callback; }
+    takeRecords() { return this.records.splice(0); }
+    deliver() { this.callback(this.takeRecords()); }
+}
+let r, v;
+function restoreKaTeXForSearch(katex, target, source, options, signal) {
+    assert.equal(signal, controller.signal);
+    const children = target.childNodes;
+    const swap = addedNodes => {
+        const removedNodes = target.childNodes;
+        target.childNodes = addedNodes;
+        r.records.push({target, type: "childList", addedNodes, removedNodes});
+    };
+    swap([rendered]);
+    signal.addEventListener("abort", () => swap(children), {once: true});
+    return rendered;
+}
+""" + start + b"return (" + restore + b";return u})(element,[{}]);};\n" + observe + b""" {}
+});
+const streamedRecord = {target: streamed, type: "childList", addedNodes: [{}], removedNodes: []};
+const otherMathRecord = {target: element, type: "childList", addedNodes: [{}], removedNodes: []};
+r.records.push(streamedRecord, otherMathRecord);
+assert.equal(await v(controller.signal, r), rendered);
+assert.equal(r.records.length, 3);
+r.deliver();
+assert.deepEqual(seen, [streamedRecord, otherMathRecord]);
+assert.equal(controller.signal.aborted, true);
+assert.deepEqual(element.childNodes, [original]);
+assert.equal(r.records.length, 1);
+r.deliver();
+assert.deepEqual(seen, [streamedRecord, otherMathRecord]);
+"""
+        display = prepare.DISPLAY_MATH_RENDER
+        (self.system / "webview.asar").write_bytes(fixture_archive({
+            "webview/index.html": b"<html><body></body></html>",
+            display_path: display,
+            search_path: search,
+        }))
+        with (patch.object(prepare, "DISPLAY_MATH_DIGEST", sha256(display).hexdigest()),
+              patch.object(prepare, "MATH_SEARCH_DIGEST", sha256(search).hexdigest())):
+            patched, _ = self.read(self.build(), "webview.asar", search_path)
+        imported, script = patched.split(b"\n", 1)
+        self.assertIn(b'import { restoreKaTeXForSearch }', imported)
+        result = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, timeout=10)
+        self.assertEqual(0, result.returncode, result.stderr.decode())
 
     def test_chart_patch_preserves_native_box_props_and_skips_different_builds(self):
         path = f"webview/assets/async/{prepare.CHAT_CHART_ASSET}"
@@ -467,6 +693,27 @@ class OverlayTests(unittest.TestCase):
             self.build()
         self.assertFalse(any(path.is_dir() for path in self.cache.iterdir()))
 
+    def test_html_injection_uses_the_real_mixed_case_body_end_in_both_pages(self):
+        fake_end_tags = (
+            b'<!-- </body> -->\n<script>const fake = "</body>";</script>\n'
+            b'<STYLE>body::after{content:"</BODY>"}</STYLE><textarea></body></textarea>\n'
+        )
+        before = b"<html><body>" + fake_end_tags + "<p>中文</p>".encode()
+        closing = b"</BODY >\n</html>"
+        (self.system / "webview.asar").write_bytes(fixture_archive({
+            "webview/index.html": before + closing,
+            "webview/detached-window.html": before + closing,
+            "webview/assets/stock.js": b"",
+        }))
+        cache = self.build()
+        for name in ("index.html", "detached-window.html"):
+            with self.subTest(page=name):
+                data, _ = self.read(cache, "webview.asar", f"webview/{name}")
+                self.assertEqual(before, data[:len(before)])
+                self.assertTrue(data.endswith(closing))
+                injected = data[len(before):-len(closing)]
+                self.assertIn(b"/assets/chat-pane-navigator/chat-pane-navigator.js", injected)
+
     def test_incompatible_bootstrap_rejected(self):
         (self.system / "app.asar").write_bytes(fixture_archive({
             "package.json": b'{"main": "other.js"}',
@@ -477,3 +724,35 @@ class OverlayTests(unittest.TestCase):
     def test_invalid_header_rejected(self):
         with self.assertRaises(prepare.ArchiveError):
             prepare.read_header(io.BytesIO(b"garbage"))
+
+    def test_asar_pickle_requires_alignment_and_the_full_header_payload(self):
+        payload = b'{"files":{}} '
+        self.assertNotEqual(0, len(payload) % 4)
+        misaligned = struct.pack("<IIII", 4, len(payload) + 8, len(payload) + 4, len(payload)) + payload
+        with self.assertRaisesRegex(prepare.ArchiveError, "Unsupported ASAR header"):
+            prepare.read_header(io.BytesIO(misaligned))
+        archive = self.stock["app.asar"]
+        _, start = prepare.read_header(io.BytesIO(archive))
+        with self.assertRaisesRegex(prepare.ArchiveError, "header payload"):
+            prepare.read_header(io.BytesIO(archive[:start - 1]))
+
+    def test_desktop_bootstrap_must_be_a_complete_in_bounds_packed_entry(self):
+        original = self.stock["app.asar"]
+        for fields, error in (
+            ({"offset": "1000000000"}, "outside the packed data"),
+            ({"size": 1000000000}, "outside the packed data"),
+            ({"offset": True}, "invalid packed ASAR member"),
+            ({"size": "12"}, "invalid packed ASAR member"),
+            ({"unpacked": True}, "expected a packed ASAR member"),
+        ):
+            with self.subTest(fields=fields):
+                tree, start = prepare.read_header(io.BytesIO(original))
+                tree["files"][".vite"]["files"]["build"]["files"]["early-bootstrap.js"].update(fields)
+                updated = io.BytesIO()
+                prepare.write_header(updated, tree)
+                updated.write(original[start:])
+                (self.system / "app.asar").write_bytes(updated.getvalue())
+                with self.assertRaisesRegex(prepare.ArchiveError, f"(?i){error}"):
+                    self.build()
+        with self.assertRaisesRegex(prepare.ArchiveError, "Truncated packed ASAR member"):
+            prepare.read_entry(io.BytesIO(b"12"), 0, 3, {"offset": "0", "size": 3})

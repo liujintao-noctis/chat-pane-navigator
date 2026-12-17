@@ -169,6 +169,14 @@ html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-cont
 #secondary-chat-directory[data-popup] {
     z-index: 30;
     box-shadow: 0 10px 30px rgb(0 0 0 / .18);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+#secondary-chat-directory[data-popup] :is(.nav-head, .nav-views, .nav-search, .nav-bottom) {
+    flex-shrink: 0;
+}
+#secondary-chat-directory[data-popup] .nav-items {
+    min-height: 64px;
 }
 #secondary-chat-directory .nav-head {
     display: flex;

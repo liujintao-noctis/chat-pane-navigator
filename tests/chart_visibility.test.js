@@ -21,6 +21,7 @@ test('a chart waits offscreen and mounts as its own component when it approaches
   const target = {
     closest: () => root,
     ownerDocument: { defaultView: { IntersectionObserver: Observer } },
+    isConnected: true,
   };
   const React = {
     useRef: () => ({ current: target }),
@@ -56,10 +57,12 @@ test('viewport work shares an observer and releases replaced or canceled work', 
     observe(element) { observed.add(element); }
     unobserve(element) { observed.delete(element); }
     disconnect() { disconnects++; }
+    takeRecords() { return []; }
   }
   const element = () => ({
     closest: () => root,
     ownerDocument: { defaultView: { IntersectionObserver: Observer } },
+    isConnected: true,
   });
   const first = element();
   const second = element();
@@ -74,4 +77,65 @@ test('viewport work shares an observer and releases replaced or canceled work', 
   assert.equal(draws, 1);
   assert.equal(observed.size, 0);
   assert.equal(disconnects, 1);
+});
+
+test('cancel and re-register discards the queued entry for the old registration', async () => {
+  const root = {};
+  const waiting = [];
+  let deliver;
+  class Observer {
+    constructor(callback) { deliver = callback; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return waiting.splice(0); }
+  }
+  const ownerDocument = { defaultView: { IntersectionObserver: Observer } };
+  const element = () => ({ ownerDocument, isConnected: true, closest: () => root });
+  const target = element();
+  const other = element();
+  const calls = [];
+  const cancel = watchNearConversation(target, () => assert.fail('canceled work executed'));
+  watchNearConversation(other, () => calls.push('other'));
+  waiting.push(...[target, other].map(target => ({ target, isIntersecting: true })));
+  cancel();
+  watchNearConversation(target, () => calls.push('new'));
+  deliver(waiting.splice(0));
+  await Promise.resolve();
+  assert.deepEqual(calls, ['other']);
+  deliver([{ target, isIntersecting: true }]);
+  assert.deepEqual(calls, ['other', 'new']);
+});
+
+test('a registration replaced during delivery waits for its own intersection', () => {
+  const root = {};
+  let deliver;
+  class Observer {
+    constructor(callback) { deliver = callback; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  }
+  const ownerDocument = { defaultView: { IntersectionObserver: Observer } };
+  const element = () => ({ ownerDocument, isConnected: true, closest: () => root });
+  const first = element();
+  const replaced = element();
+  const moved = element();
+  const detached = element();
+  let draws = 0;
+  watchNearConversation(first, () => {
+    cancel();
+    watchNearConversation(replaced, () => draws++);
+  });
+  const cancel = watchNearConversation(replaced, () => assert.fail('old work executed'));
+  watchNearConversation(moved, () => assert.fail('work in a different conversation executed'));
+  watchNearConversation(detached, () => assert.fail('work on a detached node executed'));
+  moved.closest = () => ({});
+  detached.isConnected = false;
+
+  deliver([first, replaced, moved, detached].map(target => ({ target, isIntersecting: true })));
+  assert.equal(draws, 0);
+  deliver([{ target: replaced, isIntersecting: true }]);
+  assert.equal(draws, 1);
 });

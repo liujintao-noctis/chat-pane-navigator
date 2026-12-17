@@ -37,22 +37,36 @@ export class DirectoryList {
   }
 
   spacer() {
-    const node = document.createElement('div');
+    const node = this.scroller.ownerDocument.createElement('div');
     node.setAttribute('aria-hidden', 'true');
     return node;
   }
 
   setItems(items) {
-    this.dropRows();
+    const scroller = this.scroller;
+    const scrollTop = scroller.scrollTop;
+    const oldIndex = rowAt(this.offsets, scrollTop);
+    const anchor = this.items[oldIndex]?.id;
+    const within = scrollTop - this.offsets[oldIndex];
+    const focused = scroller.ownerDocument.activeElement;
     this.items = items;
     this.positions = new Map(items.map(({ id }, index) => [id, index]));
     for (const id of this.measured.keys()) {
       if (!this.positions.has(id)) this.measured.delete(id);
     }
-    this.offsets = [0];
     this.rebuildOffsets();
-    this.scroller.replaceChildren(this.top, this.bottom);
-    this.paint();
+    if (this.top.parentNode !== scroller) scroller.append(this.top, this.bottom);
+
+    const index = this.positions.get(anchor);
+    const next = index === undefined
+      ? Math.min(scrollTop, Math.max(0, this.offsets.at(-1) - scroller.clientHeight))
+      : this.scrollAt(index, within);
+    this.paint(next, true);
+    if (scroller.scrollTop !== next) scroller.scrollTop = next;
+    if (scroller.scrollTop !== next) this.schedule();
+    if (scroller.contains(focused) && scroller.ownerDocument.activeElement !== focused) {
+      focused.focus({ preventScroll: true });
+    }
   }
 
   dropRows() {
@@ -81,6 +95,12 @@ export class DirectoryList {
     }
   }
 
+  scrollAt(index, within) {
+    const top = this.offsets[index];
+    const height = this.offsets[index + 1] - top;
+    return top + Math.max(0, Math.min(within, height - 1));
+  }
+
   resizeText(scale) {
     const scrollTop = this.scroller.scrollTop;
     const anchor = rowAt(this.offsets, scrollTop);
@@ -89,8 +109,7 @@ export class DirectoryList {
     this.measured.clear();
     this.rebuildOffsets();
     if (!this.items.length || !this.scroller.clientHeight) return;
-    const rowHeight = this.offsets[anchor + 1] - this.offsets[anchor];
-    const next = this.offsets[anchor] + Math.min(offset, rowHeight - 1);
+    const next = this.scrollAt(anchor, offset);
     this.paint(next);
     this.scroller.scrollTop = next;
   }
@@ -122,8 +141,8 @@ export class DirectoryList {
     }
     if (!changed) return;
     this.rebuildOffsets();
-    const correction = this.offsets[anchor] - shiftAt;
-    if (visible > 0 && Math.abs(correction) > .5) this.scroller.scrollTop = visible + correction;
+    const next = this.scrollAt(anchor, visible - shiftAt);
+    if (visible > 0 && Math.abs(next - visible) > .5) this.scroller.scrollTop = next;
     this.schedule();
   }
 
@@ -136,10 +155,10 @@ export class DirectoryList {
     }
   }
 
-  paint(scrollTop = this.scroller.scrollTop) {
-    if (!this.items.length || !this.top.isConnected) return;
+  paint(scrollTop = this.scroller.scrollTop, update = false) {
+    if (!this.top.isConnected) return;
     const { clientHeight } = this.scroller;
-    if (!clientHeight) return;
+    if (!clientHeight && !update) return;
     const virtual = this.items.length > ALL_ROWS_LIMIT;
     const start = virtual ? rowAt(this.offsets, Math.max(0, scrollTop - OVERSCAN_PX)) : 0;
     const end = virtual ? rowAt(this.offsets, scrollTop + clientHeight + OVERSCAN_PX) + 1 : this.items.length;
@@ -154,17 +173,21 @@ export class DirectoryList {
     for (let i = end - 1; i >= start; i--) {
       const item = this.items[i];
       let node = this.nodes.get(item.id);
+      let row = node?.firstElementChild;
+      const fresh = !node;
       if (!node) {
-        node = document.createElement('div');
+        node = this.scroller.ownerDocument.createElement('div');
         node.className = 'nav-row-slot';
         node.dataset.rowId = item.id;
-        const row = this.makeRow(item);
-        row.id = 'cpn-heading-' + i;
-        row.setAttribute('aria-posinset', String(i + 1));
-        row.setAttribute('aria-setsize', String(this.items.length));
+        row = this.makeRow(item);
         node.append(row);
         this.nodes.set(item.id, node);
         this.observer.observe(node);
+      } else if (update) this.makeRow(item, row);
+      if (fresh || update) {
+        row.id = 'cpn-heading-' + i;
+        row.setAttribute('aria-posinset', String(i + 1));
+        row.setAttribute('aria-setsize', String(this.items.length));
       }
       if (node.nextSibling !== next) next.before(node);
       this.highlight(node, item.id === this.active);

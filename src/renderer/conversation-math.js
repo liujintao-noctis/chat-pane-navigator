@@ -1,4 +1,4 @@
-const fullRenderingCommands = /\\(?:tag|label|ref|eqref|href|url|includegraphics|html\w*|cancel|bcancel|xcancel|cancelto|enclose|raisebox|rule|smash|phantom|vphantom|hphantom|fbox|colorbox|fcolorbox|def|gdef|edef|xdef|global|newcommand|renewcommand|providecommand|let|futurelet)\b/;
+const fullRenderingCommands = /\\(?:tag|label|ref|eqref|href|url|includegraphics|html\w*|cancel|bcancel|xcancel|cancelto|enclose|raisebox|rule|smash|phantom|vphantom|hphantom|fbox|colorbox|fcolorbox|textcircled|allowbreak|nobreak|def|gdef|edef|xdef|global|newcommand|renewcommand|providecommand|let|futurelet)(?![a-zA-Z@])/;
 const fullRenderingElements = /<(?:menclose|mfenced|mlabeledtr|maction|mglyph|mphantom)\b/;
 const boxedCommand = /\\boxed\b/;
 const displayBoxStart = /^\s*\\boxed\s*\{/;
@@ -69,8 +69,8 @@ export function renderConversationMath(katex, source, options, allowDisplayMacro
 }
 
 // Native math search maps TeX match ranges onto KaTeX's visible text nodes.
-export function restoreKaTeXForSearch(katex, element, source, options) {
-  if (!element.isConnected || element.dataset.mathSource !== source ||
+export function restoreKaTeXForSearch(katex, element, source, options, signal = null) {
+  if (signal?.aborted || !element.isConnected || element.dataset.mathSource !== source ||
       !element.querySelector('.conversation-mathml')) return null;
 
   const template = element.ownerDocument.createElement('template');
@@ -80,7 +80,15 @@ export function restoreKaTeXForSearch(katex, element, source, options) {
     return null;
   }
   const html = template.content.querySelector('.katex-html');
-  if (!html) return null;
+  if (!html || signal?.aborted) return null;
+  if (signal) {
+    const original = Array.from(element.childNodes);
+    signal.addEventListener('abort', () => {
+      if (element.isConnected && element.dataset.mathSource === source && element.contains(html)) {
+        element.replaceChildren(...original);
+      }
+    }, { once: true });
+  }
   element.replaceChildren(template.content);
   return html;
 }

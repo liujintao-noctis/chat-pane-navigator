@@ -6,11 +6,12 @@ export function measureChartAxis(getAxis, applyWidth) {
   const reference = elements[0];
   const ownerDocument = reference?.ownerDocument;
   const Observer = ownerDocument?.defaultView?.IntersectionObserver;
-  if (!Observer || !reference.closest('main .thread-scroll-container') ||
-      elements.some(element => !element.isConnected || element.ownerDocument !== ownerDocument)) {
+  if (!Observer || !reference.closest('main .thread-scroll-container')) {
     applyWidth(axis.getCalculatedWidth());
     return;
   }
+  const inDocument = element => element.isConnected && element.ownerDocument === ownerDocument;
+  if (!elements.every(inDocument)) return;
 
   const widths = new Map();
   const pending = new Set();
@@ -28,15 +29,14 @@ export function measureChartAxis(getAxis, applyWidth) {
       return;
     }
     const targets = current.getMeasurementElements?.() ?? [];
+    if (!targets.length || !targets.every(inDocument)) {
+      stop();
+      return;
+    }
     // A tick or label can be replaced between the layout effect and the first
     // observer notification. Sample the new group together in that case.
     if (targets.some(target => !widths.has(target))) {
-      if (targets.every(target => target.isConnected && target.ownerDocument === ownerDocument)) {
-        observe(targets);
-        return;
-      }
-      stop();
-      applyWidth(current.getCalculatedWidth());
+      observe(targets);
       return;
     }
 

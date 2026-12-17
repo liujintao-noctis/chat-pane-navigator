@@ -8,6 +8,15 @@ export function isScrollKey(event) {
 
 export function isScrollbarPress(event, scroller) {
   if (event.button !== 0 || event.target !== scroller) return false;
-  const gutter = scroller.offsetWidth - scroller.clientWidth;
-  return gutter > 0 && event.clientX >= scroller.getBoundingClientRect().right - gutter;
+  const { offsetWidth, clientWidth, clientLeft } = scroller;
+  if (offsetWidth <= clientWidth) return false;
+  const { left, right, width } = scroller.getBoundingClientRect();
+  const scale = width / offsetWidth;
+  const { borderLeftWidth, borderRightWidth } = scroller.ownerDocument.defaultView.getComputedStyle(scroller);
+  const borderLeft = Math.round(parseFloat(borderLeftWidth) || 0);
+  const borderRight = Math.round(parseFloat(borderRightWidth) || 0);
+  const x = event.clientX;
+  // clientLeft includes the scrollbar when it is placed to the left of the content.
+  return (x >= left + borderLeft * scale && x < left + clientLeft * scale) ||
+    (x >= left + (clientLeft + clientWidth) * scale && x < right - borderRight * scale);
 }

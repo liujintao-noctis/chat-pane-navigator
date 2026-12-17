@@ -8,6 +8,8 @@ const promptSelector = '.bg-user-message, [data-message-author-role="user"]';
 const headings = 'h1, h2, h3, h4, h5, h6';
 const indexEntries = promptSelector + ', ' + headings;
 const turnBlocks = '[data-virtualized-turn], [data-turn-key]';
+const turnContent = '[data-virtualized-turn-content], [data-message-id]';
+const turnGap = 145;
 const menuSelector = '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
 const preferences = { docked: true, wide: true };
 const svgPaths = {
@@ -133,12 +135,13 @@ document.addEventListener('keydown', event => {
 window.addEventListener('resize', closeMenu);
 
 let contextRequest;
-const windowCommand = /在新窗口中打开|Open in (?:a )?new window/i;
+const windowCommand = /在新窗口中打开|在新視窗中開啟|Open in (?:a )?new window/i;
+const closedMenu = '[hidden], [data-state="closed"]';
 
 function installSidebarCommands(menu, selection, signal) {
-  if (!menu?.isConnected || menu.closest('.local-chat-ui, [hidden], [data-state="closed"]')) return false;
+  if (signal.aborted || !menu?.isConnected || menu.closest(`.local-chat-ui, ${closedMenu}`)) return false;
   const target = Array.from(menu.querySelectorAll('[role="menuitem"]')).find(item =>
-    windowCommand.test(item.getAttribute('aria-label') || item.textContent));
+    windowCommand.test(item.getAttribute('aria-label')) || windowCommand.test(item.textContent));
   if (!target) return false;
   menu.querySelectorAll('.secondary-chat-command').forEach(node => node.remove());
   const commands = [
@@ -165,10 +168,11 @@ function installSidebarCommands(menu, selection, signal) {
     action.tabIndex = -1;
     target.before(action);
   }
-  requestAnimationFrame(() => {
-    if (signal.aborted || !menu.isConnected) return;
+  const frame = requestAnimationFrame(() => {
+    if (signal.aborted || !menu.isConnected || menu.closest(closedMenu)) return;
     const sidebar = document.getElementById('app-shell-sidebar');
     const limit = sidebar && isSplit() ? rect(sidebar).right - 5 : window.innerWidth - 8;
+    menu.style.translate = '';
     const bounds = rect(menu);
     const scale = boxZoom(menu, bounds);
     const dx = Math.max(6 - bounds.left, Math.min(0, limit - bounds.right));
@@ -177,6 +181,20 @@ function installSidebarCommands(menu, selection, signal) {
       menu.style.translate = (dx / scale) + 'px ' + (dy / scale) + 'px';
     }
   });
+  const observer = new MutationObserver(() => {
+    if (!menu.isConnected || menu.closest(closedMenu)) reset();
+  });
+  function reset() {
+    cancelAnimationFrame(frame);
+    observer.disconnect();
+    signal.removeEventListener('abort', reset);
+    menu.style.translate = '';
+  }
+  const portal = menu.closest('[data-radix-popper-content-wrapper]') || menu;
+  const attributes = { attributes: true, attributeFilter: ['data-state', 'hidden'] };
+  observer.observe(portal, { ...attributes, childList: true, subtree: true });
+  if (portal.parentElement) observer.observe(portal.parentElement, { ...attributes, childList: true });
+  signal.addEventListener('abort', reset, { once: true });
   return true;
 }
 
@@ -193,13 +211,15 @@ document.addEventListener('contextmenu', event => {
   const shell = document.getElementById('root');
   const containers = [document.body, shell].filter(Boolean);
   const existing = new Set(sidebar ? [sidebar] : []);
+  let attached = false;
   const finish = () => {
     observer.disconnect();
     clearTimeout(timeout);
     controller.signal.removeEventListener('abort', finish);
   };
   const attach = menu => {
-    if (!controller.signal.aborted && installSidebarCommands(menu, selection, controller.signal)) {
+    if (!attached && installSidebarCommands(menu, selection, controller.signal)) {
+      attached = true;
       finish();
       return true;
     }
@@ -237,8 +257,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const indexIdleAfterInputMs = 120;
 const rect = node => node.getBoundingClientRect();
 const textOf = node => (node.textContent || '').trim().replace(/\s+/g, ' ');
-const isShown = node => node?.isConnected && node.getClientRects().length > 0 &&
-  !node.closest('[hidden],[data-app-shell-active-page="false"]');
+const hasArea = bounds => bounds.width > 0 && bounds.height > 0;
+const isShown = node => node?.isConnected && !node.closest('[hidden],[data-app-shell-active-page="false"]') &&
+  Array.prototype.some.call(node.getClientRects(), hasArea);
 
 // A geometry read before the wide layout is installed would lay out a large
 // answer at the default width and then immediately lay it out again.
@@ -266,6 +287,7 @@ function inspectChat() {
   return {
     scroller, content, header, stage: scroller.parentElement, activePage,
     threadId: thread?.getAttribute('data-conversation-id') || thread?.getAttribute('data-thread-id') || '',
+    route: window.location.pathname,
   };
 }
 
@@ -286,53 +308,81 @@ function collectTurn(node, origin, id, bounds) {
   return { id, top: bounds.top - origin, bottom: bounds.bottom - origin, items };
 }
 
-function liveTarget(item) {
+function liveTarget(item, content) {
   const node = item?.targetRef?.deref();
-  return node?.isConnected ? node : null;
+  return node && content.contains(node) && isShown(node) && !node.closest('[aria-hidden="true"]') &&
+    node.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) !== false ? node : null;
 }
 
-function unloaded(turn, delta = 0) {
+function unloaded(turn, top, bottom) {
+  const scale = (bottom - top) / Math.max(1, turn.bottom - turn.top);
   return {
-    id: turn.id, top: turn.top + delta, bottom: turn.bottom + delta,
-    items: turn.items.map(item => ({ ...item, targetRef: null, offset: item.offset + delta })),
+    id: turn.id, top, bottom,
+    items: turn.items.map(item => ({ ...item, targetRef: null, offset: top + (item.offset - turn.top) * scale })),
   };
 }
 
-// The desktop virtualizer can remove several consecutive turns, briefly replacing
-// long replies with short placeholders. Keep the order learned from overlapping
-// turn IDs, even when the estimated document height temporarily shrinks.
-function mergeTurns(previous, live, heightChange) {
+function mergeTurns(previous, live, placeholders, moreAbove, heightChange) {
   if (!previous.length) return live;
   const result = new Map(live.map(turn => [turn.id, turn]));
-  // The most recent turn can remain mounted far below the visible group.
-  // Preserve the unseen turns between two such anchors as well as the ends.
+  const cached = new Map(previous.map(turn => [turn.id, turn]));
+  for (const { id, top, bottom } of placeholders) {
+    if (cached.has(id) && !result.has(id)) result.set(id, unloaded(cached.get(id), top, bottom));
+  }
+  const current = [...result.values()].sort((a, b) => a.top - b.top);
+  const positions = new Map(current.map((turn, i) => [turn.id, i]));
+  const first = current[0];
+  const hasPlaceholder = (top, bottom) => placeholders.some(slot => slot.top < bottom && slot.bottom > top);
+
+  // Retain cached turns only in gaps between consecutive current anchors.
+  // A new mounted turn between two anchors can replace the old sequence.
   let start = 0;
   for (let i = 0; i <= previous.length; i++) {
-    const next = i < previous.length ? result.get(previous[i].id) : null;
+    const next = result.get(previous[i]?.id);
     if (!next && i !== previous.length) continue;
-    const preceding = previous[start - 1];
-    const prior = preceding && result.get(preceding.id);
-    if (i > start) {
-      const oldStart = preceding ? preceding.bottom : previous[start].top;
-      const oldEnd = next ? previous[i].top : previous[i - 1].bottom;
-      const shift = next ? next.top - previous[i].top : prior ? prior.bottom - preceding.bottom : 0;
-      const newStart = prior ? prior.bottom : oldStart + shift;
-      const newEnd = next ? next.top : oldEnd + shift;
-      const factor = (newEnd - newStart) / Math.max(1, oldEnd - oldStart);
-      for (let j = start; j < i; j++) {
-        const old = previous[j];
-        if (!prior && !next) {
-          result.set(old.id, unloaded(old, old.top >= live[0].top ? heightChange : 0));
-          continue;
-        }
-        const top = newStart + (old.top - oldStart) * factor;
-        const item = unloaded(old, top - old.top);
-        item.bottom = top + (old.bottom - old.top) * factor;
-        for (const e of item.items) e.offset = top + (e.offset - top) * factor;
-        result.set(old.id, item);
-      }
-    }
+    const from = start;
     start = i + 1;
+    if (i === from) continue;
+    const preceding = previous[from - 1];
+    const prior = result.get(preceding?.id);
+    if (!prior && !next) {
+      // A new sequence at the top can reuse the same transcript element.
+      if (first?.top <= turnGap && previous[0].top <= turnGap) continue;
+      for (const old of previous) {
+        const shift = first && old.top >= first.top ? heightChange : 0;
+        const top = old.top + shift;
+        const bottom = old.bottom + shift;
+        if (hasPlaceholder(top, bottom) || (bottom <= first?.top && (moreAbove || first.top > turnGap))) {
+          result.set(old.id, unloaded(old, top, bottom));
+        }
+      }
+      continue;
+    }
+    const left = prior ? positions.get(prior.id) : -1;
+    const right = next ? positions.get(next.id) : current.length;
+    if (right !== left + 1) continue;
+
+    const oldStart = preceding ? preceding.bottom : previous[from].top;
+    const oldEnd = next ? previous[i].top : previous[i - 1].bottom;
+    const shift = next ? next.top - previous[i].top : prior.bottom - preceding.bottom;
+    const newStart = prior ? prior.bottom : Math.max(0, oldStart + shift);
+    let newEnd = next?.top;
+    if (next) {
+      const gapStart = prior?.bottom ?? 0;
+      if (newEnd - gapStart <= turnGap && (prior || !moreAbove) && !hasPlaceholder(gapStart, newEnd)) continue;
+    } else {
+      // The container can be taller than the last turn because of viewport padding.
+      const tail = placeholders.reduce((end, slot) => Math.max(end, slot.bottom), newStart);
+      newEnd = Math.min(tail, oldEnd + shift);
+    }
+    if (newEnd <= newStart) continue;
+    const scale = (newEnd - newStart) / Math.max(1, oldEnd - oldStart);
+    for (let j = from; j < i; j++) {
+      const old = previous[j];
+      const top = newStart + (old.top - oldStart) * scale;
+      const bottom = newStart + (old.bottom - oldStart) * scale;
+      result.set(old.id, unloaded(old, top, bottom));
+    }
   }
   return [...result.values()].sort((a, b) => a.top - b.top);
 }
@@ -351,6 +401,7 @@ class Directory {
     this.entries = [];
     this.questionCount = 0;
     this.turns = [];
+    this.placeholders = [];
     this.folded = new Set();
     this.height = 0;
     this.width = 0;
@@ -385,12 +436,13 @@ class Directory {
       let dirty = false;
       for (const record of records) {
         const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-        if (!target || target.closest('svg, pre, code, canvas, math')) continue;
+        if (!target || target.closest('svg, pre, canvas, math')) continue;
         const labelsChanged = target.closest(indexEntries);
+        if (!labelsChanged && target.closest('code')) continue;
         const structureChanged = record.type === 'childList' &&
           [record.addedNodes, record.removedNodes].some(nodes => Array.from(nodes).some(node => {
             if (node.nodeType !== 1) return false;
-            const selector = `${indexEntries}, ${turnBlocks}, [role="status"]`;
+            const selector = `${indexEntries}, ${turnBlocks}, ${turnContent}, [role="status"]`;
             return node.matches(selector) || node.querySelector(selector);
           }));
         if (record.type !== 'attributes' && !labelsChanged && !structureChanged) continue;
@@ -468,7 +520,8 @@ class Directory {
       this.resize.observe(this.content);
       this.transcript.observe(this.content, {
         subtree: true, childList: true, characterData: true, attributes: true,
-        attributeFilter: ['data-turn-key', 'aria-hidden', 'hidden'],
+        attributeFilter: ['data-turn-key', 'data-message-id', 'data-virtualized-turn',
+          'data-virtualized-turn-content', 'aria-hidden', 'hidden'],
       });
       this.scheduleIndex(0);
     } else {
@@ -479,6 +532,7 @@ class Directory {
       clearTimeout(this.followTimer);
       this.followTimer = 0;
       this.indexCache = new WeakMap();
+      this.keyboardSelection = false;
       // Release all references to messages that might later be virtualized.
       for (const e of this.entries) e.targetRef = null;
       this.entryOffsets = this.promptOffsets = [];
@@ -546,12 +600,16 @@ class Directory {
     this.search.setAttribute('aria-label', this.search.placeholder);
     this.search.autocomplete = 'off';
     this.search.spellcheck = false;
-    this.search.addEventListener('input', () => this.render());
+    this.search.addEventListener('input', () => {
+      this.keyboardSelection = false;
+      this.render();
+    });
+    this.search.addEventListener('blur', () => { this.keyboardSelection = false; });
     const field = element('div', 'nav-search');
     field.append(symbol('search'), this.search);
     this.list = element('div', 'nav-items');
     this.list.setAttribute('role', 'list');
-    this.directoryList = new DirectoryList(this.list, row => this.makeRow(row), this.signal);
+    this.directoryList = new DirectoryList(this.list, (entry, row) => this.makeRow(entry, row), this.signal);
     const appearance = directoryAppearance(this.panel, this.signal, scale => this.directoryList.resizeText(scale));
     head.append(element('span', 'nav-title', '对话目录'), appearance.button,
       button('定位当前阅读位置', () => this.locate(), 'locate'),
@@ -567,6 +625,7 @@ class Directory {
       if (event.isComposing) return;
       if (event.key === 'Escape') {
         if (!appearance.close()) {
+          this.keyboardSelection = false;
           if (this.search.value) {
             this.search.value = '';
             this.render();
@@ -663,12 +722,22 @@ class Directory {
       if (bounds.right <= left || bounds.left >= left + width || bounds.top > stage.top + 100) continue;
       top = Math.max(top, bounds.bottom + 9);
     }
+    const footer = this.floating && left >= stage.left
+      ? this.scroller.querySelector('[class*="footer-"]') : null;
+    const paneBottom = Math.min(stage.bottom, window.innerHeight);
+    let bottom = isShown(footer) ? Math.min(paneBottom, rect(footer).top) : paneBottom;
+    const popupHeight = 220;
+    if (this.floating && bottom - top - 15 < popupHeight) {
+      bottom = paneBottom;
+      // A short stacked pane can use the composer area or the full window.
+      if (bottom - top - 15 < popupHeight) {
+        bottom = window.innerHeight;
+        top = Math.max(8, Math.min(top, bottom - popupHeight - 15));
+      }
+    }
     pixels(this.panel, 'left', Math.max(4, left));
     pixels(this.panel, 'width', width);
     pixels(this.panel, 'top', top);
-    const footer = this.floating && left >= stage.left
-      ? this.scroller.querySelector('[class*="footer-"]') : null;
-    const bottom = this.floating && left >= stage.left && footer ? rect(footer).top : stage.bottom;
     pixels(this.panel, 'height', Math.max(0, bottom - top - 15));
     if (this.lastTop !== top || this.lastWidth !== width) {
       this.lastTop = top;
@@ -725,17 +794,23 @@ class Directory {
 
   index() {
     this.stopIndex();
+    if (this.route !== window.location.pathname) {
+      scheduleInspection();
+      return;
+    }
     const body = rect(this.content);
     if (!body.width) return;
     const blocks = [...this.content.querySelectorAll('[data-virtualized-turn]')];
     if (!blocks.length) blocks.push(...this.content.querySelectorAll('[data-turn-key]'));
     if (!blocks.length) blocks.push(this.content);
     const live = [];
+    const placeholders = [];
     for (const [i, block] of blocks.entries()) {
       if (!isShown(block)) continue;
       const keyNode = block.matches('[data-turn-key]') ? block : block.querySelector('[data-turn-key]');
-      const key = keyNode?.getAttribute('data-turn-key') ||
-        block.querySelector('[data-message-id]')?.getAttribute('data-message-id') || 'item-' + i;
+      const stableKey = keyNode?.getAttribute('data-turn-key') ||
+        block.querySelector('[data-message-id]')?.getAttribute('data-message-id');
+      const key = stableKey || 'item-' + i;
       const bounds = rect(block);
       const cached = this.indexCache.get(block);
       let turn;
@@ -748,17 +823,21 @@ class Directory {
         turn = collectTurn(block, body.top, key, bounds);
       }
       this.indexCache.set(block, { width: bounds.width, height: bounds.height, turn });
-      if (turn.items.length) live.push(turn);
+      if (!turn.items.length && bounds.height > 0 && block.matches('[data-virtualized-turn]') &&
+          !block.querySelector('[data-message-id], img, video, audio, svg, canvas, math, pre') && !textOf(block)) {
+        placeholders.push({ id: stableKey, top: turn.top, bottom: turn.bottom });
+      } else live.push(turn);
     }
 
-    if (!live.length) return;
     live.sort((a, b) => a.top - b.top);
-    this.turns = mergeTurns(this.turns, live, body.height - this.height);
+    placeholders.sort((a, b) => a.top - b.top);
+    this.moreAbove = [...this.content.querySelectorAll('[role="status"]')].some(status =>
+      !status.closest(turnBlocks) && isShown(status) &&
+      (rect(status).top - body.top < 85 || /更早的消息|earlier messages|older messages/i.test(status.textContent)));
+    this.turns = mergeTurns(this.turns, live, placeholders, this.moreAbove, body.height - this.height);
+    this.placeholders = placeholders;
     this.width = body.width;
     this.height = body.height;
-    this.moreAbove = [...this.content.querySelectorAll('[role="status"]')].some(status =>
-      !status.closest('[data-virtualized-turn], [data-turn-key]') &&
-      (rect(status).top - body.top < 85 || /更早的消息|earlier messages|older messages/i.test(status.textContent)));
     const items = this.turns.flatMap(t => t.items);
     const changed = items.length !== this.entries.length ||
       items.some((entry, i) => {
@@ -777,7 +856,7 @@ class Directory {
       parents.push(item);
     }
     this.entries = items;
-    this.entryOffsets = items.filter(item => liveTarget(item)).sort((a, b) => a.offset - b.offset);
+    this.entryOffsets = items.filter(item => liveTarget(item, this.content)).sort((a, b) => a.offset - b.offset);
     this.promptOffsets = this.entryOffsets.filter(item => !item.level);
     const view = rect(this.scroller);
     const scrollTop = this.scroller.scrollTop;
@@ -786,6 +865,8 @@ class Directory {
     this.origin = view.top - body.top - scrollTop * this.scale;
     this.viewportHeight = view.height;
     this.byId = new Map(items.map(i => [i.id, i]));
+    if (!this.byId.has(this.anchorId)) this.anchorId = null;
+    for (const id of this.folded) if (!this.byId.has(id)) this.folded.delete(id);
     this.questionCount = number;
     this.gap = this.computeGap();
     if (changed || !this.list.firstChild) this.render();
@@ -798,14 +879,16 @@ class Directory {
   }
 
   computeGap() {
-    if (!this.turns.length) return null;
-    if (this.moreAbove || this.turns[0].top > 145) return 0;
+    if (this.moreAbove || this.turns[0]?.top > turnGap) return 0;
     for (let i = 1; i < this.turns.length; i++) {
       const previous = this.turns[i - 1];
-      if (this.turns[i].top - previous.bottom > 145) return previous.bottom + 110;
+      if (this.turns[i].top - previous.bottom > turnGap) return previous.bottom + 110;
     }
-    const end = this.turns.at(-1).bottom;
-    return this.height - end > 180 ? end + 110 : null;
+    const end = this.turns.at(-1)?.bottom ?? 0;
+    const pending = this.placeholders.find(slot => slot.bottom > end + 1);
+    if (!pending) return null;
+    const start = Math.max(end, pending.top);
+    return start + Math.min(110, (pending.bottom - start) / 2);
   }
 
   setView(view) {
@@ -814,6 +897,7 @@ class Directory {
     this.search.placeholder = view === 'all' ? '搜索提问或标题' : '搜索提问';
     this.search.setAttribute('aria-label', this.search.placeholder);
     this.search.value = '';
+    this.keyboardSelection = false;
     this.render();
     this.follow();
   }
@@ -832,46 +916,79 @@ class Directory {
       if (query ? !entry.label.toLocaleLowerCase().includes(query) : all && hidden.has(entry.id)) continue;
       rows.push({ ...entry, disclosed: entry.hasChildren && all && !query });
     }
+    this.list.querySelector('.nav-empty')?.remove();
     this.directoryList.setItems(rows);
     if (!rows.length) this.list.append(element('div', 'nav-empty', query ? '没有匹配项' : '暂无提问'));
     this.ids = rows.map(entry => entry.id);
     this.positions = this.directoryList.positions;
-    this.activeId = null;
-    this.mark(this.anchorId);
+    const preserve = (query || this.keyboardSelection) && this.positions.has(this.activeId);
+    if (!preserve) this.keyboardSelection = false;
+    this.mark(preserve ? this.activeId : this.anchorId, false);
   }
 
-  makeRow(entry) {
+  makeRow(entry, row = element('div', 'nav-row')) {
     const id = entry.id;
-    const row = element('div', 'nav-row');
-    row.setAttribute('role', 'listitem');
+    let go = row.querySelector('.nav-go');
+    if (!go) {
+      row.setAttribute('role', 'listitem');
+      go = button(entry.label, () => this.navigate(id), null, null, 'nav-go');
+      go.append(element('span', 'nav-text'));
+      row.append(go);
+    }
     row.classList.toggle('nav-question', !entry.level);
     row.classList.toggle('nav-sub', entry.level > 1);
     row.style.setProperty('--depth', Math.min(3, Math.max(0, entry.level - 1)));
+    let marker = go.previousElementSibling;
+    const markerClass = entry.disclosed ? 'nav-disclosure' : entry.level ? 'nav-dot' : '';
+    if (marker && (!markerClass || !marker.classList.contains(markerClass))) {
+      const restoreFocus = marker === row.ownerDocument.activeElement;
+      marker.remove();
+      if (restoreFocus) go.focus({ preventScroll: true });
+      marker = null;
+    }
     if (entry.disclosed) {
-      const toggle = button(this.folded.has(id) ? '展开下级' : '收起下级', () => {
-        const y = rect(row).top;
-        if (this.folded.has(id)) this.folded.delete(id);
-        else this.folded.add(id);
-        this.render();
-        const replacement = this.directoryList.row(id);
-        if (replacement) this.list.scrollTop += rect(replacement).top - y;
-      }, 'down', null, 'nav-disclosure');
-      toggle.setAttribute('aria-expanded', String(!this.folded.has(id)));
-      row.append(toggle);
-    } else if (entry.level) row.append(element('span', 'nav-dot'));
-    const go = button(entry.label, () => this.navigate(id), null, null, 'nav-go');
-    if (!entry.level) go.append(element('span', 'nav-number', '第 ' + entry.number + ' 问'));
-    go.append(element('span', 'nav-text', entry.label));
-    row.append(go);
+      const folded = this.folded.has(id);
+      const name = folded ? '展开下级' : '收起下级';
+      if (!marker) {
+        marker = button(name, () => {
+          if (this.folded.has(id)) this.folded.delete(id);
+          else this.folded.add(id);
+          this.render();
+        }, 'down', null, 'nav-disclosure');
+        go.before(marker);
+      }
+      if (marker.title !== name) {
+        marker.title = name;
+        marker.setAttribute('aria-label', name);
+      }
+      marker.setAttribute('aria-expanded', String(!folded));
+    } else if (markerClass && !marker) go.before(element('span', markerClass));
+    if (go.title !== entry.label) {
+      go.title = entry.label;
+      go.setAttribute('aria-label', entry.label);
+    }
+    const label = go.querySelector('.nav-text');
+    if (label.textContent !== entry.label) label.textContent = entry.label;
+    let number = go.querySelector('.nav-number');
+    if (entry.level) number?.remove();
+    else {
+      if (!number) {
+        number = element('span', 'nav-number');
+        go.prepend(number);
+      }
+      const text = '第 ' + entry.number + ' 问';
+      if (number.textContent !== text) number.textContent = text;
+    }
     return row;
   }
 
-  mark(id) {
+  mark(id, reveal = true) {
     while (id && !this.positions?.has(id)) id = this.byId?.get(id)?.parent;
     id ||= this.ids?.[0];
+    const changed = this.activeId !== id;
     this.activeId = id;
     this.directoryList.setActive(id);
-    this.reveal();
+    if (reveal || changed) this.reveal();
     this.updateStatus();
   }
 
@@ -903,17 +1020,19 @@ class Directory {
     } else this.clicked = null;
     if (!current || this.anchorId === current.id) return;
     this.anchorId = current.id;
-    if (!this.search.value.trim()) this.mark(current.id);
+    if (!this.search.value.trim() && !this.keyboardSelection) this.mark(current.id);
   }
 
   locate() {
     this.search.value = '';
+    this.keyboardSelection = false;
     let item = this.byId?.get(this.anchorId);
     while (item?.parent) {
       this.folded.delete(item.parent);
       item = this.byId.get(item.parent);
     }
     this.render();
+    this.reveal();
   }
 
   updateStatus() {
@@ -939,8 +1058,10 @@ class Directory {
   step(delta, preview = false) {
     const i = (this.positions?.get(this.activeId) ?? -1) + delta;
     if (i < 0 || i >= (this.ids?.length || 0)) return;
-    if (preview) this.mark(this.ids[i]);
-    else this.navigate(this.ids[i]);
+    if (preview) {
+      this.keyboardSelection = true;
+      this.mark(this.ids[i]);
+    } else this.navigate(this.ids[i]);
   }
 
   moveTo(offset) {
@@ -958,9 +1079,9 @@ class Directory {
   }
 
   async navigate(id, gap = 18) {
-    const initial = this.byId?.get(id);
-    if (!initial || this.filling) return;
+    if (!this.byId?.has(id) || this.filling) return;
     const job = ++this.job;
+    const current = () => this.job === job && !this.signal.aborted && this.route === window.location.pathname;
     this.navigating = true;
     this.mark(id);
     // Keep the selected target until navigation finishes in a floating rail.
@@ -968,9 +1089,10 @@ class Directory {
     // Paint the selection before a far seek can make Chromium lay out a new
     // reply. In a burst of requests, let only the latest selection seek.
     await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-    for (let i = 0; i < 42 && this.job === job && !this.signal.aborted; i++) {
-      const entry = this.byId.get(id) || initial;
-      const target = liveTarget(entry);
+    for (let i = 0; i < 42 && current(); i++) {
+      const entry = this.byId.get(id);
+      if (!entry) break;
+      const target = liveTarget(entry, this.content);
       if (target) {
         const distance = rect(target).top - rect(this.scroller).top - gap;
         if (Math.abs(distance) <= 2) break;
@@ -979,20 +1101,19 @@ class Directory {
         if (Math.abs(this.scroller.scrollTop - old) < 1) break;
       } else if (i % 4 === 0) this.moveTo(entry.offset - gap);
       await wait(i < 2 ? 90 : 180);
-      if (!target && !this.signal.aborted && this.job === job && !this.indexTimer && !this.idleIndex) {
+      if (!target && current() && !this.indexTimer && !this.idleIndex) {
         this.scheduleIndex(0);
       }
     }
-    if (this.job === job && !this.signal.aborted) {
+    if (current()) {
       this.navigating = false;
       this.follow();
-      if (liveTarget(this.byId.get(id))) {
+      if (liveTarget(this.byId.get(id), this.content)) {
         this.clicked = { id, scroll: this.scroller.scrollTop };
         this.anchorId = id;
         this.mark(id);
-      }
-      else this.notice('该段尚未加载，请补全目录后重试');
-      if (hideAfter) this.show(false);
+        if (hideAfter) this.show(false);
+      } else this.notice('该段尚未加载，请补全目录后重试');
     }
   }
 
@@ -1044,7 +1165,6 @@ class Directory {
 
 let directory;
 let pending = 0;
-let inspected = false;
 let inspectAgain = true;
 
 function sync() {
@@ -1053,7 +1173,8 @@ function sync() {
     directory?.watchIndex(false);
     return;
   }
-  if (directory && !inspectAgain && directory.content.isConnected && directory.header.isConnected) {
+  if (directory && !inspectAgain && directory.route === window.location.pathname &&
+      directory.content.isConnected && directory.header.isConnected) {
     directory.position();
     return;
   }
@@ -1065,7 +1186,8 @@ function sync() {
     updateRightControls(header, false);
   }
   if (directory && (!chat || directory.content !== chat.content || directory.stage !== chat.stage ||
-      directory.activePage !== chat.activePage || directory.threadId !== chat.threadId)) {
+      directory.activePage !== chat.activePage || directory.threadId !== chat.threadId ||
+      directory.route !== chat.route)) {
     directory.destroy(chat);
     directory = null;
   }
@@ -1144,6 +1266,7 @@ document.addEventListener('transitionend', event => {
 
 usePanes(scheduleInspection, message => directory?.notice(message));
 window.addEventListener('resize', schedule);
+window.navigation?.addEventListener('currententrychange', scheduleInspection);
 window.addEventListener('popstate', scheduleInspection);
 window.addEventListener('hashchange', scheduleInspection);
 schedule();

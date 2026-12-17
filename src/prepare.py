@@ -1,11 +1,15 @@
 """Prepare local ASAR overlays from the installed ChatGPT resources."""
 
+from contextlib import contextmanager
 from hashlib import sha256
+from html.parser import HTMLParser
 from pathlib import Path
 import fcntl
 import json
 import os
+import re
 import shutil
+import stat
 import struct
 import sys
 import tempfile
@@ -32,6 +36,8 @@ RENDERER_FILES = (
 ARCHIVES = ("app.asar", "webview.asar")
 ASAR_BLOCK_SIZE = 4 * 1024 * 1024
 NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
+CACHE_ARTIFACTS = (*ARCHIVES, *(f"runtime/{name}" for name in NATIVE_HELPERS))
+CACHE_VERSIONS = 3
 READING_ANCHOR_ASSET = "841092.457e822f90.js"
 READING_ANCHOR_DIGEST = "4bdf6d039fc4d909f1f579b8a88657ae3221a837cf6ab804d0a20db6c28aec36"
 READING_ANCHOR_ALLOWED = b'tN&&rx.current?.routeBookmark==null&&"browser"!==rb.dataset.threadReading'
@@ -57,6 +63,21 @@ DISPLAY_MATH_DIGEST = "99a73199556ceb188a2d53d288988acf3883435faac88661568b2810c
 DISPLAY_MATH_RENDER = b"n.default.renderToString(e,{...i(t),throwOnError:a})"
 MATH_SEARCH_ASSET = "317311.cfed706bc2.js"
 MATH_SEARCH_DIGEST = "ada0db269c508e17dbcfc1e8172ffa30f52fbe3fbefeb007af3115c720a8c362"
+# The observer still receives streaming mutations queued before or during expansion.
+MATH_SEARCH_HELPERS = (
+    b"const cpnMathChanges=new WeakMap;"
+    b"const cpnSameNodes=(nodes,saved)=>nodes.length===saved.length&&saved.every((node,i)=>node===nodes[i]);"
+    b"function cpnRememberMath(observer,element,signal,before){"
+    b"let changes=cpnMathChanges.get(observer);if(!changes)cpnMathChanges.set(observer,changes=new WeakMap);"
+    b"changes.set(element,{signal,before,after:Array.from(element.childNodes),expanded:false})}"
+    b"function cpnIsMathChange(observer,record){if(record.type!==\"childList\")return false;"
+    b"const changes=cpnMathChanges.get(observer),change=changes?.get(record.target);if(!change)return false;"
+    b"const{signal,before,after}=change,{addedNodes,removedNodes}=record;"
+    b"if(!change.expanded&&cpnSameNodes(removedNodes,before)&&cpnSameNodes(addedNodes,after)){"
+    b"change.expanded=true;return true}"
+    b"if(signal.aborted&&cpnSameNodes(removedNodes,after)&&cpnSameNodes(addedNodes,before)){"
+    b"changes.delete(record.target);return true}return false}\n"
+)
 MATH_SEARCH_PATCH = (
     (
         b"v=async(e,t,l)=>{let r=K.current;if(null==r||null==z)return;",
@@ -70,8 +91,14 @@ MATH_SEARCH_PATCH = (
         b'if(null==r||0===t.length||null==l&&!e.querySelector(".conversation-mathml"))return()=>t.map(()=>[]);'
         b'let{katex:o,mathOptions:i}=await Promise.all([n.e(990054),n.e(559373)]).then(()=>n("RlG8"));'
         b'if(cpnSignal.aborted)return()=>t.map(()=>[]);'
-        b'if(null==l){l=restoreKaTeXForSearch(o,e,r,i(null!=e.querySelector(".katex-display")));'
-        b'if(null==l)return()=>t.map(()=>[]);cpnObserver.takeRecords()}let u=m(l)',
+        b'if(null==l){const cpnBefore=Array.from(e.childNodes);'
+        b'l=restoreKaTeXForSearch(o,e,r,i(null!=e.querySelector(".katex-display")),cpnSignal);'
+        b'if(null==l)return()=>t.map(()=>[]);cpnRememberMath(cpnObserver,e,cpnSignal,cpnBefore)}let u=m(l)',
+    ),
+    (
+        b"r=new MutationObserver(t=>{for(let{target:l}of(c.m(t),r.takeRecords(),n?.abort(),t))",
+        b"r=new MutationObserver(t=>{t=t.filter(record=>!cpnIsMathChange(r,record));if(!t.length)return;"
+        b"for(let{target:l}of(c.m(t),r.takeRecords(),n?.abort(),t))",
     ),
 )
 CHAT_CHART_ASSET = "721120.294d28b665.js"
@@ -239,10 +266,18 @@ def read_header(source):
     if len(raw) != 16:
         raise ArchiveError("Incomplete ASAR header")
     marker, length, payload_length, json_length = struct.unpack("<IIII", raw)
-    if (marker != 4 or length > 64 * 1024 * 1024 or payload_length + 4 != length
-            or not 0 <= payload_length - json_length - 4 <= 3):
+    padding = -json_length % 4
+    if (marker != 4 or not 8 <= length <= 64 * 1024 * 1024 or length % 4
+            or payload_length + 4 != length or payload_length != 4 + json_length + padding):
         raise ArchiveError("Unsupported ASAR header")
-    return json.loads(source.read(json_length)), 8 + length
+    payload = source.read(json_length + padding)
+    if len(payload) != json_length + padding or payload[json_length:] != b"\0" * padding:
+        raise ArchiveError("Incomplete or invalid ASAR header payload")
+    try:
+        tree = json.loads(payload[:json_length])
+    except (UnicodeError, ValueError) as error:
+        raise ArchiveError("Invalid ASAR header JSON") from error
+    return tree, 8 + length
 
 
 def write_header(destination, tree):
@@ -253,13 +288,49 @@ def write_header(destination, tree):
 
 
 def read_entry(source, data_start, data_size, entry):
-    if entry.get("unpacked"):
+    if not isinstance(entry, dict) or entry.get("unpacked") or "files" in entry or "link" in entry:
         raise ArchiveError("Expected a packed ASAR member")
-    offset, size = int(entry["offset"]), int(entry["size"])
-    if offset < 0 or size < 0 or offset + size > data_size:
+    offset, size = entry.get("offset"), entry.get("size")
+    if not isinstance(offset, str) or not re.fullmatch(r"[0-9]{1,20}", offset) or type(size) is not int:
+        raise ArchiveError("Invalid packed ASAR member offset or size")
+    offset = int(offset)
+    if size < 0 or offset + size > data_size:
         raise ArchiveError("ASAR member is outside the packed data")
     source.seek(data_start + offset)
-    return source.read(size)
+    data = source.read(size)
+    if len(data) != size:
+        raise ArchiveError("Truncated packed ASAR member")
+    return data
+
+
+def directory_files(entry):
+    if not isinstance(entry, dict) or not isinstance(entry.get("files"), dict):
+        raise ArchiveError("Expected an ASAR directory")
+    return entry["files"]
+
+
+class BodyEndParser(HTMLParser):
+    CDATA_CONTENT_ELEMENTS = (*HTMLParser.CDATA_CONTENT_ELEMENTS, "textarea", "title")
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.ends = []
+
+    def handle_endtag(self, tag):
+        if tag == "body":
+            self.ends.append(self.getpos())
+
+
+def inject_html(page, include, name):
+    parser = BodyEndParser()
+    # Latin-1 preserves byte offsets, including when the page contains UTF-8.
+    parser.feed(page.decode("latin-1"))
+    parser.close()
+    if len(parser.ends) != 1:
+        raise ArchiveError(f"Unexpected ChatGPT page format: {name}")
+    line, column = parser.ends[0]
+    offset = sum(len(part) + 1 for part in page.split(b"\n", line - 1)[:-1]) + column
+    return page[:offset] + include + page[offset:]
 
 
 def build(source, destination, archive, assets):
@@ -292,14 +363,15 @@ def build(source, destination, archive, assets):
         length += len(data)
         additions.append(data)
 
-    root = tree["files"]
+    root = directory_files(tree)
     if archive == "app.asar":
-        package = json.loads(read_entry(source, start, size, root["package.json"]))
-        if package.get("main") != BOOTSTRAP or package.get("type") == "module":
+        package = json.loads(read_entry(source, start, size, root.get("package.json")))
+        if not isinstance(package, dict) or package.get("main") != BOOTSTRAP or package.get("type") == "module":
             raise ArchiveError("Unexpected ChatGPT desktop entry point")
-        bootstrap = root[".vite"]["files"]["build"]["files"]["early-bootstrap.js"]
-        if "offset" not in bootstrap:
-            raise ArchiveError("Missing packaged ChatGPT desktop entry point")
+        parent = tree
+        for part in BOOTSTRAP.split("/"):
+            parent = directory_files(parent).get(part)
+        read_entry(source, start, size, parent)
         for name, path in ELECTRON_ENTRIES:
             if name in root:
                 raise ArchiveError(f"ASAR member already exists: {name}")
@@ -307,8 +379,8 @@ def build(source, destination, archive, assets):
         package["main"] = MAIN_ENTRY
         register(root, "package.json", json.dumps(package, ensure_ascii=False).encode())
     elif archive == "webview.asar":
-        web = root["webview"]["files"]
-        web_assets = web["assets"]["files"]
+        web = directory_files(root.get("webview"))
+        web_assets = directory_files(web.get("assets"))
         if RENDERER_DIR in web_assets:
             raise ArchiveError(f"ASAR member already exists: {RENDERER_DIR}")
         injected = {}
@@ -316,11 +388,11 @@ def build(source, destination, archive, assets):
         for name in RENDERER_FILES:
             register(injected, name, assets[f"renderer/{name}"])
 
-        modules = web_assets.get("async", {}).get("files", {})
+        modules = directory_files(web_assets["async"]) if "async" in web_assets else {}
 
         def recognized_module(name, digest):
             entry = modules.get(name)
-            if not entry or entry.get("unpacked"):
+            if entry is None or isinstance(entry, dict) and entry.get("unpacked"):
                 return b""
             data = read_entry(source, start, size, entry)
             return data if sha256(data).hexdigest() == digest else b""
@@ -367,7 +439,7 @@ def build(source, destination, archive, assets):
             for marker, replacement in MATH_SEARCH_PATCH:
                 math_search = math_search.replace(marker, replacement, 1)
             search_import = b'import { restoreKaTeXForSearch } from "../chat-pane-navigator/conversation-math.js";\n'
-            register(modules, MATH_SEARCH_ASSET, search_import + math_search)
+            register(modules, MATH_SEARCH_ASSET, search_import + MATH_SEARCH_HELPERS + math_search)
 
         chart = recognized_module(CHAT_CHART_ASSET, CHAT_CHART_DIGEST)
         if chart.count(CHAT_CHART_ENTRY) == chart.count(CHAT_CHART_BOX_PROPS) == 1:
@@ -523,25 +595,176 @@ def build(source, destination, archive, assets):
         for name in ("index.html", "detached-window.html"):
             if name not in web and name == "detached-window.html":
                 continue
-            page = read_entry(source, start, size, web[name])
-            if page.count(b"</body>") != 1:
-                raise ArchiveError(f"Unexpected ChatGPT page format: {name}")
-            register(web, name, page.replace(b"</body>", include + b"</body>"))
+            page = read_entry(source, start, size, web.get(name))
+            register(web, name, inject_html(page, include, name))
     else:
         raise ArchiveError(f"Unexpected archive: {archive}")
 
     write_header(destination, tree)
     source.seek(start)
-    shutil.copyfileobj(source, destination, 4 * 1024 * 1024)
+    while size:
+        blob = source.read(min(size, ASAR_BLOCK_SIZE))
+        if not blob:
+            raise ArchiveError("Truncated ASAR packed data")
+        destination.write(blob)
+        size -= len(blob)
     for blob in additions:
         destination.write(blob)
+
+
+def private_status(path, entry_type, info=None):
+    if info is None:
+        info = path.lstat()
+    if not entry_type(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ArchiveError(f"Expected a private cache entry owned by the current user: {path}")
+    return info
+
+
+def open_cache_lock(cache_root):
+    descriptor = os.open(cache_root / "prepare.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    lock = os.fdopen(descriptor, "r")
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        lock.close()
+        raise ArchiveError(f"Expected a user-owned cache lock in {cache_root}")
+    if info.st_mode & 0o077:
+        os.fchmod(descriptor, 0o600)
+    return lock
+
+
+@contextmanager
+def cache_file(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        yield stream, private_status(path, stat.S_ISREG, os.fstat(descriptor))
+
+
+def artifact_record(path):
+    with cache_file(path) as (stream, info):
+        if not info.st_size:
+            raise ArchiveError(f"Empty cache artifact: {path}")
+        digest = sha256()
+        for block in iter(lambda: stream.read(ASAR_BLOCK_SIZE), b""):
+            digest.update(block)
+        if resource_identity(os.fstat(stream.fileno())) != resource_identity(info):
+            raise ArchiveError(f"Cache artifact changed during verification: {path}")
+    return {"size": info.st_size, "sha256": digest.hexdigest()}
+
+
+def valid_cache(target):
+    try:
+        private_status(target, stat.S_ISDIR)
+        runtime = target / "runtime"
+        private_status(runtime, stat.S_ISDIR)
+        if {file.name for file in runtime.iterdir()} != set(NATIVE_HELPERS):
+            return False
+        manifest_limit = 16 * 1024
+        with cache_file(target / "manifest.json") as (stream, info):
+            if info.st_size > manifest_limit:
+                return False
+            data = stream.read(manifest_limit + 1)
+            if len(data) != info.st_size:
+                return False
+            manifest = json.loads(data)
+        return isinstance(manifest, dict) and set(manifest) == set(CACHE_ARTIFACTS) and all(
+            manifest[name] == artifact_record(target / name) for name in CACHE_ARTIFACTS
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def mounted_cache_names(cache_root, proc=Path("/proc")):
+    """Find cache names in mount roots and mount points, including older launches."""
+    prefix = os.fsencode(cache_root) + b"/"
+    names = set()
+    readable = False
+    try:
+        processes = list(proc.iterdir())
+    except OSError:
+        return None
+    for process in processes:
+        if not process.name.isdecimal():
+            continue
+        try:
+            lines = (process / "mountinfo").read_bytes().split(b"\n")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError:
+            try:
+                if process.stat().st_uid == os.geteuid():
+                    return None
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+            except OSError:
+                return None
+            continue
+        readable = True
+        for line in lines:
+            for field in line.split(b" ", 5)[3:5]:
+                path = re.sub(rb"\\([0-3][0-7]{2})", lambda item: bytes([int(item[1], 8)]), field)
+                if path.startswith(prefix):
+                    names.add(os.fsdecode(path[len(prefix):].split(b"/", 1)[0]))
+    return names if readable else None
+
+
+@contextmanager
+def idle_cache(path, mounted):
+    if mounted is None or path.name in mounted:
+        yield False
+        return
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
+        yield True
+        return
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(descriptor)
+
+
+def prune_cache(cache_root, target):
+    builds, versions = [], []
+    for path in cache_root.iterdir():
+        if path == target:
+            continue
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            continue
+        if path.name.startswith(".build-"):
+            builds.append(path)
+        elif re.fullmatch(r"[0-9a-f]{64}", path.name):
+            versions.append((info.st_mtime_ns, path))
+    versions.sort(reverse=True)
+    candidates = builds + [path for _, path in versions[CACHE_VERSIONS - 1:]]
+    if not candidates:
+        return
+    mounted = mounted_cache_names(cache_root)
+    for path in candidates:
+        with idle_cache(path, mounted) as idle:
+            if idle:
+                shutil.rmtree(path)
+
+
+def resource_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def check_resources(system_resources, installed):
+    if any(resource_identity((system_resources / archive).stat()) != info for archive, info in installed.items()):
+        raise ArchiveError("ChatGPT resources changed during preparation")
 
 
 def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURCE):
     """Build both overlays in a temporary directory and publish them together."""
     if cache_root is None:
-        xdg_cache = os.environ.get("XDG_CACHE_HOME")
-        cache_root = (Path(xdg_cache) if xdg_cache else Path.home() / ".cache") / RENDERER_DIR
+        xdg_cache = Path(os.environ.get("XDG_CACHE_HOME", ""))
+        cache_root = (xdg_cache if xdg_cache.is_absolute() else Path.home() / ".cache") / RENDERER_DIR
     system_resources = Path(system_resources)
     cache_root = Path(cache_root)
     source_dir = Path(source_dir)
@@ -553,18 +776,23 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
     for name, data in sorted((assets | helpers).items()):
         version.update(name.encode())
         version.update(sha256(data).digest())
-    def identity(info):
-        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
-    cache_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (cache_root / "prepare.lock").open("a") as lock:
+    cache_root = cache_root.parent.resolve() / cache_root.name
+    try:
+        cache_root.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        pass
+    if stat.S_IMODE(private_status(cache_root, stat.S_ISDIR).st_mode) != 0o700:
+        raise ArchiveError(f"Expected a 0700 cache directory: {cache_root}")
+    with open_cache_lock(cache_root) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        installed = {archive: identity((system_resources / archive).stat()) for archive in ARCHIVES}
+        installed = {archive: resource_identity((system_resources / archive).stat()) for archive in ARCHIVES}
         for info in installed.values():
             version.update(str(info).encode())
         target = cache_root / version.hexdigest()
-        required = (*ARCHIVES, *(f"runtime/{name}" for name in NATIVE_HELPERS))
-        if all((target / name).is_file() and (target / name).stat().st_size > 0 for name in required):
+        prune_cache(cache_root, target)
+        if valid_cache(target):
+            check_resources(system_resources, installed)
             return target
         with tempfile.TemporaryDirectory(dir=cache_root, prefix=".build-") as temp:
             staging = Path(temp) / "resources"
@@ -572,7 +800,7 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
             for archive in ARCHIVES:
                 output = staging / archive
                 with (system_resources / archive).open("rb") as source, output.open("wb") as dest:
-                    if identity(os.fstat(source.fileno())) != installed[archive]:
+                    if resource_identity(os.fstat(source.fileno())) != installed[archive]:
                         raise ArchiveError("ChatGPT resources changed during preparation")
                     build(source, dest, archive, assets)
                     dest.flush()
@@ -586,17 +814,19 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
                 helper = runtime / name
                 helper.write_bytes(data)
                 helper.chmod(0o600)
-            if any(identity((system_resources / archive).stat()) != info for archive, info in installed.items()):
-                raise ArchiveError("ChatGPT resources changed during preparation")
-            stale = Path(temp) / "incomplete"
+            manifest = {name: artifact_record(staging / name) for name in CACHE_ARTIFACTS}
+            manifest_path = staging / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+            manifest_path.chmod(0o600)
+            check_resources(system_resources, installed)
             if target.exists() or target.is_symlink():
-                target.rename(stale)
-            try:
+                with idle_cache(target, mounted_cache_names(cache_root)) as idle:
+                    if not idle:
+                        raise ArchiveError(f"Cannot rebuild a cache directory while it may be mounted: {target}")
+                    target.rename(Path(temp) / "incomplete")
+                    staging.rename(target)
+            else:
                 staging.rename(target)
-            except OSError:
-                if stale.exists() or stale.is_symlink():
-                    stale.rename(target)
-                raise
     return target
 
 

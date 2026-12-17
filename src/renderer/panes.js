@@ -4,7 +4,8 @@ const channel = new BroadcastChannel('chat-pane-navigator-layout');
 const viewId = crypto.randomUUID();
 let parentId = '';
 let childId = '';
-let requested = false;
+let childPair = '';
+let opening = '';
 let directlyOpenedChat = null;
 let open = false;
 let axis = 'columns';
@@ -23,7 +24,6 @@ const slot = document.createElement('div');
 slot.id = 'secondary-chat-slot';
 slot.className = 'local-chat-ui';
 slot.setAttribute('role', 'region');
-slot.dataset.pair = viewId;
 slot.setAttribute('aria-label', '第二聊天区');
 slot.hidden = true;
 const separator = document.createElement('div');
@@ -78,6 +78,10 @@ function notifyWindow() {
   window.dispatchEvent(new Event('secondary-chat-layout'));
 }
 
+function requestWindow(action, detail) {
+  window.dispatchEvent(new CustomEvent('secondary-chat-' + action, { detail }));
+}
+
 function updateFocus(right) {
   const label = right ? '第二聊天区已选中' : '第二聊天区';
   if (open && slot.getAttribute('aria-label') !== label) {
@@ -104,15 +108,17 @@ function cancelPanePublish() {
 }
 
 function close() {
+  if (opening) requestWindow('cancel-open', opening);
+  opening = '';
   endDrag(false);
   if (choosing) setPicking(false);
   open = false;
-  requested = false;
   directlyOpenedChat = null;
   selectedChat = null;
   clearTimeout(timeout);
   // Keep the native child alive when folded, including its draft and reading position.
   if (childId) send('folded', childId);
+  else delete slot.dataset.pair;
   slot.setAttribute('data-folded', '');
   slot.setAttribute('aria-label', '分屏已收起');
   slot.dataset.selected = '0';
@@ -132,41 +138,104 @@ export function hasSecondaryChat() {
 }
 
 export function releaseSecondaryChat() {
-  if (childId) send('release', childId);
+  if (childId) requestWindow('release-request');
 }
 
-function forgetSecondaryChat(id) {
-  if (!childId || id !== childId) return false;
-  childId = '';
-  close();
-  return true;
-}
-
-window.addEventListener('secondary-chat-peer-closed', event => forgetSecondaryChat(event.detail));
-window.addEventListener('secondary-chat-peer-failed', event => {
-  if (forgetSecondaryChat(event.detail)) announce('第二个聊天区已断开，可重新打开分屏');
+window.addEventListener('secondary-chat-paired', event => {
+  const { id, side, peer } = event.detail;
+  if (side === 'child' && !parentId && !open) {
+    childPair = id;
+    parentId = peer;
+    document.documentElement.dataset.localChatChild = parentId;
+    requestWindow('accept-pair', id);
+    showRightList(false);
+  } else if (side === 'host' && opening === id && open && !childId) {
+    childId = peer;
+    opening = '';
+    clearTimeout(timeout);
+    slot.textContent = '';
+    requestWindow('accept-pair', id);
+    notifyWindow();
+    // A newer selection can arrive while the first window is loading.
+    if (selectedChat === directlyOpenedChat) selectedChat = null;
+    directlyOpenedChat = null;
+    deliverSelection();
+  }
+});
+window.addEventListener('secondary-chat-pair-ended', event => {
+  const { id, reason } = event.detail;
+  if (childPair === id) {
+    childPair = parentId = '';
+    ++selectionSerial;
+    guide.hidden = true;
+    chooseButton(false);
+    if (controls) controls.hidden = true;
+    for (const attr of ['data-local-chat-child', 'data-local-pane-folded', 'data-local-pick-chat']) {
+      document.documentElement.removeAttribute(attr);
+    }
+    onChange();
+  } else if (slot.dataset.pair === id) {
+    childId = '';
+    close();
+    if (reason === 'failed') announce('第二个聊天区已断开，可重新打开分屏');
+  }
+});
+window.addEventListener('secondary-chat-check-release', () => {
+  if (parentId) requestWindow('release-result', canReleaseChat());
+});
+window.addEventListener('secondary-chat-release-declined', () => {
+  announce('副窗仍有草稿、附件或正在生成的回复，已保留窗口');
 });
 
 function canReleaseChat() {
-  const active = node => !node.closest('[hidden], [inert], [data-app-shell-active-page="false"]');
+  const inChat = node => node.closest('[data-app-shell-active-page="false"]') ||
+    !node.closest('[hidden], [inert]');
   const composer = ':is([data-pip-obstacle="thread-footer"], [data-composer-input])';
   const editors = document.querySelectorAll(
     `${composer} :is([contenteditable="true"], textarea:not([readonly])), ` +
     `[data-composer-input]:is([contenteditable="true"], textarea:not([readonly])), ` +
     'textarea[data-pending-input-initialized]');
-  if (Array.from(editors).some(editor => active(editor) &&
+  if (Array.from(editors).some(editor => inChat(editor) &&
       (editor.value ?? editor.textContent).trim())) return false;
   const attachments = document.querySelectorAll('[data-composer-attachments-row]');
-  if (Array.from(attachments).some(row => active(row) && row.childElementCount)) return false;
+  if (Array.from(attachments).some(row => inChat(row) && row.childElementCount)) return false;
   const buttons = document.querySelectorAll(`${composer} button[aria-label]`);
-  return !Array.from(buttons).some(button => active(button) &&
-    /^(停止(生成|回复|回答|响应|听写|录音)?|Stop( generating| generation| response| streaming| dictation| recording)?)$/i.test(button.getAttribute('aria-label')));
+  return !Array.from(buttons).some(button => inChat(button) &&
+    /^(停止(生成|產生|回复|回覆|回答|响应|響應|听写|聽寫|录音|錄音)?|Stop( generating| generation| response| streaming| dictation| recording)?)$/i.test(button.getAttribute('aria-label')));
+}
+
+function openDirectly(openConversation, id) {
+  if (!openConversation) return false;
+  // The desktop AppView RPC carries the initial route through to the new
+  // window. Tag only the native open call issued by this conversation action.
+  const port = MessagePort.prototype;
+  const post = port.postMessage;
+  let tagged = false;
+  port.postMessage = function (message, ...args) {
+    const call = Array.isArray(message) && message[0] === 'push' && message[1];
+    const params = call?.[3]?.[0];
+    const path = params?.[0]?.path;
+    if (!tagged && call?.[0] === 'pipeline' && call[2]?.at(-1) === 'openInNewWindow' &&
+        typeof path === 'string' && /^\/(?!\/)/.test(path)) {
+      const route = new URL('app://-' + path);
+      route.searchParams.set('chat-pane-request', id);
+      const options = { ...params[0], path: route.pathname + route.search + route.hash };
+      message = ['push', [...call.slice(0, 3), [[options]]]];
+      tagged = true;
+    }
+    return post.call(this, message, ...args);
+  };
+  try {
+    return openConversation() === true && tagged;
+  } finally {
+    port.postMessage = post;
+  }
 }
 
 // Activate the desktop's own File > New Window command. Restrict the lookup
 // to native menu items, never links or buttons inside the conversation.
-async function openSecondWindow(sequence) {
-  const current = () => requested && open && sequence === openingSequence;
+async function openSecondWindow(id) {
+  const current = () => open && opening === id;
   while (current()) {
     const trigger = document.getElementById('application-menu-trigger-file-menu');
     if (document.hasFocus() && trigger) {
@@ -174,13 +243,18 @@ async function openSecondWindow(sequence) {
       for (let i = 0; i < 20 && current(); i++) {
         await new Promise(resolve => setTimeout(resolve, 35));
         if (!current()) return;
-        const action = [...document.querySelectorAll('#application-menu-content [role="menuitem"], #application-menu-content button')]
-          .find(item => !item.closest('main, #app-shell-sidebar, .local-chat-ui') &&
-            item.getClientRects().length &&
-            /^(新建窗口|New Window)(?:\s|Ctrl|⌘|$)/i.test(
-              (item.getAttribute('aria-label') || item.innerText || '').trim()));
+        const items = [...document.querySelectorAll('#application-menu-content [role="menuitem"], #application-menu-content button')]
+          .filter(item => !item.closest('main, #app-shell-sidebar, .local-chat-ui') &&
+            item.getClientRects().length && !item.hasAttribute('data-disabled') &&
+            item.getAttribute('aria-disabled') !== 'true');
+        const action = items.find(item => item.matches(
+          '#application-menu-item-new-window, [data-command-id="newWindow"], [data-command-id="new-window"]')) ??
+          items.find(item => /^(新建窗口|新增視窗|新建視窗|New Window)(?:\s|Ctrl|⌘|$)/i.test(
+            (item.getAttribute('aria-label') || item.innerText || '').trim()));
         if (action) {
-          action.click();
+          action.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape',
+            bubbles: true, cancelable: true }));
+          requestWindow('open-file', id);
           return;
         }
         if (i === 4 && trigger.getAttribute('aria-expanded') !== 'true') {
@@ -199,7 +273,6 @@ async function openSecondWindow(sequence) {
   }
 }
 
-let openingSequence = 0;
 export function setSplit(direction, chat = null, openConversation = null) {
   if (isRight()) {
     send('collapse', parentId);
@@ -220,25 +293,30 @@ export function setSplit(direction, chat = null, openConversation = null) {
     return false;
   }
   open = true;
-  requested = !childId;
   if (!slot.isConnected) document.body.append(slot, separator);
   slot.removeAttribute('data-folded');
   slot.setAttribute('aria-label', '第二聊天区');
   slot.textContent = childId ? '' : '正在打开第二个聊天区…';
   slot.hidden = separator.hidden = false;
   let openedDirectly = false;
-  if (requested) {
-    const sequence = ++openingSequence;
+  if (!childId) {
+    const id = opening = crypto.randomUUID();
+    slot.dataset.pair = id;
+    if (!window.dispatchEvent(new CustomEvent('secondary-chat-open-request', { detail: id, cancelable: true }))) {
+      close();
+      announce('第二个聊天区未能打开，请重试');
+      return false;
+    }
     // The native context menu can open the chosen conversation directly.
     // This avoids loading a blank page and searching its sidebar on startup.
-    openedDirectly = openConversation?.() === true;
+    openedDirectly = openDirectly(openConversation, id);
     directlyOpenedChat = openedDirectly ? chat : null;
-    if (!openedDirectly) openSecondWindow(sequence);
+    if (!openedDirectly) openSecondWindow(id);
     // The native File menu can only service a request while its owner has
     // focus. Switching applications briefly must not discard the selection.
     let foregroundTicks = 0;
     const checkOpening = () => {
-      if (!requested || !open || sequence !== openingSequence) return;
+      if (!open || opening !== id) return;
       if (document.hasFocus()) foregroundTicks++;
       if (foregroundTicks >= 20) {
         close();
@@ -452,7 +530,7 @@ separator.addEventListener('pointerdown', event => {
 });
 separator.addEventListener('pointermove', event => {
   if (event.pointerId !== drag?.id) return;
-  if (!(event.buttons & 1)) return endDrag(true);
+  if (!(event.buttons & 1)) return endDrag(true, event);
   track(event);
   if (drag.moved && !previewFrame) previewFrame = requestAnimationFrame(renderDrag);
 });
@@ -506,15 +584,16 @@ function showRightList(visible) {
 }
 
 function setPicking(enabled) {
-  if (isRight() || !open || !childId) return;
+  if (enabled && (isRight() || !open || !childId)) return;
   choosing = enabled;
-  const sidebar = document.getElementById('app-shell-sidebar');
-  if (enabled && (!sidebar || sidebar.getBoundingClientRect().width < 90 ||
-                  sidebar.getBoundingClientRect().right < 80)) {
-    sidebarToggle(true);
+  if (enabled) {
+    const sidebar = document.getElementById('app-shell-sidebar');
+    if (!sidebar || sidebar.getBoundingClientRect().width < 90 || sidebar.getBoundingClientRect().right < 80) {
+      sidebarToggle(true);
+    }
   }
   document.documentElement.toggleAttribute('data-local-choosing', enabled);
-  send(enabled ? 'pick-on' : 'pick-off', childId);
+  if (childId) send(enabled ? 'pick-on' : 'pick-off', childId);
   if (enabled) announce('在左侧列表选择对话，按 Esc 取消');
 }
 
@@ -706,35 +785,23 @@ async function chooseConversation(selected) {
 
 channel.onmessage = event => {
   const { from, to, type, selection } = event.data || {};
-  if (!from || from === viewId || (to && to !== viewId)) return;
-  if (type === 'ready' && requested && open && !childId) {
-    childId = from;
-    requested = false;
-    clearTimeout(timeout);
-    slot.textContent = '';
-    send('embed', from);
-    // A newer selection can arrive while the first window is loading.
-    if (selectedChat === directlyOpenedChat) selectedChat = null;
-    directlyOpenedChat = null;
-    deliverSelection();
-  } else if (type === 'embed' && !parentId && !open) {
-    parentId = from;
-    document.documentElement.dataset.localChatViewId = viewId;
-    document.documentElement.dataset.localChatChild = parentId;
-    notifyWindow();
-    showRightList(false);
-  } else if ((type === 'pick-on' || type === 'pick-off') && parentId && from === parentId) {
+  if (!from || from === viewId || to !== viewId) return;
+  if ((type === 'pick-on' || type === 'pick-off') && parentId && from === parentId) {
     chooseButton(type === 'pick-on');
   } else if ((type === 'folded' || type === 'revealed') && parentId && from === parentId) {
-    document.documentElement.toggleAttribute('data-local-pane-folded', type === 'folded');
-    onChange();
+    const folded = type === 'folded';
+    document.documentElement.toggleAttribute('data-local-pane-folded', folded);
+    if (folded) {
+      ++selectionSerial;
+      guide.hidden = true;
+      chooseButton(false);
+      showRightList(false);
+    } else onChange();
   } else if (type === 'guide' && parentId && from === parentId) {
     childPreview(event.data.fraction, !!event.data.stacked);
-  } else if (type === 'choose' && parentId && from === parentId && selection) {
+  } else if (type === 'choose' && parentId && from === parentId && selection &&
+      !document.documentElement.hasAttribute('data-local-pane-folded')) {
     chooseConversation(selection);
-  } else if (type === 'release' && parentId && from === parentId) {
-    if (canReleaseChat()) window.dispatchEvent(new Event('secondary-chat-release'));
-    else send('release-declined', parentId);
   } else if (from === childId) {
     if (type === 'start-pick') setPicking(true);
     if (type === 'stop-pick') setPicking(false);
@@ -742,8 +809,6 @@ channel.onmessage = event => {
     if (type === 'focus') updateFocus(true);
     if (type === 'collapse') close();
     if (type === 'not-found') announce('第二栏暂未加载该会话，可在“选择对话”中打开');
-    if (type === 'release-declined') announce('副窗仍有草稿、附件或正在生成的回复，已保留窗口');
-    if (type === 'closed') forgetSecondaryChat(from);
   }
 };
 document.addEventListener('pointerdown', event => {
@@ -779,8 +844,5 @@ document.addEventListener('click', event => {
     setTimeout(() => showRightList(false), 120);
   }
 }, true);
-window.addEventListener('pagehide', () => {
-  if (parentId) send('closed', parentId);
-  channel.close();
-});
-send('ready');
+window.addEventListener('pagehide', () => channel.close());
+requestWindow('view-ready', viewId);

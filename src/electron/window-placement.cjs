@@ -1,6 +1,7 @@
 'use strict';
 
-const { readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const { closeSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 
 function restoreBounds(saved, area) {
@@ -21,32 +22,33 @@ function rememberPrimary(app, screen, profile) {
   const file = path.join(profile, 'navigator-primary-window.json');
   let primary = null;
   let restored = false;
+  const eligible = new Set();
   const tracked = new WeakSet();
   const persist = () => {
     if (!primary || primary.isDestroyed()) return;
     const bounds = primary.getNormalBounds();
-    const temp = file + '.' + process.pid + '.tmp';
+    const temp = `${file}.${randomUUID()}.tmp`;
+    let created = false;
     try {
-      writeFileSync(temp, JSON.stringify({ bounds, maximized: primary.isMaximized() }),
-        { mode: 0o600, flag: 'wx' });
+      const fd = openSync(temp, 'wx', 0o600);
+      created = true;
+      try {
+        writeFileSync(fd, JSON.stringify({ bounds, maximized: primary.isMaximized() }));
+      } finally {
+        closeSync(fd);
+      }
       renameSync(temp, file);
     } catch {
       // Window placement is auxiliary to opening the app.
+      if (created) {
+        try { unlinkSync(temp); } catch {}
+      }
     }
   };
-  const track = win => {
-    if (primary === win) return;
+  const select = win => {
+    if (win === primary) return;
     primary = win;
-    if (!tracked.has(win)) {
-      tracked.add(win);
-      win.on('close', () => {
-        if (primary === win) persist();
-      });
-      win.once('closed', () => {
-        if (primary === win) primary = null;
-      });
-    }
-    if (restored) return;
+    if (!win || restored) return;
     const restore = () => {
       if (win.isDestroyed() || primary !== win || restored) return;
       restored = true;
@@ -66,8 +68,25 @@ function rememberPrimary(app, screen, profile) {
     if (win.isVisible()) restore();
     else win.once('show', restore);
   };
+  const untrack = win => {
+    eligible.delete(win);
+    if (primary === win) select([...eligible].reverse().find(window => !window.isDestroyed()) ?? null);
+  };
+  const track = (win, prefer = true) => {
+    if (win.isDestroyed()) return;
+    if (prefer) eligible.delete(win);
+    eligible.add(win);
+    if (!tracked.has(win)) {
+      tracked.add(win);
+      win.on('close', () => {
+        if (primary === win) persist();
+      });
+      win.once('closed', () => untrack(win));
+    }
+    if (!primary || prefer) select(win);
+  };
   app.once('before-quit', persist);
-  return { track, hasPrimary: () => primary !== null };
+  return { track, untrack, hasPrimary: () => primary !== null };
 }
 
 module.exports = { rememberPrimary, restoreBounds };

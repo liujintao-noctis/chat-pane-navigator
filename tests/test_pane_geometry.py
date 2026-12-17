@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pane_geometry import bounds, decode, surface_size
+from pane_geometry import GeometryFrames, MAX_FRAME_BYTES, bounds, decode, surface_size
 
 
 class PaneGeometryTests(unittest.TestCase):
@@ -24,9 +24,33 @@ class PaneGeometryTests(unittest.TestCase):
             self.assertIsNone(bounds((2560, 1463), shape))
         self.assertIsNone(surface_size(None))
 
+    def test_odd_native_edges_at_integer_scale(self):
+        for scale, size in ((2, (1601, 1203)), (3, (2401, 1829)), (4, (3203, 2409))):
+            for shape in ([.49, .91, .09, 0, 1], [.83, .49, .09, 1, 1]):
+                with self.subTest(scale=scale, size=size, shape=shape):
+                    left, top, width, height, inset = bounds(size, shape, scale)
+                    self.assertEqual((left + width, top + height), size)
+                    self.assertEqual(inset, round(size[1] * .09))
+            self.assertIsNone(bounds(size, [.07, .5, 0, 0, 1], scale))
+
     def test_decode_validates_message_shape(self):
         self.assertEqual([0.5, 0.4, 0.1, 0, 1], decode(b"[0.5,0.4,0.1,0,1]"))
         for message in (b"null", b"[]", b"[0.5, 0.4, 0.1, 1, true]",
                         b"[NaN,0.4,0.1,1,1]", b"[2,0.4,0.1,1,1]"):
             with self.subTest(message=message), self.assertRaises(ValueError):
                 decode(message)
+
+    def test_latest_valid_frame_survives_bad_json_and_invalid_utf8(self):
+        frames = GeometryFrames()
+        self.assertIsNone(frames.feed(b'[0.5,'))
+        self.assertEqual([.7, .8, 0, 1, 1], frames.feed(
+            b'0.4,0,0,1]\n{broken\n\xff\n[0.7,0.8,0,1,1]\n[false]\n'))
+
+    def test_oversized_frame_discards_its_tail_and_recovers_at_newline(self):
+        frames = GeometryFrames()
+        self.assertIsNone(frames.feed(b' ' * MAX_FRAME_BYTES))
+        self.assertIsNone(frames.feed(b' ' * MAX_FRAME_BYTES))
+        self.assertEqual(b'', frames.buffer)
+        self.assertIsNone(frames.feed(b'[1,1,0,0,1]\n'))
+        self.assertEqual([.5, .8, 0, 0, 1], frames.feed(
+            b' ' * (MAX_FRAME_BYTES + 1) + b'\n[0.5,0.8,0,0,1]\n'))
