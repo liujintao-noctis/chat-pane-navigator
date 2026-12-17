@@ -359,10 +359,11 @@ class Directory {
     this.job = 0;
     this.popup = false;
     this.mobile = false;
+    this.watching = false;
     this.filling = false;
     this.moreAbove = false;
     this.clicked = null;
-    this.buildPanel();
+    this.buildTools();
     this.stage.setAttribute('data-local-chat-stage', '');
     this.stage.toggleAttribute('data-chat-wide', preferences.wide);
     if (priorStage && !isSplit() && preferences.docked && priorStage.windowWidth === window.innerWidth) {
@@ -437,7 +438,7 @@ class Directory {
     }, { signal: this.signal });
 
     document.addEventListener('pointerdown', event => {
-      if (this.floating && this.popup && !this.panel.contains(event.target) &&
+      if (this.floating && this.popup && !this.panel?.contains(event.target) &&
           !this.tools.contains(event.target)) this.show(false);
     }, { capture: true, signal: this.signal });
     this.position();
@@ -500,7 +501,7 @@ class Directory {
     cancelAnimationFrame(this.revealFrame);
     clearTimeout(this.toastTimer);
     this.tools.remove();
-    this.panel.remove();
+    this.panel?.remove();
     this.toast.remove();
     if (this.splitButton === menuOwner) closeMenu();
     if (this.stage !== next?.stage) {
@@ -512,12 +513,12 @@ class Directory {
     this.titleArea?.removeAttribute('data-local-chat-caption');
   }
 
-  buildPanel() {
+  buildTools() {
     this.tools = element('div', 'local-chat-ui');
     this.tools.id = 'secondary-chat-tools';
     this.tools.setAttribute('role', 'toolbar');
     this.tools.setAttribute('aria-label', 'Chat Pane Navigator 聊天布局');
-    this.openButton = button('显示或收起目录', () => this.show(this.panel.hidden), 'list', '目录');
+    this.openButton = button('显示或收起目录', () => this.show(!this.panel || this.panel.hidden), 'list', '目录');
     this.widthButton = button('切换全宽与标准宽度', () => this.toggleWidth(), 'expand', '全宽');
     this.splitButton = splitToggle();
     this.tools.append(this.openButton, this.widthButton, this.splitButton);
@@ -525,6 +526,10 @@ class Directory {
     this.toast.id = 'secondary-chat-toast';
     this.toast.setAttribute('role', 'status');
     this.toast.hidden = true;
+    document.body.append(this.tools, this.toast);
+  }
+
+  buildPanel() {
     this.panel = element('aside', 'local-chat-ui');
     this.panel.id = 'secondary-chat-directory';
     this.panel.setAttribute('aria-label', '对话目录');
@@ -571,7 +576,7 @@ class Directory {
       event.preventDefault();
       event.stopPropagation();
     });
-    document.body.append(this.tools, this.panel, this.toast);
+    this.toast.before(this.panel);
   }
 
   position() {
@@ -623,9 +628,12 @@ class Directory {
     this.floating = stage.width < 675 || stage.height < 310;
     if (!this.mobile) this.popup = false;
     const shown = this.mobile ? this.popup : preferences.docked;
-    if (this.panel.hidden === shown) this.panel.hidden = !shown;
+    if (shown && !this.panel) this.buildPanel();
+    if (this.panel) {
+      if (this.panel.hidden === shown) this.panel.hidden = !shown;
+      this.panel.toggleAttribute('data-popup', this.floating);
+    }
     this.watchIndex(shown);
-    this.panel.toggleAttribute('data-popup', this.floating);
     pressed(this.openButton, shown);
     pressed(this.widthButton, preferences.wide);
     const sidebarRoom = stage.left >= 232 ? stage.left - 18 : 304;
@@ -854,7 +862,7 @@ class Directory {
   }
 
   reveal() {
-    if (this.panel.hidden || this.revealFrame) return;
+    if (!this.panel || this.panel.hidden || this.revealFrame) return;
     this.revealFrame = requestAnimationFrame(() => {
       this.revealFrame = 0;
       this.directoryList.reveal(this.activeId);
@@ -1076,7 +1084,7 @@ const changes = new MutationObserver(records => {
     if (directory && target === document.body &&
         [...record.addedNodes, ...record.removedNodes].every(node =>
           node.nodeType === 1 && node.id !== 'root')) {
-      if (!directory.panel.hidden) schedule();
+      if (directory.watching) schedule();
       continue;
     }
     scheduleInspection();
