@@ -399,18 +399,22 @@ class Directory {
       // ResizeObserver handles normal paragraph wrapping and image sizing.
       if (dirty) this.scheduleIndex();
     });
-    this.scroller.addEventListener('scroll', () => {
-      if (!this.watching || this.filling) return;
+    this.scroller.addEventListener('scroll', event => {
+      if (event.target !== this.scroller || !this.watching || this.filling) return;
       const now = performance.now();
       this.lastScroll = now;
       if (now < this.indexQuietUntil) this.indexQuietUntil = now + indexIdleAfterInputMs;
+      if (!this.entryOffsets.length) return;
+      // Sample before the transcript's scroll handlers schedule rendering.
+      // Reading from the timer can flush pending layout for the new turn.
+      this.followScrollTop = this.scroller.scrollTop;
       if (!this.followTimer) {
         this.followTimer = setTimeout(() => {
           this.followTimer = 0;
-          if (this.watching && !this.filling) this.follow();
+          if (this.watching && !this.filling) this.follow(this.followScrollTop);
         }, 45);
       }
-    }, { passive: true, signal: this.signal });
+    }, { capture: true, passive: true, signal: this.signal });
 
     // A real scroll gesture takes precedence over a pending jump or fill.
     // Leave the wheel and touch events on the browser's native scroll path.
@@ -754,15 +758,17 @@ class Directory {
     this.entryOffsets = items.filter(item => liveTarget(item)).sort((a, b) => a.offset - b.offset);
     this.promptOffsets = this.entryOffsets.filter(item => !item.level);
     const view = rect(this.scroller);
+    const scrollTop = this.scroller.scrollTop;
+    this.followScrollTop = scrollTop;
     this.scale = view.height / Math.max(1, this.scroller.offsetHeight);
-    this.origin = view.top - body.top - this.scroller.scrollTop * this.scale;
+    this.origin = view.top - body.top - scrollTop * this.scale;
     this.viewportHeight = view.height;
     this.byId = new Map(items.map(i => [i.id, i]));
     this.questionCount = number;
     this.gap = this.computeGap();
     if (changed || !this.list.firstChild) this.render();
     else this.updateStatus();
-    if (!this.filling) this.follow();
+    if (!this.filling) this.follow(scrollTop);
   }
 
   nextGap() {
@@ -855,9 +861,9 @@ class Directory {
     });
   }
 
-  follow() {
+  follow(scrollTop) {
     if (!this.watching || !this.entryOffsets.length) return;
-    const scrollTop = this.scroller.scrollTop;
+    scrollTop ??= this.scroller.scrollTop;
     const top = scrollTop * this.scale + this.origin;
     const prompts = this.view === 'questions';
     const position = top + (prompts ? this.viewportHeight * .47 : Math.min(155, this.viewportHeight * .2));
