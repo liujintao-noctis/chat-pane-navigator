@@ -397,6 +397,10 @@ html[data-local-chat-child][data-local-pick-chat] :is(aside.app-shell-left-panel
     pointer-events: none !important;
     opacity: 0 !important;
 }
+/* The embedded view hides its sidebar, so its surface starts at the pane edge. */
+html[data-local-chat-child] [data-app-shell-frame][data-app-shell-page-surface="true"] [data-app-shell-surface-backing] {
+    inset-inline-start: 0 !important;
+}
 html[data-local-choosing] #app-shell-sidebar .sidebar-item:hover {
     outline: 1px solid light-dark(#087454, #77ddbb);
     outline-offset: -2px;
