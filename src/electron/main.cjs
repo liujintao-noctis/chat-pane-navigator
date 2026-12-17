@@ -45,6 +45,17 @@ function wireWindows() {
   const sessions = new WeakSet();
   const pairs = new Map();
   const placement = rememberPrimary(app, screen, profile);
+
+  function finishPair(id, pair, notify = '') {
+    if (pairs.get(id) !== pair) return;
+    pairs.delete(id);
+    restorePaneThrottling(pair);
+    pair.worker?.stdin.end();
+    if (notify && pair.childViewId && pair.host && !pair.host.isDestroyed()) {
+      pair.host.webContents.send(peerClosedChannel, id, pair.childViewId, notify);
+    }
+  }
+
   app.on('browser-window-created', (_event, win) => {
     const wc = win.webContents;
     const session = wc.session;
@@ -65,19 +76,13 @@ function wireWindows() {
     // Only two local window frames may pair. The renderer supplies no XIDs,
     // file paths, command strings or content.
     let membership;
-    function leave(closed = false) {
+    function leave(notify = '') {
       if (!membership) return;
       const { id, pair } = membership;
       membership = undefined;
-      if (pairs.get(id) !== pair) return;
-      pairs.delete(id);
-      restorePaneThrottling(pair);
-      pair.worker?.stdin.end();
-      if (closed && pair.child === win && pair.host && !pair.host.isDestroyed()) {
-        pair.host.webContents.send(peerClosedChannel, id, pair.childViewId);
-      }
+      finishPair(id, pair, pair.child === win ? notify : '');
     }
-    win.once('closed', () => leave(true));
+    win.once('closed', () => leave('closed'));
     win.on('resize', () => {
       const pair = membership?.pair;
       if (pair && pairs.get(membership.id) === pair) holdPaneVisibilityDuringResize(pair, win);
@@ -88,9 +93,10 @@ function wireWindows() {
         if (pair?.host === win) restorePaneThrottling(pair);
       });
     }
-    wc.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
-      if (mainFrame && !sameDocument) leave();
+    wc.on('did-start-navigation', (details, _url, sameDocument, mainFrame) => {
+      if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? sameDocument)) leave('closed');
     });
+    wc.on('render-process-gone', () => leave('failed'));
     wc.ipc.on(channel, (event, id, side, shape) => {
       if (event.sender !== wc || !event.senderFrame || event.senderFrame !== wc.mainFrame ||
           !isViewId(id)) return;
@@ -108,6 +114,7 @@ function wireWindows() {
           !shape.every(x => Number.isFinite(x) && x >= 0 && x <= 1))) return;
       if (side === 'child' && !isViewId(shape)) return;
       if (membership && membership.id !== id) leave();
+      if (side === 'host' && !shape[4] && membership?.id === id && !pairs.has(id)) return;
       const pair = pairs.get(id) || {};
       if (pair[side] && pair[side] !== win) return;
       if (pair[side === 'host' ? 'child' : 'host'] === win) return;
@@ -129,7 +136,7 @@ function wireWindows() {
         const done = () => {
           if (pair.worker !== worker) return;
           pair.worker = null;
-          restorePaneThrottling(pair);
+          finishPair(id, pair, 'failed');
         };
         worker.once('exit', done);
         worker.once('error', done);

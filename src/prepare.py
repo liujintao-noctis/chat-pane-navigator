@@ -553,15 +553,18 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
     for name, data in sorted((assets | helpers).items()):
         version.update(name.encode())
         version.update(sha256(data).digest())
-    for archive in ARCHIVES:
-        info = (system_resources / archive).stat()
-        version.update(str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode())
-    target = cache_root / version.hexdigest()
+    def identity(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
     cache_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (cache_root / "prepare.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        installed = {archive: identity((system_resources / archive).stat()) for archive in ARCHIVES}
+        for info in installed.values():
+            version.update(str(info).encode())
+        target = cache_root / version.hexdigest()
         required = (*ARCHIVES, *(f"runtime/{name}" for name in NATIVE_HELPERS))
-        if all((target / name).is_file() for name in required):
+        if all((target / name).is_file() and (target / name).stat().st_size > 0 for name in required):
             return target
         with tempfile.TemporaryDirectory(dir=cache_root, prefix=".build-") as temp:
             staging = Path(temp) / "resources"
@@ -569,6 +572,8 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
             for archive in ARCHIVES:
                 output = staging / archive
                 with (system_resources / archive).open("rb") as source, output.open("wb") as dest:
+                    if identity(os.fstat(source.fileno())) != installed[archive]:
+                        raise ArchiveError("ChatGPT resources changed during preparation")
                     build(source, dest, archive, assets)
                     dest.flush()
                     os.fchmod(dest.fileno(), 0o600)
@@ -581,7 +586,17 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
                 helper = runtime / name
                 helper.write_bytes(data)
                 helper.chmod(0o600)
-            staging.rename(target)
+            if any(identity((system_resources / archive).stat()) != info for archive, info in installed.items()):
+                raise ArchiveError("ChatGPT resources changed during preparation")
+            stale = Path(temp) / "incomplete"
+            if target.exists() or target.is_symlink():
+                target.rename(stale)
+            try:
+                staging.rename(target)
+            except OSError:
+                if stale.exists() or stale.is_symlink():
+                    stale.rename(target)
+                raise
     return target
 
 

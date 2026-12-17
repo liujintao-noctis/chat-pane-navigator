@@ -581,6 +581,7 @@ class Directory {
       event.stopPropagation();
     });
     this.toast.before(this.panel);
+    this.render();
   }
 
   position() {
@@ -624,6 +625,11 @@ class Directory {
     pixels(this.tools, 'top', header.top + (header.height - toolsHeight) / 2);
     const title = nativeButtons.find(({ node, area }) => area.left < header.left + 110 &&
       area.width > 36 && (area.width > 68 || node === this.titleArea));
+    if (this.titleArea && title?.node !== this.titleArea) {
+      this.titleArea.removeAttribute('data-local-chat-caption');
+      this.titleArea.style.removeProperty('--local-chat-toolbar-space');
+      this.titleArea = null;
+    }
     if (title) {
       this.titleArea = title.node;
       title.node.toggleAttribute('data-local-chat-caption', true);
@@ -755,7 +761,10 @@ class Directory {
       (rect(status).top - body.top < 85 || /更早的消息|earlier messages|older messages/i.test(status.textContent)));
     const items = this.turns.flatMap(t => t.items);
     const changed = items.length !== this.entries.length ||
-      items.some((e, i) => e.id !== this.entries[i].id || e.label !== this.entries[i].label);
+      items.some((entry, i) => {
+        const previous = this.entries[i];
+        return entry.id !== previous.id || entry.label !== previous.label || entry.level !== previous.level;
+      });
     let number = 0;
     const parents = [];
     for (const item of items) {
@@ -992,6 +1001,7 @@ class Directory {
       this.cancelAutoScroll();
       return;
     }
+    if (this.nextGap() == null) return;
     this.cancelAutoScroll();
     const job = ++this.job;
     const anchor = this.byId.get(this.anchorId);
@@ -1022,9 +1032,12 @@ class Directory {
     if (this.signal.aborted || job !== this.job) return;
     this.filling = false;
     this.updateStatus();
-    if (anchor && this.byId.has(anchor.id)) await this.navigate(anchor.id, gap);
-    else this.moveTo(position);
-    if (this.signal.aborted) return;
+    if (anchor && this.byId.has(anchor.id)) {
+      const recovery = this.navigate(anchor.id, gap);
+      const recoveryJob = this.job;
+      await recovery;
+      if (this.signal.aborted || recoveryJob !== this.job) return;
+    } else this.moveTo(position);
     this.notice(this.nextGap() == null ? '目录已补全' : '已返回阅读位置，可继续补全');
   }
 }

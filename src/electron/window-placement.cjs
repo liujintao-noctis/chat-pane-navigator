@@ -21,6 +21,7 @@ function rememberPrimary(app, screen, profile) {
   const file = path.join(profile, 'navigator-primary-window.json');
   let primary = null;
   let restored = false;
+  const tracked = new WeakSet();
   const persist = () => {
     if (!primary || primary.isDestroyed()) return;
     const bounds = primary.getNormalBounds();
@@ -36,13 +37,19 @@ function rememberPrimary(app, screen, profile) {
   const track = win => {
     if (primary === win) return;
     primary = win;
-    win.once('close', () => {
-      if (primary === win) persist();
-    });
+    if (!tracked.has(win)) {
+      tracked.add(win);
+      win.on('close', () => {
+        if (primary === win) persist();
+      });
+      win.once('closed', () => {
+        if (primary === win) primary = null;
+      });
+    }
     if (restored) return;
-    restored = true;
     const restore = () => {
-      if (win.isDestroyed()) return;
+      if (win.isDestroyed() || primary !== win || restored) return;
+      restored = true;
       try {
         const last = JSON.parse(readFileSync(file, 'utf8'));
         if (!last.bounds) return;

@@ -90,6 +90,37 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(original, self.desktop.read_text())
         self.assertFalse(self.backup.exists())
 
+    def test_launcher_as_an_argument_or_prefix_does_not_make_entry_ours(self):
+        launcher = self.layout / "launch"
+        for command in (f"/usr/bin/echo {desktop_argument(launcher)}",
+                        f"/usr/bin/env {desktop_argument(str(launcher) + '-other')}"):
+            entry = f"[Desktop Entry]\nExec={command}\n"
+            with self.subTest(command=command):
+                write_entry(self.desktop, entry)
+                with self.assertRaises(InstallError):
+                    install(self.data)
+                self.assertEqual(entry, self.desktop.read_text())
+                self.assertFalse(self.layout.is_symlink())
+
+    def test_rollback_preserves_a_replacement_launcher(self):
+        self.legacy()
+        install(self.data)
+        unrelated = "[Desktop Entry]\nExec=/usr/bin/chatgpt\n"
+        write_entry(self.desktop, unrelated)
+        with self.assertRaises(InstallError):
+            rollback(self.data)
+        self.assertEqual(unrelated, self.desktop.read_text())
+        self.assertEqual(SOURCE, self.layout.resolve())
+        self.assertTrue((self.backup / "chat-layout").is_dir())
+
+    def test_launcher_with_escaped_characters_can_be_reinstalled_and_removed(self):
+        location = self.data / 'space " dollar $ backtick ` slash \\ percent %'
+        link, _ = install(location)
+        self.assertEqual((link, None), install(location))
+        (location / "applications" / DESKTOP_NAME).unlink()
+        self.assertEqual(link, rollback(location))
+        self.assertFalse(link.is_symlink())
+
     def test_launch_refuses_to_share_a_mismatched_profile(self):
         env = {"PATH": os.defpath, "XDG_DATA_HOME": str(self.data),
                "CODEX_ELECTRON_USER_DATA_PATH": str(self.profile / "desktop"),

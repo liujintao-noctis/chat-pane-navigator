@@ -41,4 +41,19 @@ test('only the tracked primary geometry is restored and saved', t => {
   app.emit('before-quit');
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')),
     { bounds: primary.getNormalBounds(), maximized: false });
+
+  primary.emit('closed');
+  assert.equal(manager.hasPrimary(), false);
+  const replacement = new EventEmitter();
+  Object.assign(replacement, {
+    isDestroyed: () => false,
+    isMaximized: () => false,
+    getNormalBounds: () => ({ ...area, width: 1000 }),
+  });
+  manager.track(replacement);
+  replacement.emit('close'); // The app may cancel this close.
+  replacement.getNormalBounds = () => ({ ...area, width: 1200 });
+  replacement.emit('close');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')),
+    { bounds: replacement.getNormalBounds(), maximized: false });
 });

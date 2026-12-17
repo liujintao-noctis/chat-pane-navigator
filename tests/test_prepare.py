@@ -110,6 +110,32 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(original, (first / "runtime" / helper.name).read_bytes())
         self.assertEqual(helper.read_bytes(), (second / "runtime" / helper.name).read_bytes())
 
+    def test_incomplete_cache_can_be_rebuilt_at_the_same_path(self):
+        cache = self.build()
+        (cache / "runtime" / "pane_geometry.py").unlink()
+        (cache / "webview.asar").write_bytes(b"")
+        self.assertEqual(cache, self.build())
+        self.assertEqual((self.source / "pane_geometry.py").read_bytes(),
+                         (cache / "runtime" / "pane_geometry.py").read_bytes())
+        page, _ = self.read(cache, "webview.asar", "webview/index.html")
+        self.assertIn(b"chat-pane-navigator.js", page)
+
+    def test_package_update_during_build_does_not_publish_a_mixed_cache(self):
+        build = prepare.build
+
+        def update_package(source, destination, archive, assets):
+            build(source, destination, archive, assets)
+            if archive == "app.asar":
+                replacement = self.system / "replacement"
+                replacement.write_bytes(self.stock["webview.asar"])
+                replacement.replace(self.system / "webview.asar")
+
+        with patch.object(prepare, "build", side_effect=update_package):
+            with self.assertRaisesRegex(prepare.ArchiveError, "resources changed"):
+                self.build()
+        self.assertEqual(["prepare.lock"], [path.name for path in self.cache.iterdir()])
+        self.assertTrue((self.build() / "webview.asar").is_file())
+
     def test_editor_font_patch_requires_matching_bundle(self):
         editor_path = f"webview/assets/async/{prepare.CODEMIRROR_ASSET}"
         original = b"function enter(){" + prepare.EDITOR_FONT_READY + b"}"

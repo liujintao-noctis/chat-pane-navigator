@@ -6,9 +6,10 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     ['/index.html', '/detached-window.html'].includes(location.pathname)) {
   const { ipcRenderer } = require('electron');
   const channel = 'chat-pane-navigator-geometry-v1';
-  ipcRenderer.on('chat-pane-navigator-peer-closed-v1', (_event, pair, childViewId) => {
+  ipcRenderer.on('chat-pane-navigator-peer-closed-v1', (_event, pair, childViewId, reason) => {
     if (document.getElementById('secondary-chat-slot')?.dataset.pair === pair) {
-      window.dispatchEvent(new CustomEvent('secondary-chat-peer-closed', { detail: childViewId }));
+      const type = reason === 'failed' ? 'secondary-chat-peer-failed' : 'secondary-chat-peer-closed';
+      window.dispatchEvent(new CustomEvent(type, { detail: childViewId }));
     }
   });
   window.addEventListener('secondary-chat-release', () => {

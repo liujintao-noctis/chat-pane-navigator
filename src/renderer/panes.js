@@ -136,18 +136,24 @@ export function releaseSecondaryChat() {
 }
 
 function forgetSecondaryChat(id) {
-  if (!childId || id !== childId) return;
-  close();
+  if (!childId || id !== childId) return false;
   childId = '';
+  close();
+  return true;
 }
 
 window.addEventListener('secondary-chat-peer-closed', event => forgetSecondaryChat(event.detail));
+window.addEventListener('secondary-chat-peer-failed', event => {
+  if (forgetSecondaryChat(event.detail)) announce('第二个聊天区已断开，可重新打开分屏');
+});
 
 function canReleaseChat() {
   const active = node => !node.closest('[hidden], [inert], [data-app-shell-active-page="false"]');
   const composer = ':is([data-pip-obstacle="thread-footer"], [data-composer-input])';
   const editors = document.querySelectorAll(
-    `${composer} :is([contenteditable="true"], textarea:not([readonly])), textarea[data-pending-input-initialized]`);
+    `${composer} :is([contenteditable="true"], textarea:not([readonly])), ` +
+    `[data-composer-input]:is([contenteditable="true"], textarea:not([readonly])), ` +
+    'textarea[data-pending-input-initialized]');
   if (Array.from(editors).some(editor => active(editor) &&
       (editor.value ?? editor.textContent).trim())) return false;
   const attachments = document.querySelectorAll('[data-composer-attachments-row]');
@@ -161,7 +167,7 @@ function canReleaseChat() {
 // to native menu items, never links or buttons inside the conversation.
 async function openSecondWindow(sequence) {
   const current = () => requested && open && sequence === openingSequence;
-  for (let attempt = 0; attempt < 80 && current(); attempt++) {
+  while (current()) {
     const trigger = document.getElementById('application-menu-trigger-file-menu');
     if (document.hasFocus() && trigger) {
       trigger.click();
@@ -222,16 +228,17 @@ export function setSplit(direction, chat = null, openConversation = null) {
   slot.hidden = separator.hidden = false;
   let openedDirectly = false;
   if (requested) {
+    const sequence = ++openingSequence;
     // The native context menu can open the chosen conversation directly.
     // This avoids loading a blank page and searching its sidebar on startup.
     openedDirectly = openConversation?.() === true;
     directlyOpenedChat = openedDirectly ? chat : null;
-    if (!openedDirectly) openSecondWindow(++openingSequence);
+    if (!openedDirectly) openSecondWindow(sequence);
     // The native File menu can only service a request while its owner has
     // focus. Switching applications briefly must not discard the selection.
     let foregroundTicks = 0;
     const checkOpening = () => {
-      if (!requested || !open) return;
+      if (!requested || !open || sequence !== openingSequence) return;
       if (document.hasFocus()) foregroundTicks++;
       if (foregroundTicks >= 20) {
         close();
@@ -677,11 +684,15 @@ async function chooseConversation(selected) {
         return;
       }
       if (searches > 5) {
-        scrollArea ||= [...sidebar.querySelectorAll('div,nav')].find(node =>
-          node.scrollHeight > node.clientHeight + 20 && ['auto', 'scroll'].includes(getComputedStyle(node).overflowY));
+        if (!scrollArea || !sidebar.contains(scrollArea)) {
+          scrollArea = [sidebar, ...sidebar.querySelectorAll('div,nav')].find(node =>
+            node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 20 &&
+            ['auto', 'scroll'].includes(getComputedStyle(node).overflowY));
+        }
         if (scrollArea && i % 2 === 0) {
-          const next = scrollArea.scrollTop + scrollArea.clientHeight * .82;
-          scrollArea.scrollTop = next >= scrollArea.scrollHeight ? 0 : next;
+          const end = scrollArea.scrollHeight - scrollArea.clientHeight;
+          scrollArea.scrollTop = scrollArea.scrollTop >= end - 1 ? 0 :
+            Math.min(end, scrollArea.scrollTop + scrollArea.clientHeight * .82);
         }
       }
     }

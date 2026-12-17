@@ -41,7 +41,7 @@ function loadBridge(overrides = {}) {
         const worker = new EventEmitter();
         worker.stdin = new EventEmitter();
         worker.stdin.writable = true;
-        const request = { program, args: Array.from(args), messages: [], ended: false };
+        const request = { program, args: Array.from(args), messages: [], ended: false, worker };
         worker.stdin.write = data => request.messages.push(JSON.parse(data));
         worker.stdin.end = () => { request.ended = true; };
         requests.push(request);
@@ -141,7 +141,48 @@ test('only the paired child may request its native close and cleanup waits for c
   assert.deepEqual(host.notifications, []);
   child.emit('closed');
   assert.equal(requests[0].ended, true);
-  assert.deepEqual(host.notifications, [['chat-pane-navigator-peer-closed-v1', pairId, childViewId]]);
+  assert.deepEqual(host.notifications, [['chat-pane-navigator-peer-closed-v1', pairId, childViewId, 'closed']]);
+});
+
+test('child navigation preserves same-document state and releases a replaced document', () => {
+  const { requests, window } = loadBridge();
+  const host = window(12);
+  const child = window(34);
+  host.send('host', [0.5, 0.9, 0.1, 0, 1]);
+  child.send('child', childViewId);
+  child.webContents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+  child.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+  assert.equal(requests[0].ended, false);
+  child.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  assert.equal(requests[0].ended, true);
+  assert.deepEqual(host.notifications, [['chat-pane-navigator-peer-closed-v1', pairId, childViewId, 'closed']]);
+});
+
+test('a failed helper or child renderer frees the pane and lets the host pair again', () => {
+  const { requests, window } = loadBridge();
+  const host = window(12);
+  const child = window(34);
+  const update = visible => host.send('host', [0.5, 0.9, 0.1, 0, visible]);
+  update(1);
+  child.send('child', childViewId);
+  host.emit('resize');
+  requests[0].worker.stdin.emit('error', new Error('broken pipe'));
+  requests[0].worker.emit('exit', 1);
+  assert.deepEqual(child.throttlingChanges, [false, true]);
+  assert.equal(host.notifications.length, 1);
+  assert.equal(host.notifications[0].at(-1), 'failed');
+
+  update(0);
+  update(1);
+  const replacement = window(56);
+  replacement.send('child', childViewId);
+  child.emit('closed');
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].ended, false);
+  replacement.webContents.emit('render-process-gone');
+  assert.equal(requests[1].ended, true);
+  assert.equal(host.notifications.length, 2);
+  assert.equal(host.notifications[1].at(-1), 'failed');
 });
 
 test('a host resize temporarily keeps the open pane visible through its pending size updates', () => {
