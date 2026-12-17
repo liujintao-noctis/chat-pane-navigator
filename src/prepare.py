@@ -26,7 +26,7 @@ RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
-    "code-visibility.js",
+    "code-visibility.js", "portal-zoom.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
 ASAR_BLOCK_SIZE = 4 * 1024 * 1024
@@ -120,6 +120,13 @@ SVG_VISIBILITY_PATCH = (
 DIL_SIZE_SCOPE = b'"main .thread-scroll-container [data-dil-response]"'
 POPOVER_SIZE_ASSET = "785732.ecbab5eec2.js"
 POPOVER_SIZE_DIGEST = "fe1a68eb16b647c5affffbddddf2470e3bfbb4abe2f7e2275f8d57f2796ffa51"
+PORTAL_ZOOM_ASSET = "9490.b2b8687b4a.js"
+PORTAL_ZOOM_DIGEST = "b9092ef9bcfd04b69771e37b452646a00a75119996a804050dc84504ce50b5d6"
+PORTAL_ZOOM_EFFECT = (
+    b'if(null==j)return;let e=()=>{let e=String(j.currentCSSZoom??1);'
+    b'j.style.getPropertyValue("--puik-portal-zoom")!==e&&j.style.setProperty("--puik-portal-zoom",e)};'
+    b"e();let t=new MutationObserver(e);"
+)
 POPOVER_SIZE_READ = b"()=>{if(e){n({width:e.offsetWidth,height:e.offsetHeight});let t=new ResizeObserver(t=>"
 MENU_PRESENCE_REF = b"if(e){let t=getComputedStyle(e);a.current=t,d.current=p(t)}else a.current=null;n(e)"
 MENU_PRESENCE_INIT = (
@@ -431,6 +438,17 @@ def build(source, destination, archive, assets):
             )
         if responsive != original_responsive:
             register(modules, DIL_RESPONSIVE_ASSET, responsive)
+
+        # The zoom variable in a chat portal only positions its floating UI.
+        # Wait for that UI to mount before reading the conversation's styles.
+        portal = recognized_module(PORTAL_ZOOM_ASSET, PORTAL_ZOOM_DIGEST)
+        if portal.count(PORTAL_ZOOM_EFFECT) == 1:
+            zoom = PORTAL_ZOOM_EFFECT.replace(
+                b"e();let t=new MutationObserver(e);",
+                b"const release=watchPortalZoom(j,e);if(release)return release;e();let t=new MutationObserver(e);",
+            )
+            imported = b'import { watchPortalZoom } from "../chat-pane-navigator/portal-zoom.js";\n'
+            register(modules, PORTAL_ZOOM_ASSET, imported + portal.replace(PORTAL_ZOOM_EFFECT, zoom, 1))
 
         base = f"/assets/{RENDERER_DIR}"
         include = (

@@ -238,6 +238,26 @@ class OverlayTests(unittest.TestCase):
                     self.assertIn(prepare.DIL_SIZE_SCOPE, updated)
                     self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
 
+    def test_portal_zoom_uses_the_scoped_helper_for_the_recognized_asset(self):
+        path = f"webview/assets/async/{prepare.PORTAL_ZOOM_ASSET}"
+        original = prepare.PORTAL_ZOOM_EFFECT
+        package = self.system / "webview.asar"
+        for suffix in (b"", b"\n// different vendor build"):
+            with self.subTest(suffix=suffix):
+                data = original + suffix
+                package.write_bytes(fixture_archive({
+                    "webview/index.html": b"<html><body></body></html>",
+                    path: data,
+                }))
+                with patch.object(prepare, "PORTAL_ZOOM_DIGEST", sha256(original).hexdigest()):
+                    updated, entry = self.read(self.build(), "webview.asar", path)
+                if suffix:
+                    self.assertEqual(data, updated)
+                else:
+                    self.assertIn(b"../chat-pane-navigator/portal-zoom.js", updated)
+                    self.assertIn(b"watchPortalZoom(j,e);if(release)return release;e();", updated)
+                    self.assertEqual(sha256(updated).hexdigest(), entry["integrity"]["hash"])
+
     def test_text_render_and_attribute_builder_are_patched_together(self):
         path = f"webview/assets/async/{prepare.DIL_RESPONSIVE_ASSET}"
         original = prepare.DIL_TEXT_PROPS + b"\n" + prepare.DIL_TEXT_RENDER
