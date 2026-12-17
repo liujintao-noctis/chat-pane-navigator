@@ -16,6 +16,7 @@ function loadBridge(overrides = {}) {
   const app = new EventEmitter();
   const sessions = [];
   const requests = [];
+  const timers = new Map();
   const session = { registerPreloadScript: spec => sessions.push(spec) };
   const environment = {
     DISPLAY: ':1',
@@ -55,6 +56,12 @@ function loadBridge(overrides = {}) {
     },
     __dirname: '/installed/app.asar',
     process: { platform: 'linux', env: environment },
+    setTimeout(callback, delay) {
+      const id = { unref() {} };
+      timers.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeout: id => timers.delete(id),
   });
 
   function window(id, url = 'app://-/index.html?mode=chat') {
@@ -68,6 +75,17 @@ function loadBridge(overrides = {}) {
     wc.send = (...args) => win.notifications.push(args);
     win.webContents = wc;
     win.isDestroyed = () => false;
+    win.visible = true;
+    win.minimized = false;
+    win.isVisible = () => win.visible;
+    win.isMinimized = () => win.minimized;
+    win.throttlingChanges = [];
+    let throttling = true;
+    wc.getBackgroundThrottling = () => throttling;
+    wc.setBackgroundThrottling = enabled => {
+      throttling = enabled;
+      win.throttlingChanges.push(enabled);
+    };
     win.getNativeWindowHandle = () => ({ readUInt32LE: () => id });
     win.closeRequests = 0;
     win.close = () => { win.closeRequests++; };
@@ -76,7 +94,7 @@ function loadBridge(overrides = {}) {
       wc.ipc.emit(channel, { sender: wc, senderFrame: frame }, pairId, side, shape);
     return win;
   }
-  return { sessions, requests, window };
+  return { sessions, requests, window, timers };
 }
 
 test('paired windows use the migrated helper path and one namespaced preload', () => {
@@ -124,6 +142,70 @@ test('only the paired child may request its native close and cleanup waits for c
   child.emit('closed');
   assert.equal(requests[0].ended, true);
   assert.deepEqual(host.notifications, [['chat-pane-navigator-peer-closed-v1', pairId, childViewId]]);
+});
+
+test('a host resize temporarily keeps the open pane visible through its pending size updates', () => {
+  const { window, timers } = loadBridge();
+  const host = window(12);
+  const child = window(34);
+  host.send('host', [0.5, 0.9, 0.1, 0, 1]);
+  child.send('child', childViewId);
+
+  child.emit('resize');
+  assert.deepEqual(child.throttlingChanges, []);
+  host.emit('resize');
+  assert.deepEqual(child.throttlingChanges, [false]);
+  const firstTimer = timers.keys().next().value;
+  child.emit('resize');
+  assert.equal(timers.has(firstTimer), false);
+  assert.equal(timers.size, 1);
+  const settled = timers.values().next().value;
+  assert.equal(settled.delay, 320);
+  settled.callback();
+  assert.deepEqual(child.throttlingChanges, [false, true]);
+  assert.equal(timers.size, 0);
+});
+
+test('folding, minimizing and leaving a paired view restore throttling immediately', () => {
+  const { window, timers } = loadBridge();
+  const host = window(12);
+  const child = window(34);
+  const shape = [0.5, 0.9, 0.1, 0, 1];
+  host.send('host', shape);
+  child.send('child', childViewId);
+
+  host.emit('resize');
+  host.send('host', [0.5, 0.9, 0.1, 0, 0]);
+  host.emit('resize');
+  assert.deepEqual(child.throttlingChanges, [false, true]);
+  assert.equal(timers.size, 0);
+
+  host.send('host', shape);
+  host.emit('resize');
+  host.minimized = true;
+  host.emit('minimize');
+  host.emit('resize');
+  assert.deepEqual(child.throttlingChanges, [false, true, false, true]);
+  assert.equal(timers.size, 0);
+
+  host.minimized = false;
+  host.emit('resize');
+  host.emit('closed');
+  assert.deepEqual(child.throttlingChanges, [false, true, false, true, false, true]);
+  assert.equal(timers.size, 0);
+});
+
+test('a resize leaves an already unthrottled pane alone', () => {
+  const { window, timers } = loadBridge();
+  const host = window(12);
+  const child = window(34);
+  child.webContents.setBackgroundThrottling(false);
+  host.send('host', [0.5, 0.9, 0.1, 0, 1]);
+  child.send('child', childViewId);
+  host.emit('resize');
+  host.emit('hide');
+  assert.deepEqual(child.throttlingChanges, [false]);
+  assert.equal(timers.size, 0);
 });
 
 test('the window hooks are scoped to the independent profile', () => {

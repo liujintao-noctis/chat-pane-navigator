@@ -11,8 +11,35 @@ const source = process.env.CHAT_PANE_NAVIGATOR_SOURCE;
 const channel = 'chat-pane-navigator-geometry-v1';
 const peerClosedChannel = 'chat-pane-navigator-peer-closed-v1';
 const appPages = new Set(['app://-/index.html', 'app://-/detached-window.html']);
+const resizeVisibilityGraceMs = 320;
 const { rememberPrimary } = require('./chat-pane-navigator-window-placement.cjs');
 const isViewId = value => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
+
+function restorePaneThrottling(pair) {
+  if (!pair.resizeTimer) return;
+  clearTimeout(pair.resizeTimer);
+  pair.resizeTimer = null;
+  if (!pair.child.isDestroyed()) pair.child.webContents.setBackgroundThrottling(true);
+}
+
+function holdPaneVisibilityDuringResize(pair, window) {
+  if (!pair.worker || !pair.shape[4] || !pair.host.isVisible() || pair.host.isMinimized() ||
+      pair.child.isDestroyed()) {
+    restorePaneThrottling(pair);
+    return;
+  }
+  // X11 can briefly report a reparented window as hidden during a host
+  // resize. Keep an on-screen pane visible until its last configure settles.
+  if (pair.resizeTimer) {
+    clearTimeout(pair.resizeTimer);
+  } else {
+    const child = pair.child.webContents;
+    if (window !== pair.host || !child.getBackgroundThrottling()) return;
+    child.setBackgroundThrottling(false);
+  }
+  pair.resizeTimer = setTimeout(() => restorePaneThrottling(pair), resizeVisibilityGraceMs);
+  pair.resizeTimer.unref();
+}
 
 function wireWindows() {
   const sessions = new WeakSet();
@@ -44,12 +71,23 @@ function wireWindows() {
       membership = undefined;
       if (pairs.get(id) !== pair) return;
       pairs.delete(id);
+      restorePaneThrottling(pair);
       pair.worker?.stdin.end();
       if (closed && pair.child === win && pair.host && !pair.host.isDestroyed()) {
         pair.host.webContents.send(peerClosedChannel, id, pair.childViewId);
       }
     }
     win.once('closed', () => leave(true));
+    win.on('resize', () => {
+      const pair = membership?.pair;
+      if (pair && pairs.get(membership.id) === pair) holdPaneVisibilityDuringResize(pair, win);
+    });
+    for (const event of ['hide', 'minimize']) {
+      win.on(event, () => {
+        const pair = membership?.pair;
+        if (pair?.host === win) restorePaneThrottling(pair);
+      });
+    }
     wc.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
       if (mainFrame && !sameDocument) leave();
     });
@@ -79,6 +117,7 @@ function wireWindows() {
       if (side === 'host') {
         placement.track(win);
         pair.shape = shape;
+        if (!shape[4]) restorePaneThrottling(pair);
       } else pair.childViewId = shape;
       if (!pair.host || !pair.child || !pair.shape || pair.host.isDestroyed() || pair.child.isDestroyed()) return;
 
@@ -87,7 +126,11 @@ function wireWindows() {
         const worker = spawn('/usr/bin/python3', ['-EsB', path.join(source, 'split.py'),
           xid(pair.host), xid(pair.child)], { stdio: ['pipe', 'ignore', 'inherit'] });
         pair.worker = worker;
-        const done = () => { if (pair.worker === worker) pair.worker = null; };
+        const done = () => {
+          if (pair.worker !== worker) return;
+          pair.worker = null;
+          restorePaneThrottling(pair);
+        };
         worker.once('exit', done);
         worker.once('error', done);
         worker.stdin.on('error', done);
