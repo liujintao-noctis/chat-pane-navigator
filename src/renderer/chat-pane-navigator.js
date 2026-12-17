@@ -1,6 +1,7 @@
 // Local chat display controls. Read only the rendered conversation and keep its index in memory.
 import { boxZoom, hasSecondaryChat, isRight, isSplit, orientation, releaseSecondaryChat, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
 import { DirectoryList } from './directory-list.js';
+import { directoryAppearance } from './directory-appearance.js';
 import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
 const contentSelector = '[data-thread-user-message-navigation-content], [class*="transcriptContent-"]';
 const promptSelector = '.bg-user-message, [data-message-author-role="user"]';
@@ -535,9 +536,6 @@ class Directory {
     this.panel.setAttribute('aria-label', '对话目录');
     this.panel.dataset.view = this.view;
     const head = element('div', 'nav-head');
-    head.append(element('span', 'nav-title', '对话目录'),
-      button('定位当前阅读位置', () => this.locate(), 'locate'),
-      button('收起目录', () => this.show(false), 'fold'));
     this.all = button('提问和标题', () => this.setView('all'), null, '全部', 'nav-tab');
     this.only = button('只看提问', () => this.setView('questions'), null, '提问', 'nav-tab');
     const views = element('div', 'nav-views');
@@ -554,20 +552,26 @@ class Directory {
     this.list = element('div', 'nav-items');
     this.list.setAttribute('role', 'list');
     this.directoryList = new DirectoryList(this.list, row => this.makeRow(row), this.signal);
+    const appearance = directoryAppearance(this.panel, this.signal, scale => this.directoryList.resizeText(scale));
+    head.append(element('span', 'nav-title', '对话目录'), appearance.button,
+      button('定位当前阅读位置', () => this.locate(), 'locate'),
+      button('收起目录', () => this.show(false), 'fold'));
     this.status = element('span', 'nav-status');
     this.fillButton = button('加载尚未显示的轮次并回到原处', () => this.fill(), null, '补全目录', 'nav-fill');
     this.previous = button('跳到上一项', () => this.step(-1), 'up');
     this.next = button('跳到下一项', () => this.step(1), 'down');
     const bottom = element('div', 'nav-bottom');
     bottom.append(this.status, this.fillButton, this.previous, this.next);
-    this.panel.append(head, views, field, this.list, bottom);
+    this.panel.append(head, appearance.controls, views, field, this.list, bottom);
     this.panel.addEventListener('keydown', event => {
       if (event.isComposing) return;
       if (event.key === 'Escape') {
-        if (this.search.value) {
-          this.search.value = '';
-          this.render();
-        } else this.show(false);
+        if (!appearance.close()) {
+          if (this.search.value) {
+            this.search.value = '';
+            this.render();
+          } else this.show(false);
+        }
       } else if (event.target === this.search && event.key === 'Enter') {
         this.navigate(this.activeId);
       } else if (event.target === this.search && ['ArrowDown', 'ArrowUp'].includes(event.key)) {

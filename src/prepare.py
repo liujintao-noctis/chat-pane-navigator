@@ -24,7 +24,8 @@ ELECTRON_ENTRIES = (
 )
 RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
-    "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js", "scroll-intent.js",
+    "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js",
+    "directory-appearance.js", "scroll-intent.js",
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
     "code-visibility.js", "portal-zoom.js", "reading-anchor.js", "carousel-edges.js",
 )

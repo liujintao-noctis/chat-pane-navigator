@@ -24,6 +24,7 @@ export class DirectoryList {
     this.bottom = this.spacer();
     this.items = [];
     this.offsets = [0];
+    this.heightScale = 1;
     this.frame = 0;
     this.observer = new ResizeObserver(entries => this.measure(entries));
     this.observer.observe(scroller);
@@ -76,8 +77,22 @@ export class DirectoryList {
     for (let i = 0; i < this.items.length; i++) {
       const item = this.items[i];
       const estimate = item.level === 0 ? 84 : item.label.length > 30 ? 52 : 32;
-      this.offsets[i + 1] = this.offsets[i] + (this.measured.get(item.id) ?? estimate);
+      this.offsets[i + 1] = this.offsets[i] + (this.measured.get(item.id) ?? estimate * this.heightScale);
     }
+  }
+
+  resizeText(scale) {
+    const scrollTop = this.scroller.scrollTop;
+    const anchor = rowAt(this.offsets, scrollTop);
+    const offset = scrollTop - this.offsets[anchor];
+    this.heightScale = scale;
+    this.measured.clear();
+    this.rebuildOffsets();
+    if (!this.items.length || !this.scroller.clientHeight) return;
+    const rowHeight = this.offsets[anchor + 1] - this.offsets[anchor];
+    const next = this.offsets[anchor] + Math.min(offset, rowHeight - 1);
+    this.paint(next);
+    this.scroller.scrollTop = next;
   }
 
   measure(entries) {
@@ -121,9 +136,9 @@ export class DirectoryList {
     }
   }
 
-  paint() {
+  paint(scrollTop = this.scroller.scrollTop) {
     if (!this.items.length || !this.top.isConnected) return;
-    const { scrollTop, clientHeight } = this.scroller;
+    const { clientHeight } = this.scroller;
     if (!clientHeight) return;
     const virtual = this.items.length > ALL_ROWS_LIMIT;
     const start = virtual ? rowAt(this.offsets, Math.max(0, scrollTop - OVERSCAN_PX)) : 0;
