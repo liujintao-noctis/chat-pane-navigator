@@ -59,6 +59,14 @@ html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-cont
     border: .04em solid currentColor;
     padding: .3em;
 }
+.conversation-mathml-matrix > mtr > mtd {
+    height: 1.2em;
+    padding: .08em .5em;
+}
+.conversation-mathml-matrix > mtr:first-child > mtd { padding-block-start: 0; }
+.conversation-mathml-matrix > mtr:last-child > mtd { padding-block-end: 0; }
+.conversation-mathml-matrix > mtr > mtd:first-child { padding-inline-start: 0; }
+.conversation-mathml-matrix > mtr > mtd:last-child { padding-inline-end: 0; }
 .thread-scroll-container :is(.markdown, [data-virtualized-turn-content]) > pre:not(:focus-within) {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 6em;

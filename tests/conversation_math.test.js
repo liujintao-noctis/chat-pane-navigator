@@ -68,3 +68,38 @@ test('an exterior display box keeps its MathML and TeX annotation', t => {
   assert.equal(renderConversationMath(katex, String.raw`\boxed{\begin{matrix}x\end{matrix}}`,
     { displayMode: true }), 'full markup');
 });
+
+test('plain display matrices use CSS cell spacing and preserve TeX', t => {
+  globalThis.MathMLElement = class {};
+  t.after(() => { delete globalThis.MathMLElement; });
+
+  const tex = String.raw`\begin{bmatrix}x\end{bmatrix}`;
+  const table = '<mtable rowspacing="0.16em" columnalign="center"><mtr><mtd><mi>x</mi></mtd></mtr></mtable>';
+  const katex = {
+    renderToString(source, { output }) {
+      if (output !== 'mathml') return 'full markup';
+      const body = source.startsWith(String.raw`\boxed`)
+        ? '<mrow><menclose notation="box">' + table + '</menclose></mrow>'
+        : table;
+      return '<span class="katex"><math display="block"><semantics>' + body +
+        '<annotation encoding="application/x-tex">' + source + '</annotation></semantics></math></span>';
+    },
+  };
+  const matrix = renderConversationMath(katex, tex, { displayMode: true });
+  assert.match(matrix, /<mtable class="conversation-mathml-matrix"><mtr><mtd><mi>x<\/mi><\/mtd>/);
+  assert.ok(matrix.includes('<annotation encoding="application/x-tex">' + tex + '</annotation>'));
+  const boxed = renderConversationMath(katex, String.raw`\boxed{${tex}}`, { displayMode: true });
+  assert.match(boxed, /conversation-mathml-box/);
+  assert.match(boxed, /conversation-mathml-matrix/);
+
+  assert.equal(renderConversationMath(katex, tex, {}), 'full markup');
+  assert.equal(renderConversationMath(katex, tex + tex, { displayMode: true }), 'full markup');
+  for (const source of [
+    String.raw`\begin{vmatrix}x\end{vmatrix}`,
+    String.raw`\begin{aligned}x\end{aligned}`,
+    String.raw`\begin{bmatrix}x\\[1em]y\end{bmatrix}`,
+    String.raw`\begin{bmatrix}x\hline\end{bmatrix}`,
+  ]) {
+    assert.equal(renderConversationMath(katex, source, { displayMode: true }), 'full markup');
+  }
+});
