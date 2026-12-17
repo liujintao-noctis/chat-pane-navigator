@@ -2,7 +2,6 @@
 
 import os
 import sys
-from time import monotonic
 
 import gi
 
@@ -27,10 +26,11 @@ class SplitView:
         self.size_timer = None
         self.x11 = None
         self.restack_timer = None
-        self.deadline = monotonic() + 10
+        self.attach_source = None
+        self.window_watch = self.screen.connect("window-opened", self.window_opened)
         GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
                           self.receive)
-        GLib.timeout_add(25, self.attach)
+        self.screen.force_update()
 
     def receive(self, fd, condition):
         data = os.read(fd, 8192)
@@ -41,20 +41,29 @@ class SplitView:
         self.buffer = lines.pop()
         if lines:
             self.shape = decode(lines[-1])
-            self.resized()
+            if self.clip is None:
+                self.schedule_attach()
+            else:
+                self.resized()
         return True
+
+    def window_opened(self, _screen, window):
+        if window.get_xid() in (self.host_id, self.peer_id):
+            self.schedule_attach()
+
+    def schedule_attach(self):
+        if self.shape is not None and self.attach_source is None:
+            self.attach_source = GLib.idle_add(self.attach)
 
     def attach(self):
         # Both XIDs come from the native window objects in this process family.
         # Wait for the desktop to manage the new window before reparenting it.
-        self.screen.force_update()
+        self.attach_source = None
         host = Wnck.Window.get(self.host_id)
         peer = Wnck.Window.get(self.peer_id)
-        if host is None or peer is None or self.shape is None:
-            if monotonic() < self.deadline:
-                return True
-            Gtk.main_quit()
+        if host is None or peer is None:
             return False
+        self.screen.disconnect(self.window_watch)
         if (host.get_pid() != os.getppid() or peer.get_pid() != os.getppid()
                 or self.host_id == self.peer_id):
             Gtk.main_quit()
