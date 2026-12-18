@@ -11,6 +11,37 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
   let offering;
   let release;
   let last = '';
+  let modalObserver;
+  const modalCandidates = 'dialog, [role="alertdialog"], [role="dialog"][aria-modal]';
+  const modalSelector = 'dialog:modal, [role="alertdialog"]:not([aria-modal="false"]), ' +
+    '[role="dialog"][aria-modal="true"]';
+
+  function hasVisibleModal() {
+    return Array.from(document.querySelectorAll(modalSelector)).some(modal =>
+      !modal.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"]') &&
+      modal.getClientRects().length > 0 && getComputedStyle(modal).visibility === 'visible');
+  }
+
+  function containsModal(node) {
+    return node.nodeType === 1 && (node.matches(modalCandidates) ||
+      (node.firstElementChild && node.querySelector(modalCandidates)));
+  }
+
+  function watchHostModals() {
+    modalObserver = new MutationObserver(records => {
+      if (records.some(record => record.type === 'attributes'
+        ? ['open', 'role', 'aria-modal'].includes(record.attributeName) || containsModal(record.target)
+        : Array.from(record.addedNodes).some(containsModal) || Array.from(record.removedNodes).some(containsModal))) {
+        measure();
+      }
+    });
+    // Portal openings can happen without a divider or layout event.
+    modalObserver.observe(document.body ?? document.documentElement, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ['open', 'role', 'aria-modal', 'hidden', 'inert', 'aria-hidden', 'data-state'],
+    });
+  }
+
   window.addEventListener('secondary-chat-view-ready', event => {
     viewId = event.detail;
     ipcRenderer.send(channel, viewId, 'ready');
@@ -31,6 +62,8 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
       }
     } else if (action === 'ended') {
       if (membership?.id === id) {
+        modalObserver?.disconnect();
+        modalObserver = null;
         membership = null;
         last = '';
       }
@@ -52,6 +85,7 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     if (!offering || offering.id !== event.detail || membership) return;
     membership = offering;
     ipcRenderer.send(channel, membership.id, membership.side + '-accepted');
+    if (membership.side === 'host') watchHostModals();
   });
   window.addEventListener('secondary-chat-release-request', event => {
     if (membership) ipcRenderer.send(channel, membership.id, 'release-request',
@@ -85,8 +119,11 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     if (membership?.side !== 'host') return;
     const slot = document.getElementById('secondary-chat-slot');
     if (slot?.dataset.pair !== membership.id || !slot.dataset.rw || !slot.dataset.rh) return;
+    // The X11 child paints over the host renderer, including its modal portals.
+    // Temporarily unmap the clip without folding or unpairing the conversation.
+    const visible = !slot.hasAttribute('data-folded') && !hasVisibleModal();
     const shape = [Number(slot.dataset.rw), Number(slot.dataset.rh), Number(slot.dataset.inset),
-      slot.dataset.selected === '1' ? 1 : 0, slot.hasAttribute('data-folded') ? 0 : 1,
+      visible && slot.dataset.selected === '1' ? 1 : 0, visible ? 1 : 0,
       Number(slot.dataset.rx), Number(slot.dataset.ry)]
       .map(v => Math.max(0, Math.min(1, v)));
     const key = slot.dataset.pair + JSON.stringify(shape);

@@ -667,22 +667,30 @@ test('window hooks work with the normal desktop and CLI profile settings', () =>
 
 function loadPreload() {
   const slot = { dataset: { pair: pairId, rw: '0.5', rh: '0.9', inset: '0.1', selected: '0', rx: '0.5', ry: '0.1' },
-    hasAttribute: () => false };
+    folded: false, hasAttribute: name => name === 'data-folded' && slot.folded };
   const window = new EventTarget();
   const ipc = new EventEmitter();
   const sends = [];
+  const modals = [];
+  let observer;
+  class MutationObserver {
+    constructor(callback) { observer = this; this.callback = callback; }
+    observe() { this.observing = true; }
+    disconnect() { this.observing = false; }
+  }
   ipc.send = (...values) => sends.push(JSON.parse(JSON.stringify(values)));
   ipc.sendSync = (...values) => { ipc.send(...values); return true; };
   runInNewContext(preload, {
     process: { isMainFrame: true },
     location: { protocol: 'app:', host: '-', pathname: '/index.html' },
-    document: { getElementById: () => slot },
-    window, CustomEvent, Event,
+    document: { body: {}, getElementById: () => slot, querySelectorAll: () => modals },
+    getComputedStyle: () => ({ visibility: 'visible' }),
+    window, CustomEvent, Event, MutationObserver,
     require: () => ({ ipcRenderer: ipc }),
   });
   window.addEventListener('secondary-chat-paired', event => window.dispatchEvent(
     new CustomEvent('secondary-chat-accept-pair', { detail: event.detail.id })));
-  return { ipc, sends, slot, window };
+  return { ipc, sends, slot, window, modals, get observer() { return observer; } };
 }
 
 test('preload measures only a main-confirmed host and sends changed geometry once', () => {
@@ -703,6 +711,38 @@ test('preload measures only a main-confirmed host and sends changed geometry onc
     [channel, pairId, 'host', shape],
     [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1]],
   ]);
+});
+
+test('a host modal hides the native peer without folding it and restores it when closed', () => {
+  const bridge = loadPreload();
+  const { ipc, window, sends, slot, modals } = bridge;
+  const update = () => window.dispatchEvent(new Event('secondary-chat-layout'));
+  ipc.emit(pairChannel, {}, 'host', pairId, randomUUID());
+  slot.dataset.selected = '1';
+  update();
+  const modal = {
+    nodeType: 1, closed: false, matches: () => true,
+    closest() { return this.closed ? this : null; },
+    getClientRects: () => [{}],
+  };
+  modals.push(modal);
+  bridge.observer.callback([{ type: 'childList', addedNodes: [modal], removedNodes: [] }]);
+  update();
+  assert.deepEqual(sends.slice(1), [
+    [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1]],
+    [channel, pairId, 'host', [0.5, 0.9, 0.1, 0, 0, 0.5, 0.1]],
+  ]);
+  assert.equal(slot.folded, false);
+
+  slot.folded = true;
+  modal.closed = true;
+  bridge.observer.callback([{ type: 'attributes', target: modal, attributeName: 'data-state' }]);
+  assert.equal(sends.length, 3);
+  slot.folded = false;
+  update();
+  assert.deepEqual(sends.at(-1), [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1]]);
+  ipc.emit(pairChannel, {}, 'ended', pairId, 'closed');
+  assert.equal(bridge.observer.observing, false);
 });
 
 test('preload forwards approval only while handling the paired child challenge', () => {
