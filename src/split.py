@@ -14,7 +14,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Wnck", "3.0")
 from gi.repository import Gdk, GdkX11, GLib, Gtk, Wnck
 
-from pane_geometry import GeometryFrames, bounds, surface_size
+from pane_geometry import GeometryFrames, bounds, overlay_cutouts, surface_size
 from x11_pane import PaneConnection, PaneWindows
 
 
@@ -25,6 +25,7 @@ class SplitView:
         self.host_id, self.peer_id = host, peer
         self.host = self.clip = None
         self.layout = self.selected = self.shape = self.surface = None
+        self.overlay = ((), False, ())
         self.frames = GeometryFrames()
         self.size_timer = None
         self.x11 = self.pane = None
@@ -55,10 +56,13 @@ class SplitView:
         shape = self.frames.feed(data)
         if shape is not None:
             geometry_changed = self.shape is None or self.shape[:7] != shape[:7]
+            overlay_changed = (self.shape or [])[8:] != shape[8:]
             self.shape = shape
-            self.track_move(shape[7] if len(shape) == 8 else None)
+            self.track_move(shape[7] if len(shape) > 7 else None)
             if self.clip is None:
                 self.schedule_attach()
+            elif self.x11 and overlay_changed:
+                self.place()
             elif self.x11 and geometry_changed:
                 self.resized()
         return True
@@ -215,8 +219,9 @@ class SplitView:
         surface = surface_size(layout)
         self.display.error_trap_push()
         try:
-            if self.layout != layout or self.surface != surface:
-                revealing = layout is not None and self.layout is None
+            moved = self.layout != layout
+            revealing = layout is not None and self.layout is None
+            if moved:
                 if layout is None:
                     self.clip.hide()
                 else:
@@ -225,20 +230,29 @@ class SplitView:
                     if self.surface != surface or not self.layout or inset != self.layout[4]:
                         self.pane.resize_peer(inset, *surface)
                         self.surface = surface
-                    if revealing:
-                        self.clip.show()
-                        self.clip.raise_()
                 self.layout = layout
-                if revealing:
-                    self.display.sync()
-                    self.x11.remap()
-                else:
-                    self.display.flush()
-                if layout and not self.restack_timer:
-                    self.restack_timer = GLib.idle_add(self.restack)
+            overlay_changed = False
+            if layout:
+                modal, rectangles = self.shape[8] if len(self.shape) == 9 else (False, [])
+                cutouts = overlay_cutouts(size, layout, rectangles)
+                dimensions = layout[2:4]
+                overlay = (cutouts, modal, dimensions if cutouts else ())
+                overlay_changed = overlay != self.overlay
+                if overlay_changed:
+                    self.pane.set_overlay(*dimensions, cutouts, modal)
+                    self.overlay = overlay
+            if revealing:
+                self.clip.show()
+                self.clip.raise_()
+                self.display.sync()
+                self.x11.remap()
+            elif moved or overlay_changed:
+                self.display.flush()
+            if layout and moved and not self.restack_timer:
+                self.restack_timer = GLib.idle_add(self.restack)
         finally:
             self.display.error_trap_pop_ignored()
-        self.focus(bool(layout and self.shape[3]))
+        self.focus(bool(layout and self.shape[3] and not (len(self.shape) == 9 and self.shape[8][0])))
 
     def focus(self, right):
         # Never raise another application, read editor text or forward keystrokes.

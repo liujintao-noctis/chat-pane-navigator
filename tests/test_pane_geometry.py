@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pane_geometry import GeometryFrames, MAX_FRAME_BYTES, bounds, decode, surface_size
+from pane_geometry import GeometryFrames, MAX_FRAME_BYTES, bounds, decode, overlay_cutouts, surface_size
 
 
 class PaneGeometryTests(unittest.TestCase):
@@ -39,6 +39,16 @@ class PaneGeometryTests(unittest.TestCase):
                         b"[NaN,0.4,0.1,1,1,0,0]", b"[2,0.4,0.1,1,1,0,0]"):
             with self.subTest(message=message), self.assertRaises(ValueError):
                 decode(message)
+
+    def test_overlay_intersects_either_axis_without_changing_the_pane_layout(self):
+        shape = decode(b'[0.5,1,0,0,1,0.5,0,null,[true,[[0.4,0.2,0.7,0.6]]]]')
+        size = (1000, 800)
+        self.assertEqual(((0, 160, 200, 320),), overlay_cutouts(size, bounds(size, shape), shape[8][1]))
+        bottom = [.9, .5, 0, 0, 1, .1, .5]
+        self.assertEqual(((300, 0, 300, 80),), overlay_cutouts(size, bounds(size, bottom), shape[8][1]))
+        for invalid in (b'[true,[[0.7,0.2,0.4,0.6]]]', b'[1,[]]', b'[false,[[0,0,2,1]]]'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode(b'[0.5,1,0,0,1,0.5,0,null,' + invalid + b']')
 
     def test_latest_valid_frame_survives_bad_json_and_invalid_utf8(self):
         frames = GeometryFrames()

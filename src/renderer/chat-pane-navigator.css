@@ -635,6 +635,15 @@ html[data-chat-paired] #secondary-chat-tools:not([data-small]) #secondary-chat-s
 #secondary-chat-tools[data-tiny] { gap: 1px; padding: 0; }
 #secondary-chat-tools[data-tiny] #secondary-chat-split .nav-symbol:last-child { display: none; }
 #secondary-chat-tools[data-tiny] .nav-caption { display: none !important; }
+/* The host modal's backdrop cannot tint the embedded X11 window. */
+html[data-cpn-host-modal]::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647;
+    background: rgb(0 0 0 / .25);
+    pointer-events: none;
+}
 /* Keep the modal pointer lock out of the transcript's descendants. The
    shield stays inside the app shell, below the native menu's body portal. */
 body[style*="pointer-events: none"]:has(> [data-radix-popper-content-wrapper] [role="menu"][data-state="open"])

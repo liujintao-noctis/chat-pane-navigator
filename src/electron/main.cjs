@@ -26,10 +26,17 @@ const isViewId = value => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 const appPage = url => url.split(/[?#]/, 1)[0];
 
+const fractions = (values, count) => Array.isArray(values) && values.length === count &&
+  Array.from(values).every(value => Number.isFinite(value) && value >= 0 && value <= 1);
+
 function validShape(shape) {
-  return Array.isArray(shape) && shape.length === 7 && [0, 1, 2, 3, 4, 5, 6].every(i =>
-    Object.hasOwn(shape, i) && Number.isFinite(shape[i]) && shape[i] >= 0 && shape[i] <= 1) &&
-    shape[0] + shape[5] <= 1.000001 && shape[1] + shape[6] <= 1.000001;
+  if (!Array.isArray(shape) || ![7, 8].includes(shape.length) || !fractions(shape.slice(0, 7), 7) ||
+      shape[0] + shape[5] > 1.000001 || shape[1] + shape[6] > 1.000001) return false;
+  if (shape.length === 7) return true;
+  const overlay = shape[7];
+  return Array.isArray(overlay) && overlay.length === 2 && typeof overlay[0] === 'boolean' &&
+    Array.isArray(overlay[1]) && overlay[1].length <= 8 && Array.from(overlay[1]).every(rect =>
+      fractions(rect, 4) && rect[0] < rect[2] && rect[1] < rect[3]);
 }
 
 function fileNewWindowItem() {
@@ -207,7 +214,9 @@ function wireWindows() {
         writeShape(pair);
       });
     }
-    pair.worker.pending = pair.move ? [...pair.shape, pair.move.token] : pair.shape;
+    const overlay = pair.shape[7];
+    if (overlay) pair.worker.pending = [...pair.shape.slice(0, 7), pair.move?.token ?? null, overlay];
+    else pair.worker.pending = pair.move ? [...pair.shape, pair.move.token] : pair.shape;
     writeShape(pair);
   }
 
@@ -421,8 +430,10 @@ function wireWindows() {
       // established pair. A new document must register its own open request.
       if (action === 'host' && pair?.id === id && pair.confirmed && pair.host === state &&
           validShape(value)) {
+        const modal = value[7]?.[0] === true;
+        if (modal !== (pair.shape?.[7]?.[0] === true)) send(pair.child, 'host-modal', pair, modal);
         pair.shape = value;
-        if (!value[4]) {
+        if (!value[4] || modal) {
           restorePaneThrottling(pair);
           if (pair.move) return stopMove(pair);
         }
@@ -463,7 +474,7 @@ function wireWindows() {
           !pair.confirmed && available(pair.child)) {
         pair.confirmed = true;
         placement.track(win);
-      } else if (action === 'move-start' && pair.confirmed && pair.worker && pair.shape?.[4] &&
+      } else if (action === 'move-start' && pair.confirmed && pair.worker && pair.shape?.[4] && !pair.shape[7]?.[0] &&
           !pair.move && !pair.release && !pair.promoting) {
         startMove(pair, state, value);
       } else if (action === 'move-cancel') {

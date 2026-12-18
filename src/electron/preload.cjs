@@ -11,35 +11,90 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
   let offering;
   let release;
   let last = '';
-  let modalObserver;
-  const modalCandidates = 'dialog, [role="alertdialog"], [role="dialog"][aria-modal]';
+  let surfaceObserver;
+  let positionObserver;
+  let surfaceResize;
+  let observedSurfaces = new Set();
+  let surfaceFrame = 0;
+  const modalMarker = 'data-cpn-host-modal';
   const modalSelector = 'dialog:modal, [role="alertdialog"]:not([aria-modal="false"]), ' +
     '[role="dialog"][aria-modal="true"]';
+  const wrapperSelector = '[data-radix-popper-content-wrapper]';
+  const surfaceSelector = 'dialog, [role="alertdialog"], [role="dialog"][aria-modal], ' +
+    wrapperSelector + ', [role="menu"], [role="tooltip"], [class*="Tooltip-"][data-side], [popover]';
+  const hiddenSelector = '[hidden], [inert], [aria-hidden="true"], [data-state="closed"]';
 
-  function hasVisibleModal() {
-    return Array.from(document.querySelectorAll(modalSelector)).some(modal =>
-      !modal.closest('[hidden], [inert], [aria-hidden="true"], [data-state="closed"]') &&
-      modal.getClientRects().length > 0 && getComputedStyle(modal).visibility === 'visible');
-  }
-
-  function containsModal(node) {
-    return node.nodeType === 1 && (node.matches(modalCandidates) ||
-      (node.firstElementChild && node.querySelector(modalCandidates)));
-  }
-
-  function watchHostModals() {
-    modalObserver = new MutationObserver(records => {
-      if (records.some(record => record.type === 'attributes'
-        ? ['open', 'role', 'aria-modal'].includes(record.attributeName) || containsModal(record.target)
-        : Array.from(record.addedNodes).some(containsModal) || Array.from(record.removedNodes).some(containsModal))) {
-        measure();
+  function floatingSurfaces(pane) {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const surfaces = new Set();
+    const cutouts = [];
+    let modal = false;
+    for (const element of document.querySelectorAll(surfaceSelector)) {
+      const blocking = element.matches(modalSelector);
+      if (element.matches('dialog:not([open]), [popover]:not(:popover-open)') ||
+          element.closest(hiddenSelector)) continue;
+      const surface = element.closest(wrapperSelector) ?? element;
+      if (getComputedStyle(element).visibility !== 'visible') continue;
+      const { left, top, right, bottom } = surface.getBoundingClientRect();
+      if (right - left < 2 || bottom - top < 2) continue;
+      modal ||= blocking;
+      if (surfaces.has(surface)) continue;
+      surfaces.add(surface);
+      // Send physical coverage in host viewport fractions. Preserve the full
+      // popup bounds so a pane that moves under it can still expose it.
+      if (cutouts.length < 8 && right > pane[5] * width && bottom > pane[6] * height &&
+          left < (pane[5] + pane[0]) * width && top < (pane[6] + pane[1]) * height) {
+        const edge = (pixel, length) => Math.round(Math.max(0, Math.min(1, pixel / length)) * 1e6) / 1e6;
+        cutouts.push([edge(left, width), edge(top, height), edge(right, width), edge(bottom, height)]);
       }
+    }
+    observeSurfacePositions(surfaces);
+    return modal || cutouts.length ? [modal, cutouts] : null;
+  }
+
+  function observeSurfacePositions(surfaces) {
+    if (surfaces.size === observedSurfaces.size && [...surfaces].every(node => observedSurfaces.has(node))) return;
+    positionObserver.disconnect();
+    surfaceResize.disconnect();
+    observedSurfaces = surfaces;
+    for (const node of surfaces) {
+      positionObserver.observe(node, { attributes: true, attributeFilter: ['style', 'class'] });
+      surfaceResize.observe(node);
+    }
+  }
+
+  function containsSurface(node) {
+    return node.nodeType === 1 && (node.matches(surfaceSelector) ||
+      (node.firstElementChild && node.querySelector(surfaceSelector)));
+  }
+
+  function scheduleMeasure() {
+    if (!surfaceFrame) surfaceFrame = window.requestAnimationFrame(() => {
+      surfaceFrame = 0;
+      measure();
     });
-    // Portal openings can happen without a divider or layout event.
-    modalObserver.observe(document.body ?? document.documentElement, {
+  }
+
+  function watchHostSurfaces() {
+    positionObserver = new MutationObserver(scheduleMeasure);
+    surfaceResize = new ResizeObserver(scheduleMeasure);
+    surfaceObserver = new MutationObserver(records => {
+      if (records.some(record => {
+        if (record.target.closest?.(surfaceSelector)) return true;
+        if (record.type === 'attributes') return containsSurface(record.target);
+        return Array.from(record.addedNodes).some(containsSurface) ||
+          Array.from(record.removedNodes).some(containsSurface);
+      })) scheduleMeasure();
+    });
+    // Portal openings and their anchor positions can change independently
+    // of the divider.
+    surfaceObserver.observe(document.body ?? document.documentElement, {
       childList: true, subtree: true, attributes: true,
-      attributeFilter: ['open', 'role', 'aria-modal', 'hidden', 'inert', 'aria-hidden', 'data-state'],
+      attributeFilter: ['open', 'role', 'aria-modal', 'hidden', 'inert', 'aria-hidden', 'data-state', 'popover'],
     });
+    window.addEventListener('resize', scheduleMeasure);
+    document.addEventListener('toggle', scheduleMeasure, true);
   }
 
   window.addEventListener('secondary-chat-view-ready', event => {
@@ -62,12 +117,20 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
       }
     } else if (action === 'ended') {
       if (membership?.id === id) {
-        modalObserver?.disconnect();
-        modalObserver = null;
+        surfaceObserver?.disconnect();
+        surfaceObserver = null;
+        if (membership.side === 'host') observeSurfacePositions(new Set());
+        window.cancelAnimationFrame(surfaceFrame);
+        surfaceFrame = 0;
+        window.removeEventListener('resize', scheduleMeasure);
+        document.removeEventListener('toggle', scheduleMeasure, true);
+        if (membership.side === 'child') document.documentElement.removeAttribute(modalMarker);
         membership = null;
         last = '';
       }
       window.dispatchEvent(new CustomEvent('secondary-chat-pair-ended', { detail: { id, reason: value } }));
+    } else if (action === 'host-modal' && membership?.id === id && membership.side === 'child') {
+      document.documentElement.toggleAttribute(modalMarker, value === true);
     } else if (action === 'release-check' && membership?.id === id) {
       release = { id, token: value };
       try {
@@ -85,7 +148,7 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     if (!offering || offering.id !== event.detail || membership) return;
     membership = offering;
     ipcRenderer.send(channel, membership.id, membership.side + '-accepted');
-    if (membership.side === 'host') watchHostModals();
+    if (membership.side === 'host') watchHostSurfaces();
   });
   window.addEventListener('secondary-chat-release-request', event => {
     if (membership) ipcRenderer.send(channel, membership.id, 'release-request',
@@ -119,13 +182,17 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     if (membership?.side !== 'host') return;
     const slot = document.getElementById('secondary-chat-slot');
     if (slot?.dataset.pair !== membership.id || !slot.dataset.rw || !slot.dataset.rh) return;
-    // The X11 child paints over the host renderer, including its modal portals.
-    // Temporarily unmap the clip without folding or unpairing the conversation.
-    const visible = !slot.hasAttribute('data-folded') && !hasVisibleModal();
+    const visible = !slot.hasAttribute('data-folded');
     const shape = [Number(slot.dataset.rw), Number(slot.dataset.rh), Number(slot.dataset.inset),
       visible && slot.dataset.selected === '1' ? 1 : 0, visible ? 1 : 0,
       Number(slot.dataset.rx), Number(slot.dataset.ry)]
       .map(v => Math.max(0, Math.min(1, v)));
+    const surfaces = visible && floatingSurfaces(shape);
+    if (!visible) observeSurfacePositions(new Set());
+    if (surfaces) {
+      if (surfaces[0]) shape[3] = 0;
+      shape.push(surfaces);
+    }
     const key = slot.dataset.pair + JSON.stringify(shape);
     if (key === last) return;
     last = key;

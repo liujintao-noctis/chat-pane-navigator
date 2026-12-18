@@ -1,6 +1,6 @@
 """Keep the embedded ChatGPT window mapped above the host's drawing surfaces."""
 
-from ctypes import (CDLL, POINTER, Structure, c_char_p, c_int, c_uint, c_uint8, c_uint16,
+from ctypes import (CDLL, POINTER, Structure, c_char_p, c_int, c_short, c_uint, c_uint8, c_uint16,
                     c_uint32, c_ulong, c_void_p, cast, py_object, pythonapi)
 
 
@@ -12,6 +12,10 @@ class WindowNotify(Structure):
     # Common prefix of X11 map, unmap, reparent and configure notifications.
     _fields_ = [("type", c_uint8), ("pad", c_uint8), ("sequence", c_uint16),
                 ("event", c_uint32), ("window", c_uint32)]
+
+
+class Rectangle(Structure):
+    _fields_ = [("x", c_short), ("y", c_short), ("width", c_uint16), ("height", c_uint16)]
 
 
 def bind(library, name, result, *arguments):
@@ -57,6 +61,11 @@ move_resize_window = bind(xlib, "XMoveResizeWindow", c_int, c_void_p, c_ulong,
 window_tree = bind(xlib, "XQueryTree", c_int, c_void_p, c_ulong, POINTER(c_ulong),
                    POINTER(c_ulong), POINTER(POINTER(c_ulong)), POINTER(c_uint))
 release_tree = bind(xlib, "XFree", c_int, c_void_p)
+xext = CDLL("libXext.so.6")
+shape_rectangles = bind(xext, "XShapeCombineRectangles", None, c_void_p, c_ulong, c_int,
+                        c_int, c_int, POINTER(Rectangle), c_int, c_int, c_int)
+shape_mask = bind(xext, "XShapeCombineMask", None, c_void_p, c_ulong, c_int,
+                  c_int, c_int, c_ulong, c_int)
 
 EVENT_MASK = 1 << 11
 SUBSTRUCTURE_NOTIFY = 1 << 19
@@ -65,6 +74,9 @@ STACK_MODE = 1 << 6
 ABOVE = 0
 REVERT_TO_PARENT = 2
 CURRENT_TIME = 0
+SHAPE_BOUNDING, SHAPE_INPUT = 0, 2
+SHAPE_SET, SHAPE_SUBTRACT = 0, 3
+UNSORTED = 0
 
 
 def native_display(display):
@@ -136,6 +148,25 @@ class PaneWindows:
 
     def resize_peer(self, inset, width, height):
         move_resize_window(self.xdisplay, self.peer, 0, -inset, width, height)
+
+    def set_overlay(self, width, height, cutouts, modal):
+        # Subtract only the host popup pixels from the clip. The sibling
+        # renderer remains mapped and continues drawing the rest of the pane.
+        if cutouts:
+            full = Rectangle(0, 0, width, height)
+            missing = (Rectangle * len(cutouts))(*(Rectangle(*rect) for rect in cutouts))
+            shape_rectangles(self.xdisplay, self.clip, SHAPE_BOUNDING, 0, 0,
+                             full, 1, SHAPE_SET, UNSORTED)
+            shape_rectangles(self.xdisplay, self.clip, SHAPE_BOUNDING, 0, 0,
+                             missing, len(cutouts), SHAPE_SUBTRACT, UNSORTED)
+        else:
+            shape_mask(self.xdisplay, self.clip, SHAPE_BOUNDING, 0, 0, 0, SHAPE_SET)
+        # The effective X11 input region also respects the bounding cutouts.
+        # A modal additionally sends clicks outside its panel to the host.
+        if modal:
+            shape_rectangles(self.xdisplay, self.clip, SHAPE_INPUT, 0, 0, None, 0, SHAPE_SET, UNSORTED)
+        else:
+            shape_mask(self.xdisplay, self.clip, SHAPE_INPUT, 0, 0, 0, SHAPE_SET)
 
 
 class PaneConnection:

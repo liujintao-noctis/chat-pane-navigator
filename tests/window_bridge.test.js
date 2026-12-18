@@ -671,8 +671,15 @@ function loadPreload() {
   const window = new EventTarget();
   const ipc = new EventEmitter();
   const sends = [];
-  const modals = [];
+  const surfaces = [];
   let observer;
+  let flushFrame;
+  const resize = { observe() {}, disconnect() {} };
+  Object.assign(window, {
+    innerWidth: 1000, innerHeight: 800,
+    requestAnimationFrame(callback) { flushFrame = callback; return 1; },
+    cancelAnimationFrame() { flushFrame = undefined; },
+  });
   class MutationObserver {
     constructor(callback) { observer = this; this.callback = callback; }
     observe() { this.observing = true; }
@@ -683,14 +690,16 @@ function loadPreload() {
   runInNewContext(preload, {
     process: { isMainFrame: true },
     location: { protocol: 'app:', host: '-', pathname: '/index.html' },
-    document: { body: {}, getElementById: () => slot, querySelectorAll: () => modals },
+    document: { body: {}, getElementById: () => slot, querySelectorAll: () => surfaces,
+      addEventListener() {}, removeEventListener() {}, documentElement: { removeAttribute() {} } },
     getComputedStyle: () => ({ visibility: 'visible' }),
-    window, CustomEvent, Event, MutationObserver,
+    window, CustomEvent, Event, MutationObserver, ResizeObserver: function () { return resize; },
     require: () => ({ ipcRenderer: ipc }),
   });
   window.addEventListener('secondary-chat-paired', event => window.dispatchEvent(
     new CustomEvent('secondary-chat-accept-pair', { detail: event.detail.id })));
-  return { ipc, sends, slot, window, modals, get observer() { return observer; } };
+  return { ipc, sends, slot, window, surfaces, get observer() { return observer; },
+    flush() { flushFrame?.(); } };
 }
 
 test('preload measures only a main-confirmed host and sends changed geometry once', () => {
@@ -713,36 +722,59 @@ test('preload measures only a main-confirmed host and sends changed geometry onc
   ]);
 });
 
-test('a host modal hides the native peer without folding it and restores it when closed', () => {
+test('host popups expose only their bounds and a modal keeps the peer visible with input blocked', () => {
   const bridge = loadPreload();
-  const { ipc, window, sends, slot, modals } = bridge;
+  const { ipc, window, sends, slot, surfaces } = bridge;
   const update = () => window.dispatchEvent(new Event('secondary-chat-layout'));
   ipc.emit(pairChannel, {}, 'host', pairId, randomUUID());
   slot.dataset.selected = '1';
   update();
-  const modal = {
-    nodeType: 1, closed: false, matches: () => true,
-    closest() { return this.closed ? this : null; },
-    getClientRects: () => [{}],
+  const surface = {
+    nodeType: 1, closed: false, modal: false,
+    matches(selector) { return selector.startsWith('dialog:modal') ? this.modal : !selector.startsWith('dialog:not'); },
+    closest(selector) { return this.closed && selector.startsWith('[hidden]') ? this : null; },
+    getBoundingClientRect: () => ({ left: 425, top: 360, right: 575, bottom: 440 }),
   };
-  modals.push(modal);
-  bridge.observer.callback([{ type: 'childList', addedNodes: [modal], removedNodes: [] }]);
+  surfaces.push(surface);
+  bridge.observer.callback([{ type: 'childList', target: {}, addedNodes: [surface], removedNodes: [] }]);
+  bridge.flush();
+  surface.modal = true;
+  bridge.observer.callback([{ type: 'attributes', target: surface, attributeName: 'aria-modal' }]);
+  bridge.flush();
   update();
+  const rectangle = [[.425, .45, .575, .55]];
   assert.deepEqual(sends.slice(1), [
     [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1]],
-    [channel, pairId, 'host', [0.5, 0.9, 0.1, 0, 0, 0.5, 0.1]],
+    [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1, [false, rectangle]]],
+    [channel, pairId, 'host', [0.5, 0.9, 0.1, 0, 1, 0.5, 0.1, [true, rectangle]]],
   ]);
   assert.equal(slot.folded, false);
 
   slot.folded = true;
-  modal.closed = true;
-  bridge.observer.callback([{ type: 'attributes', target: modal, attributeName: 'data-state' }]);
-  assert.equal(sends.length, 3);
+  surface.closed = true;
+  bridge.observer.callback([{ type: 'attributes', target: surface, attributeName: 'data-state' }]);
+  bridge.flush();
+  assert.deepEqual(sends.at(-1), [channel, pairId, 'host', [0.5, 0.9, 0.1, 0, 0, 0.5, 0.1]]);
   slot.folded = false;
   update();
   assert.deepEqual(sends.at(-1), [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1]]);
   ipc.emit(pairChannel, {}, 'ended', pairId, 'closed');
   assert.equal(bridge.observer.observing, false);
+});
+
+test('the bridge forwards valid host cutouts and clears modal state in the peer', () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  const popup = [true, [[.4, .2, .6, .5]]];
+  child.send('host', [...shape, popup]);
+  host.send('host', [...shape, [true, [[.6, .2, .4, .5]]]]);
+  assert.deepEqual(bridge.helpers[0].messages, [shape]);
+  host.send('host', [...shape, popup]);
+  assert.deepEqual(bridge.helpers[0].messages.at(-1), [...shape, null, popup]);
+  assert.deepEqual(child.notifications.at(-1), [pairChannel, 'host-modal', pairId, true]);
+  host.send('host', shape);
+  assert.deepEqual(bridge.helpers[0].messages.at(-1), shape);
+  assert.deepEqual(child.notifications.at(-1), [pairChannel, 'host-modal', pairId, false]);
 });
 
 test('preload forwards approval only while handling the paired child challenge', () => {
