@@ -1,6 +1,6 @@
 {
   "name": "chat-pane-navigator",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
   "description": "目录导航、全宽阅读和双对话分屏，适配 Linux X11 上的 ChatGPT 桌面端",
   "type": "module",

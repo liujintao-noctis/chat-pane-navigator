@@ -29,6 +29,16 @@ Chat Pane Navigator 为 ChatGPT 桌面端添加对话目录、全宽阅读和双
 
 安装为当前用户设置桌面入口。在终端直接运行 `/usr/bin/chatgpt` 会按系统包的原有路径启动。如果客户端升级后资源结构超出当前支持范围，应用菜单会回到标准界面。客户端已有自定义的用户级 `chatgpt.desktop` 时，安装器会提示冲突。
 
+### GNOME 自定义快捷方式
+
+如果终端能用更新后的启动脚本正常打开客户端，但 GNOME 应用菜单仍按旧命令启动，可以给已配置的自定义快捷方式注册一个新的桌面 ID。两个参数都是用户应用目录下的文件名，通常位于 `~/.local/share/applications`。
+
+```sh
+python3 scripts/install.py refresh-gnome-shortcut chatgpt-profile.desktop chatgpt-profile-gnome.desktop
+```
+
+新快捷方式沿用原有名称、`Exec` 命令、代理参数和窗口标识，并隐藏旧的菜单项。完全退出客户端后，再从应用菜单点击原名称即可使用新入口。
+
 ## 查看版本、更新和卸载
 
 在对话工具栏打开「分屏 → 插件管理」。也可在支持桌面操作的桌面环境中，右键应用菜单中的 **ChatGPT**，打开「插件管理」。窗口显示已安装版本，可检查更新、安装更新和卸载。操作完成后重新启动 ChatGPT 生效。

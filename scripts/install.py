@@ -10,6 +10,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import sys
 import tarfile
 import tempfile
@@ -19,6 +20,7 @@ from urllib.request import urlopen
 PROJECT = "chat-pane-navigator"
 REPOSITORY = "liujintao-noctis/chat-pane-navigator"
 DESKTOP = "chatgpt.desktop"
+DESKTOP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.desktop")
 MARKER = "X-Chat-Pane-Navigator=true"
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 EXEC = re.compile(
@@ -63,12 +65,17 @@ def locked_install(location):
         yield root
 
 
-def publish(path, text):
+def publish(path, text, *, exclusive=False, mode=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".cpn-") as temp:
         temp_file = Path(temp) / path.name
         temp_file.write_text(text, encoding="utf-8")
-        temp_file.replace(path)
+        if mode is not None:
+            temp_file.chmod(mode)
+        if exclusive:
+            os.link(temp_file, path)
+        else:
+            temp_file.replace(path)
 
 
 def desktop_entry(location):
@@ -95,6 +102,48 @@ def desktop_sections(text):
     end = groups[0].end()
     entry, boundary, actions = text[end:].partition("\n[")
     return text[:end] + "\n", entry.strip("\n"), (("[" + actions) if boundary else "").rstrip()
+
+
+def refresh_gnome_shortcut(location, old_id, new_id):
+    """Give an existing custom launcher a fresh application ID."""
+    if old_id == new_id or any(name == DESKTOP or not DESKTOP_ID.fullmatch(name) for name in (old_id, new_id)):
+        raise InstallError("请提供两个不同的自定义 .desktop 文件名。")
+    directory = location / "applications"
+    old, new = directory / old_id, directory / new_id
+    with locked_install(location):
+        if old.is_symlink() or not old.is_file():
+            raise InstallError(f"找不到普通桌面入口文件 {old}。")
+        mode = stat.S_IMODE(old.stat().st_mode)
+        original = old.read_text(encoding="utf-8")
+        header, entry, actions = desktop_sections(original)
+        lines = entry.splitlines()
+        command = [line for line in lines if re.match(r"^Exec[ \t]*=", line)]
+        if "Type=Application" not in lines or len(command) != 1 or not command[0].partition("=")[2].strip():
+            raise InstallError("自定义桌面入口必须包含一个有效的应用启动命令。")
+
+        def with_fields(fields):
+            kept = [line for line in lines if line.partition("=")[0].strip() not in fields]
+            kept.extend(f"{key}={value}" for key, value in fields.items())
+            suffix = f"\n\n{actions}" if actions else ""
+            return header + "\n".join(kept) + suffix + "\n"
+
+        # A fresh ID bypasses the desktop shell's cached Exec. Keep both the
+        # existing command and its window class so profiles stay isolated.
+        refreshed = with_fields({"NoDisplay": "false", "Hidden": "false", "DBusActivatable": "false"})
+        retired = with_fields({"NoDisplay": "true"})
+        created = not new.exists() and not new.is_symlink()
+        if not created and (new.is_symlink() or not new.is_file() or new.read_text(encoding="utf-8") != refreshed):
+            raise InstallError(f"桌面入口 {new} 已被其他配置占用。")
+        if created:
+            publish(new, refreshed, exclusive=True, mode=mode)
+        try:
+            if retired != original:
+                publish(old, retired, mode=mode)
+        except BaseException:
+            if (created and old.read_text(encoding="utf-8") == original and not new.is_symlink()
+                    and new.is_file() and new.read_text(encoding="utf-8") == refreshed):
+                new.unlink()
+            raise
 
 
 def is_managed(text, root):
@@ -390,10 +439,17 @@ def manage_graphically(location, running_version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", choices=("install", "status", "check", "update", "uninstall", "rollback", "gui"),
-                        default="install")
+    parser.add_argument("action", nargs="?", default="install", choices=(
+        "install", "status", "check", "update", "uninstall", "rollback", "gui", "refresh-gnome-shortcut",
+    ))
+    parser.add_argument("desktop_ids", nargs="*", metavar="DESKTOP_ID")
     parser.add_argument("--running-version")
     args = parser.parse_args()
+    if args.action == "refresh-gnome-shortcut":
+        if len(args.desktop_ids) != 2:
+            parser.error("refresh-gnome-shortcut 需要旧、新两个 .desktop 文件名")
+    elif args.desktop_ids:
+        parser.error("只有 refresh-gnome-shortcut 接受桌面入口文件名")
     location = data_home()
     try:
         if args.action == "install":
@@ -403,6 +459,9 @@ def main():
             print("插件已卸载。重新启动 ChatGPT 后生效。")
         elif args.action == "gui":
             manage_graphically(location, args.running_version)
+        elif args.action == "refresh-gnome-shortcut":
+            refresh_gnome_shortcut(location, *args.desktop_ids)
+            print(f"已注册 {args.desktop_ids[1]}。完全退出客户端后，从应用菜单重新打开。")
         else:
             version = installed_version(location)
             if not version:

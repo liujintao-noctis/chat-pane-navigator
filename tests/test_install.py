@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -63,6 +64,62 @@ class InstallTests(unittest.TestCase):
             with self.assertRaises(install.InstallError):
                 action()
         self.assertEqual(text, self.desktop.read_text())
+
+    def custom_shortcut(self):
+        directory = self.data / "applications"
+        directory.mkdir(parents=True)
+        shortcut = directory / "profile.desktop"
+        shortcut.write_text(
+            "[Desktop Entry]\nType=Application\nName=Profile test\nStartupWMClass=ChatGPT-ProfileTest\n"
+            'Exec=/usr/bin/env HTTPS_PROXY=http://proxy.invalid:8080 "/test/profile launcher" %U\n'
+            "DBusActivatable=true\nActions=Window;\n\n"
+            "[Desktop Action Window]\nName=Open\nExec=/test/open\n",
+            encoding="utf-8",
+        )
+        shortcut.chmod(0o600)
+        return shortcut
+
+    def test_gnome_refresh_keeps_the_launch_command_and_actions_under_the_new_id(self):
+        old = self.custom_shortcut()
+        new = old.with_name("profile-gnome.desktop")
+        for _ in range(2):
+            install.refresh_gnome_shortcut(self.data, old.name, new.name)
+        text = new.read_text()
+        self.assertIn('Exec=/usr/bin/env HTTPS_PROXY=http://proxy.invalid:8080 "/test/profile launcher" %U\n', text)
+        self.assertIn("StartupWMClass=ChatGPT-ProfileTest\n", text)
+        self.assertIn("[Desktop Action Window]\nName=Open\nExec=/test/open\n", text)
+        self.assertIn("DBusActivatable=false\n", text)
+        self.assertIn("NoDisplay=false\n", text)
+        self.assertIn("NoDisplay=true\n", old.read_text())
+        self.assertIn("DBusActivatable=true\n", old.read_text())
+        self.assertEqual(0o600, stat.S_IMODE(old.stat().st_mode))
+        self.assertEqual(0o600, stat.S_IMODE(new.stat().st_mode))
+        self.assertFalse(self.desktop.exists())
+
+    def test_gnome_refresh_keeps_the_old_menu_entry_on_failure(self):
+        old = self.custom_shortcut()
+        original = old.read_text()
+        new = old.with_name("profile-gnome.desktop")
+        publish = install.publish
+
+        def refuse_retiring(path, text, **kwargs):
+            if path == old:
+                raise PermissionError("cannot hide the old shortcut")
+            publish(path, text, **kwargs)
+
+        with patch.object(install, "publish", side_effect=refuse_retiring):
+            with self.assertRaises(PermissionError):
+                install.refresh_gnome_shortcut(self.data, old.name, new.name)
+        self.assertEqual(original, old.read_text())
+        self.assertFalse(new.exists())
+        new.write_text("another application")
+        with self.assertRaises(install.InstallError):
+            install.refresh_gnome_shortcut(self.data, old.name, new.name)
+        self.assertEqual(original, old.read_text())
+        self.assertEqual("another application", new.read_text())
+        for invalid in (old.name, "../other.desktop", "chatgpt.desktop"):
+            with self.subTest(invalid=invalid), self.assertRaises(install.InstallError):
+                install.refresh_gnome_shortcut(self.data, old.name, invalid)
 
     def test_failed_desktop_install_restores_previous_release(self):
         install.install(ROOT, self.data)
