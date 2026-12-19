@@ -11,6 +11,15 @@
     max-width: var(--local-chat-toolbar-space) !important;
     overflow: hidden;
 }
+header[data-cpn-header-cramped] [data-cpn-quota-label] {
+    display: none !important;
+}
+/* Keep Codex's native message navigation rail visible (>=48px gutter required by mHeg.i),
+   while yielding that gutter back to the composer when squeezed below ~450px. */
+html:is([data-chat-paired], [data-local-chat-child])[data-cpn-pane-kind="codex"] .thread-scroll-container {
+    padding-inline-start: clamp(0px, calc(100% - 400px), 52px) !important;
+    box-sizing: border-box !important;
+}
 [data-local-chat-stage] {
     --chat-gutter: 0px;
     margin-inline-start: var(--chat-gutter) !important;
@@ -151,6 +160,13 @@ html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-cont
     padding: 1px 2px;
     background: var(--nav-base);
     border-radius: 10px;
+}
+#secondary-chat-tools[data-codex-split] {
+    background: transparent;
+    padding: 0;
+}
+html[data-chat-paired] #secondary-chat-tools[data-codex-split] #secondary-chat-split .nav-caption {
+    display: none !important;
 }
 #secondary-chat-tools button { height: 28px; min-width: 29px; padding: 0 7px; color: var(--nav-muted); }
 #secondary-chat-tools button[aria-pressed="true"] { color: var(--nav-fg); background: var(--nav-hover); }
@@ -428,8 +444,19 @@ html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-cont
 [data-local-split-main="columns"] header.shell-header-controls {
     inset-inline-end: var(--pane-space) !important;
 }
-[data-local-split-main="columns"][data-local-pane-leading] :is(header.shell-header-controls, main) {
-    translate: var(--pane-space) 0 !important;
+[data-local-split-main="columns"][data-local-pane-leading] {
+    margin-inline-start: 0 !important;
+    margin-inline-end: 0 !important;
+    width: 100% !important;
+}
+[data-local-split-main="columns"][data-local-pane-leading] header.shell-header-controls {
+    inset-inline-start: var(--pane-start, var(--pane-space)) !important;
+    inset-inline-end: 0 !important;
+}
+[data-local-split-main="columns"][data-local-pane-leading] main {
+    margin-inline-start: var(--pane-space) !important;
+    width: calc(100% - var(--pane-start, var(--pane-space))) !important;
+    min-width: 0 !important;
 }
 [data-local-split-main="rows"][data-local-pane-leading] :is(header.shell-header-controls, main) {
     translate: 0 var(--pane-space) !important;
@@ -469,6 +496,10 @@ html[data-local-chat-child]:not([data-local-pick-chat]) :is(
     display: none !important;
 }
 /* A background lookup must never add another visible sidebar or reserve width. */
+html[data-cpn-mode-switching] [role="menu"] {
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
 html[data-local-chat-child][data-local-pick-chat] :is(
     aside.app-shell-left-panel, #app-shell-sidebar, [data-testid="app-shell-floating-left-panel"]
 ) {
@@ -483,7 +514,13 @@ html[data-local-chat-child][data-local-pick-chat] :is(
 html[data-local-chat-child] [data-app-shell-frame][data-app-shell-page-surface="true"] [data-app-shell-surface-backing] {
     inset-inline-start: 0 !important;
 }
-html[data-local-choosing] #app-shell-sidebar .sidebar-item:hover {
+html[data-local-choosing] #app-shell-sidebar :is(
+    .sidebar-item,
+    [role="listitem"] [data-sidebar-cycle-item],
+    [role="listitem"] a[data-interactive-row-link],
+    [role="listitem"] button[data-interactive-row-button],
+    [role="listitem"] [role="button"]
+):hover {
     outline: 1px solid light-dark(#087454, #77ddbb);
     outline-offset: -2px;
 }
@@ -496,11 +533,25 @@ html[data-local-choosing] #app-shell-sidebar .sidebar-item:hover {
     align-items: center;
     height: 32px;
     background: var(--nav-base);
+    border-radius: 8px;
+    -webkit-app-region: no-drag;
+    pointer-events: auto;
 }
-#secondary-pane-actions button { font-size: 12px; color: var(--nav-muted); padding: 0 6px; height: 28px; }
-#secondary-pane-actions button:last-child { font-size: 21px; width: 27px; }
-#secondary-pane-actions button[aria-pressed="true"] { background: var(--nav-hover); color: var(--nav-fg); }
-#secondary-pane-actions[data-empty] { left: 9px; right: auto !important; }
+#secondary-pane-actions button {
+    font-size: 12px;
+    color: var(--nav-muted);
+    padding: 0 6px;
+    height: 28px;
+    min-width: 26px;
+    -webkit-app-region: no-drag;
+    pointer-events: auto;
+}
+#secondary-pane-actions button:last-child { font-size: 20px; width: 28px; }
+#secondary-pane-actions button[aria-pressed="true"] { background: var(--nav-selected); color: var(--nav-active); font-weight: 500; }
+#secondary-pane-actions[data-compact] button:first-child:not([aria-pressed="true"]),
+html[data-local-chat-child][data-cpn-pane-kind="codex"] #secondary-pane-actions:not([data-empty]) button:first-child:not([aria-pressed="true"]) { font-size: 0; padding: 0 5px; min-width: 24px; }
+#secondary-pane-actions[data-compact] button:first-child:not([aria-pressed="true"])::before,
+html[data-local-chat-child][data-cpn-pane-kind="codex"] #secondary-pane-actions:not([data-empty]) button:first-child:not([aria-pressed="true"])::before { content: '⇄'; font-size: 13px; }
 #secondary-chat-slot {
     pointer-events: none;
     display: grid;
@@ -566,6 +617,9 @@ html:is([data-chat-paired], [data-local-chat-child]) [data-local-chat-caption] {
 html:is([data-chat-paired], [data-local-chat-child]) header.shell-header-controls {
     -webkit-app-region: no-drag;
     pointer-events: auto;
+}
+html:is([data-chat-paired], [data-local-chat-child])[data-cpn-active-pane="true"] header.shell-header-controls {
+    box-shadow: inset 0 -2px 0 light-dark(#087454, #77ddbb) !important;
 }
 html[data-cpn-moving] :is(header.shell-header-controls, .cpn-pane-move, [data-local-chat-caption]) {
     cursor: grabbing;

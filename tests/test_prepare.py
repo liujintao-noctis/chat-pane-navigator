@@ -35,6 +35,20 @@ class HandoffReleaseTests(unittest.TestCase):
         self.assertIn(b'e.threadRuntimeStatus=a;if("notLoaded"===a.type&&e.cwd==="/work/project")', patched)
         self.assertIn(b'e.resumeState="needs_resume"', patched)
 
+    def test_isolate_product_mode_removes_cross_mode_guard_and_marks_mode(self):
+        source = b"\n".join(target for target, _ in prepare.MODE_SWITCH_PATCH)
+        patched = prepare.isolate_product_mode(source)
+        self.assertNotIn(b'let g=e.get(D.o);', patched)
+        self.assertIn(b'document.documentElement.dataset.cpnProductMode=r', patched)
+        self.assertIn(b'document.documentElement.dataset.cpnProductMode!==O', patched)
+
+    def test_isolate_product_mode_rejects_unknown_bundle(self):
+        with self.assertRaises(prepare.ArchiveError):
+            prepare.isolate_product_mode(b"unknown mode switch")
+
+    def test_scheme_a_labels_cloud_chatgpt_chats_as_desktop_usage(self):
+        self.assertIn(b'"chatgpt"', Path(prepare.__file__).read_bytes())
+
 scan_mounts = prepare.mounted_cache_names
 
 

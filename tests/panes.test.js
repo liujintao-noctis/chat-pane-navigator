@@ -351,3 +351,137 @@ test('the other title strip swaps panes without changing the layout direction', 
     nativePane: { left: 240, top: 101, width: 1260, height: 43 } };
   assert.equal(panes.dockTarget(680, 148, false, geometry), null);
 });
+
+test('picking accepts a Codex task button row and ignores nested row actions', () => {
+  const { document, messages, panes, pair, receive } = loadPanes();
+  const sidebar = document.createElement('aside');
+  sidebar.id = 'app-shell-sidebar';
+  const item = document.createElement('div');
+  item.setAttribute('role', 'listitem');
+  const row = document.createElement('button');
+  row.setAttribute('data-sidebar-cycle-item', '');
+  row.textContent = '  rob nova\n  ACMMP测试优化  ';
+  const menuBtn = document.createElement('button');
+  menuBtn.setAttribute('aria-haspopup', 'menu');
+  row.append(menuBtn);
+  row.closest = selector => {
+    if (selector.includes('[data-sidebar-cycle-item]')) return row;
+    if (selector === '#app-shell-sidebar') return sidebar;
+    if (selector === '[role="listitem"]') return item;
+    return null;
+  };
+  row.contains = node => node === row || node === menuBtn;
+  menuBtn.closest = selector => {
+    if (selector === '[aria-haspopup="menu"]') return menuBtn;
+    if (selector === 'button') return menuBtn;
+    if (selector.includes('[data-sidebar-cycle-item]')) return row;
+    if (selector === '#app-shell-sidebar') return sidebar;
+    if (selector === '[role="listitem"]') return item;
+    return null;
+  };
+  sidebar.append(item);
+  item.append(row);
+  document.body.append(sidebar);
+
+  panes.setSplit('columns');
+  pair('host', 'child');
+  receive('start-pick', 'child');
+  assert.equal(document.documentElement.hasAttribute('data-local-choosing'), true);
+
+  const nestedClick = Object.assign(new Event('click', { cancelable: true }), { button: 0 });
+  Object.defineProperty(nestedClick, 'target', { value: menuBtn });
+  document.dispatchEvent(nestedClick);
+  assert.equal(nestedClick.defaultPrevented, false);
+  assert.equal(document.documentElement.hasAttribute('data-local-choosing'), true);
+
+  const rowClick = Object.assign(new Event('click', { cancelable: true }), { button: 0 });
+  Object.defineProperty(rowClick, 'target', { value: row });
+  document.dispatchEvent(rowClick);
+  assert.equal(rowClick.defaultPrevented, true);
+  assert.equal(document.documentElement.hasAttribute('data-local-choosing'), false);
+  const chosen = messages.find(message => message.type === 'choose');
+  assert.equal(chosen.selection.name, 'rob nova ACMMP测试优化');
+});
+
+test('leading columns keep header aligned after the open sidebar via --pane-start', () => {
+  const { document, panes, pair, receive, Element } = loadPanes();
+  const root = new Element();
+  root.rect = { left: 0, top: 0, width: 1400, height: 900, right: 1400 };
+  const aside = new Element();
+  aside.rect = { left: 0, top: 48, width: 260, height: 852, right: 260 };
+  const header = new Element();
+  header.rect = { left: 260, top: 48, width: 1140, height: 40, right: 1400 };
+  root.append(aside, header);
+  root.querySelector = selector => selector === 'aside.app-shell-left-panel' ? aside : null;
+  document.body.append(root);
+
+  panes.setSplit('columns');
+  pair('host', 'child');
+  panes.reproportion(header, null);
+  receive('move-pane', 'child', { edge: 'left' });
+  panes.reproportion(header, null);
+
+  const space = parseFloat(root.style.getPropertyValue('--pane-space'));
+  const start = parseFloat(root.style.getPropertyValue('--pane-start'));
+  assert.equal(root.hasAttribute('data-local-pane-leading'), true);
+  assert.equal(Math.round(start - space), 260);
+  assert.equal(header.style.getPropertyValue('--pane-start'), start + 'px');
+});
+
+test('focus-driven sidebar clicks route directly to the last clicked pane without picking mode', () => {
+  const { document, messages, panes, pair, receive } = loadPanes();
+  const sidebar = document.createElement('aside');
+  sidebar.id = 'app-shell-sidebar';
+  const item = document.createElement('div');
+  item.setAttribute('role', 'listitem');
+  const row = document.createElement('button');
+  row.setAttribute('data-sidebar-cycle-item', '');
+  row.textContent = 'Target Task';
+  row.closest = selector => {
+    if (selector.includes('[data-sidebar-cycle-item]')) return row;
+    if (selector === '#app-shell-sidebar') return sidebar;
+    if (selector === '[role="listitem"]') return item;
+    return null;
+  };
+  row.contains = node => node === row;
+  sidebar.append(item);
+  item.append(row);
+  const hostMain = document.createElement('main');
+  hostMain.closest = () => null;
+  document.body.append(sidebar, hostMain);
+
+  panes.setSplit('columns');
+  pair('host', 'child');
+  // Focus child pane
+  receive('focus', 'child');
+  assert.equal(document.documentElement.getAttribute('data-cpn-active-pane'), 'false');
+
+  // Pointerdown inside sidebar must NOT steal focus away from child pane
+  const sideDown = Object.assign(new Event('pointerdown', { cancelable: true }));
+  Object.defineProperty(sideDown, 'target', { value: row });
+  document.dispatchEvent(sideDown);
+
+  // Clicking sidebar row routes directly to focused child pane
+  const toChild = Object.assign(new Event('click', { cancelable: true }), { button: 0 });
+  Object.defineProperty(toChild, 'target', { value: row });
+  document.dispatchEvent(toChild);
+  assert.equal(toChild.defaultPrevented, true);
+  assert.equal(messages.filter(m => m.type === 'choose').length, 1);
+
+  // Clicking host main switches focus back to host
+  const hostDown = Object.assign(new Event('pointerdown', { cancelable: true }));
+  Object.defineProperty(hostDown, 'target', { value: hostMain });
+  document.dispatchEvent(hostDown);
+  assert.equal(document.documentElement.getAttribute('data-cpn-active-pane'), 'true');
+
+  // Sidebar click now routes natively to host (not intercepted)
+  const toHost = Object.assign(new Event('click', { cancelable: true }), { button: 0 });
+  Object.defineProperty(toHost, 'target', { value: row });
+  document.dispatchEvent(toHost);
+  assert.equal(toHost.defaultPrevented, false);
+  assert.equal(messages.filter(m => m.type === 'choose').length, 1);
+
+  // Closing split clears active pane attribute
+  panes.setSplit(null);
+  assert.equal(document.documentElement.hasAttribute('data-cpn-active-pane'), false);
+});

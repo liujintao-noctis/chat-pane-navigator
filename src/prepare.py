@@ -198,6 +198,22 @@ ASAR_BLOCK_SIZE = 4 * 1024 * 1024
 NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
 CACHE_ARTIFACTS = (*ARCHIVES, *(f"runtime/{name}" for name in NATIVE_HELPERS))
 CACHE_VERSIONS = 3
+MODE_SWITCH_ASSET = "832345.2c90bbffe3.js"
+MODE_SWITCH_DIGEST = "1a4d27fcdc94af1e003ece90f4d293088f85aca77cbbec34df5b59c586301c8a"
+MODE_SWITCH_PATCH = (
+    (
+        b'let m=E.a(e,"work"===r?E.O:E._);if(c&&Q(e,m),s)return void a("/");'
+        b'let g=e.get(D.o);if(null!=g&&null!=u&&("work"===r||null!=F.O(g)))'
+        b'{u.state?.sidebarThreadLocationId!=null&&a(i.Hb(u),{replace:!0,state:{...u.state,sidebarThreadLocationId:null}});return}',
+        b'let m=E.a(e,"work"===r?E.O:E._);'
+        b'if(document.documentElement.dataset.cpnProductMode=r,c&&Q(e,m),s)return void a("/");',
+    ),
+    (
+        b'O=A||f?"codex":m,T="denied"!==j.status||"unsupported-surface"===j.reason,k=C||f||!1;return ',
+        b'O=A||f?"codex":m,T="denied"!==j.status||"unsupported-surface"===j.reason,k=C||f||!1;'
+        b'document.documentElement.dataset.cpnProductMode!==O&&(document.documentElement.dataset.cpnProductMode=O);return ',
+    ),
+)
 READING_ANCHOR_ASSET = "841092.457e822f90.js"
 READING_ANCHOR_DIGEST = "4bdf6d039fc4d909f1f579b8a88657ae3221a837cf6ab804d0a20db6c28aec36"
 READING_ANCHOR_ALLOWED = b'tN&&rx.current?.routeBookmark==null&&"browser"!==rb.dataset.threadReading'
@@ -532,6 +548,14 @@ def add_handoff_view_markers(data):
     return data
 
 
+def isolate_product_mode(data):
+    if any(data.count(old) != 1 for old, _ in MODE_SWITCH_PATCH):
+        raise ArchiveError("当前客户端版本无法隔离 ChatGPT 与 Codex 模式视图。")
+    for old, new in MODE_SWITCH_PATCH:
+        data = data.replace(old, new, 1)
+    return data
+
+
 def mark_released_topics(data, project, status):
     old = b"delete e.passiveTurnId,e.threadRuntimeStatus=" + status + b"});"
     replacement = (
@@ -618,8 +642,8 @@ def label_quota_title(data):
         ), (
             b'let U=B??void 0;return M[6]!==z',
             b'let U=B??void 0,cpnThreadHost=s._(cpnTitleThreadStore.n9,N),'
-            b'cpnHost=window.cpnQuotaSource&&null!=N?(window.cpnQuotaSource.hostFor(N)??cpnThreadHost):null,'
-            b'cpnQuotaHost=cpnHost==="local"||cpnHost==="cpn-cli-quota"?cpnHost:null;'
+            b'cpnHost=window.cpnQuotaSource?(null!=N?(window.cpnQuotaSource.hostFor(N)??cpnThreadHost):"chatgpt"):null,'
+            b'cpnQuotaHost=cpnHost==="local"||cpnHost==="cpn-cli-quota"||cpnHost==="chatgpt"?cpnHost:null;'
             b'return M[48]!==cpnQuotaHost||M[6]!==z',
         ), (
             b'M[26]!==k?(b=null!=N?',
@@ -656,8 +680,8 @@ def label_alternate_quota_title(data):
         ), (
             b'let L=B??void 0;return C[6]!==q',
             b'let L=B??void 0,cpnThreadHost=o._(cpnTitleThreadStore.n9,S),'
-            b'cpnHost=window.cpnQuotaSource&&null!=S?(window.cpnQuotaSource.hostFor(S)??cpnThreadHost):null,'
-            b'cpnQuotaHost=cpnHost==="local"||cpnHost==="cpn-cli-quota"?cpnHost:null;'
+            b'cpnHost=window.cpnQuotaSource?(null!=S?(window.cpnQuotaSource.hostFor(S)??cpnThreadHost):"chatgpt"):null,'
+            b'cpnQuotaHost=cpnHost==="local"||cpnHost==="cpn-cli-quota"||cpnHost==="chatgpt"?cpnHost:null;'
             b'return C[48]!==cpnQuotaHost||C[6]!==q',
         ), (
             b'C[26]!==P?(v=null!=S?',
@@ -868,6 +892,10 @@ def build(source, destination, archive, assets, account_patch=None):
                 return b""
             data = read_entry(source, start, size, entry)
             return data if sha256(data).hexdigest() == digest else b""
+
+        mode_switch = recognized_module(MODE_SWITCH_ASSET, MODE_SWITCH_DIGEST)
+        if mode_switch:
+            register(modules, MODE_SWITCH_ASSET, isolate_product_mode(mode_switch))
 
         if shared_project:
             view = recognized_module(HANDOFF_VIEW_ASSET, HANDOFF_VIEW_DIGEST)

@@ -1,5 +1,5 @@
 // Local chat display controls. Read only the rendered conversation and keep its index in memory.
-import { boxZoom, closeCurrentPane, hasSecondaryChat, isRight, isSplit, orientation, paneMoveButton, releaseSecondaryChat, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
+import { boxZoom, closeCurrentPane, hasSecondaryChat, hostTopInset, isRight, isSplit, orientation, paneMoveButton, releaseSecondaryChat, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
 import { DirectoryList } from './directory-list.js';
 import { directoryAppearance } from './directory-appearance.js';
 import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
@@ -271,14 +271,138 @@ function candidate(selector) {
 }
 
 let priorStage;
+function isCodexMode() {
+  if (document.documentElement.getAttribute('data-cpn-product-mode') === 'codex') return true;
+  if (document.querySelector('#app-shell-sidebar [data-sidebar-mode]')?.getAttribute('data-sidebar-mode') === 'codex') {
+    return true;
+  }
+  const mode = document.querySelector('#app-shell-sidebar nav button[aria-label]');
+  return /codex/i.test(mode?.getAttribute('aria-label') || '');
+}
+
+function isLocalThreadPane() {
+  if (window.location.pathname.startsWith('/local/')) return true;
+  const activeTopic = document.querySelector('[data-cpn-active-topic]');
+  if (activeTopic?.getAttribute('data-cpn-active-topic')) return true;
+  const badge = candidate('header.shell-header-controls')?.querySelector('[data-cpn-quota-label]')
+    ?.getAttribute('data-cpn-quota-label');
+  return badge === 'local' || badge === 'cpn-cli-quota';
+}
+
+function isCodexPane() {
+  return isCodexMode() || isLocalThreadPane();
+}
+
+function updatePaneKind(codex) {
+  const kind = codex ? 'codex' : 'chat';
+  if (document.documentElement.getAttribute('data-cpn-pane-kind') !== kind) {
+    document.documentElement.setAttribute('data-cpn-pane-kind', kind);
+  }
+}
+
+function rightControlsEdge(nativeButtons, headerLeft, paneRight) {
+  const usable = paneRight - headerLeft;
+  const minRightLeft = headerLeft + Math.max(120, usable * 0.55);
+  const iconButtons = nativeButtons.map(({ area }) => area)
+    .filter(r => r.right <= paneRight + 2 && r.left >= headerLeft + 90 &&
+      (r.width < 65 || (r.width < 120 && r.left >= minRightLeft)))
+    .sort((a, b) => b.right - a.right);
+  let right = paneRight - 6;
+  for (const area of iconButtons) {
+    if (area.right < right - 48) break;
+    right = Math.min(right, area.left);
+  }
+  return right - 5;
+}
+
+function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThread) {
+  const usable = paneRight - headerRect.left;
+  const nativeButtons = Array.from(headerEl.querySelectorAll('button'), node => ({ node, area: rect(node) }))
+    .filter(({ area }) => area.width > 0 && area.height > 0);
+  const quotaLabel = headerEl.querySelector('[data-cpn-quota-label]');
+  const chooser = isRight() ? document.getElementById('secondary-pane-actions') : null;
+  const inset = isRight() ? hostTopInset() : 0;
+  const titleCandidate = nativeButtons.find(({ node, area }) => area.left < headerRect.left + 110 &&
+    area.width > 36 && (area.width > 68 || node === owner.titleArea || node.textContent?.trim()));
+  const headerKey = [
+    Math.round(headerRect.left), Math.round(headerRect.top), Math.round(headerRect.width), Math.round(headerRect.height),
+    Math.round(paneRight), hasThread ? 1 : 0, isRight() ? 1 : 0, isSplit() ? 1 : 0, hasSecondaryChat() ? 1 : 0,
+    nativeButtons.length, quotaLabel?.getAttribute('data-cpn-quota-label') || '',
+    quotaLabel?.textContent || '', quotaLabel ? Math.round(rect(quotaLabel).width) : 0,
+    titleCandidate?.node?.textContent?.length || 0,
+    chooser?.firstChild?.getAttribute?.('aria-pressed') || '', chooser?.firstChild?.textContent || '',
+    chooser ? Math.round(rect(chooser).width) : 0,
+    Math.round(inset), window.innerWidth,
+  ].join('|');
+  if (owner._lastHeaderKey === headerKey && owner.header === headerEl) {
+    return { usable };
+  }
+  owner._lastHeaderKey = headerKey;
+  let right = rightControlsEdge(nativeButtons, headerRect.left, paneRight);
+  const paneControls = !!orientation() && hasSecondaryChat();
+  owner.moveButton.hidden = owner.closeButton.hidden = !paneControls;
+  const hasVisibleTools = Array.from(owner.tools.children).some(child =>
+    !child.hidden && !(isRight() && child === owner.splitButton));
+  owner.tools.hidden = !hasVisibleTools;
+  updateRightControls(headerEl, hasThread || (!isRight() && hasVisibleTools), headerRect);
+  if (isRight()) {
+    const activeChooser = chooser ?? document.getElementById('secondary-pane-actions');
+    if (activeChooser) {
+      activeChooser.toggleAttribute('data-compact', usable < 760);
+      activeChooser.style.removeProperty('left');
+      pixels(activeChooser, 'right', window.innerWidth - right);
+      const chooserSize = rect(activeChooser);
+      const centered = headerRect.top + (headerRect.height - chooserSize.height) / 2;
+      pixels(activeChooser, 'top', Math.max(centered, inset > 0 ? inset + 6 : 0));
+      right -= chooserSize.width + 5;
+    }
+  }
+  const tip = isSplit() ? '切换分屏方向或收起分屏' : '左右分屏或上下分屏';
+  if (owner.splitButton.title !== tip) owner.splitButton.title = tip;
+  pressed(owner.splitButton, isSplit());
+  owner.tools.toggleAttribute('data-small', usable < 650);
+  owner.tools.toggleAttribute('data-tiny', usable < 460);
+  const toolsSize = hasVisibleTools ? rect(owner.tools) : { width: 0, height: 0 };
+  const toolsLeft = Math.max(headerRect.left + 4, right - toolsSize.width);
+  if (hasVisibleTools) {
+    pixels(owner.tools, 'left', toolsLeft);
+    pixels(owner.tools, 'top', headerRect.top + (headerRect.height - toolsSize.height) / 2);
+  }
+  headerEl.toggleAttribute('data-cpn-header-cramped', usable < 420);
+  const title = titleCandidate;
+  let captionTarget = title?.node ?? null;
+  if (captionTarget && quotaLabel) {
+    let container = captionTarget.parentElement;
+    while (container && container !== headerEl && !container.contains(quotaLabel)) {
+      container = container.parentElement;
+    }
+    if (container && container !== headerEl) captionTarget = container;
+  }
+  if (owner.titleArea && captionTarget !== owner.titleArea) {
+    owner.titleArea.removeAttribute('data-local-chat-caption');
+    owner.titleArea.style.removeProperty('--local-chat-toolbar-space');
+    owner.titleArea = null;
+  }
+  if (captionTarget) {
+    const captionBounds = captionTarget === title.node ? title.area : rect(captionTarget);
+    if (captionBounds.right > toolsLeft - 22 || captionTarget === owner.titleArea) {
+      const shellScale = boxZoom(headerEl, headerRect);
+      owner.titleArea = captionTarget;
+      captionTarget.toggleAttribute('data-local-chat-caption', true);
+      const minCaption = quotaLabel && usable >= 420 ? 140 : 36;
+      pixels(captionTarget, '--local-chat-toolbar-space', Math.max(minCaption, (toolsLeft - captionBounds.left - 22) / shellScale));
+    }
+  }
+  return { usable, toolsWidth: toolsSize.width, right };
+}
+
 function inspectChat() {
   const scroller = candidate('main .thread-scroll-container');
   const content = scroller?.querySelector(contentSelector);
   if (!content) return null;
   const header = candidate('header.shell-header-controls');
   if (!header) return null;
-  const mode = document.querySelector('#app-shell-sidebar nav button[aria-label]');
-  if (/codex/i.test(mode?.getAttribute('aria-label') || '')) return null;
+  if (isCodexPane()) return null;
   if (content !== directory?.content && !content.querySelector(promptSelector) &&
       !content.querySelector('[data-virtualized-turn]')) return null;
   const thread = content.closest('[data-conversation-id], [data-thread-id]');
@@ -563,6 +687,7 @@ class Directory {
       this.stage.removeAttribute('data-chat-wide');
       this.stage.style.removeProperty('--chat-gutter');
     }
+    this.header?.removeAttribute('data-cpn-header-cramped');
     this.titleArea?.style.removeProperty('--local-chat-toolbar-space');
     this.titleArea?.removeAttribute('data-local-chat-caption');
   }
@@ -663,42 +788,7 @@ class Directory {
     // The native tab browser owns part of the header when open. Its controls
     // must never be counted as usable space in the conversation column.
     const paneRight = Math.min(column.right, header.right);
-    const usable = paneRight - Math.max(header.left, stage.left);
-    const nativeButtons = Array.from(this.header.querySelectorAll('button'), node => ({ node, area: rect(node) }))
-      .filter(({ area }) => area.width > 0 && area.height > 0);
-    const endControls = nativeButtons.map(({ area }) => area).filter(r => r.right <= paneRight + 2 &&
-      r.left > paneRight - 139 && r.width < 65 && r.left >= stage.left + 90);
-    let right = Math.min(paneRight - 6, ...endControls.map(r => r.left)) - 5;
-    updateRightControls(this.header, true, header);
-    if (isRight()) {
-      const chooser = document.getElementById('secondary-pane-actions');
-      pixels(chooser, 'right', window.innerWidth - right);
-      const chooserSize = rect(chooser);
-      pixels(chooser, 'top', header.top + (header.height - chooserSize.height) / 2);
-      right -= chooserSize.width + 5;
-    }
-    const tip = isSplit() ? '切换分屏方向或收起分屏' : '左右分屏或上下分屏';
-    if (this.splitButton.title !== tip) this.splitButton.title = tip;
-    pressed(this.splitButton, isSplit());
-    const paneControls = !!orientation() && hasSecondaryChat();
-    this.moveButton.hidden = this.closeButton.hidden = !paneControls;
-    this.tools.toggleAttribute('data-small', usable < 650);
-    this.tools.toggleAttribute('data-tiny', usable < 494);
-    const { width: toolsWidth, height: toolsHeight } = rect(this.tools);
-    pixels(this.tools, 'left', Math.max(header.left + 4, right - toolsWidth));
-    pixels(this.tools, 'top', header.top + (header.height - toolsHeight) / 2);
-    const title = nativeButtons.find(({ node, area }) => area.left < header.left + 110 &&
-      area.width > 36 && (area.width > 68 || node === this.titleArea || node.textContent?.trim()));
-    if (this.titleArea && title?.node !== this.titleArea) {
-      this.titleArea.removeAttribute('data-local-chat-caption');
-      this.titleArea.style.removeProperty('--local-chat-toolbar-space');
-      this.titleArea = null;
-    }
-    if (title) {
-      this.titleArea = title.node;
-      title.node.toggleAttribute('data-local-chat-caption', true);
-      pixels(title.node, '--local-chat-toolbar-space', Math.max(42, (right - toolsWidth - title.area.left - 8) / shellScale));
-    }
+    positionHeaderControls(this, this.header, header, paneRight, true);
     this.mobile = isSplit() || stage.width < 815 || stage.height < 330;
     this.floating = stage.width < 675 || stage.height < 310;
     if (!this.mobile) this.popup = false;
@@ -1168,7 +1258,61 @@ class Directory {
   }
 }
 
+class CodexSplitBar {
+  constructor(header) {
+    this.header = header;
+    this.tools = element('div', 'local-chat-ui');
+    this.tools.id = 'secondary-chat-tools';
+    this.tools.setAttribute('data-codex-split', 'true');
+    this.tools.setAttribute('role', 'toolbar');
+    this.tools.setAttribute('aria-label', 'Codex 分屏');
+    this.splitButton = splitToggle();
+    this.moveButton = paneMoveButton(button('移动窗格', () => {}, null, '⠿'));
+    this.closeButton = button('关闭此窗格', closeCurrentPane, null, '×');
+    this.closeButton.classList.add('cpn-pane-close');
+    this.moveButton.hidden = this.closeButton.hidden = true;
+    this.tools.append(this.splitButton, this.moveButton, this.closeButton);
+    this.toast = element('div', 'local-chat-ui');
+    this.toast.id = 'secondary-chat-toast';
+    this.toast.setAttribute('role', 'status');
+    this.toast.hidden = true;
+    this.toastTimer = 0;
+    document.body.append(this.tools, this.toast);
+    this.position();
+  }
+
+  notice(message) {
+    this.toast.textContent = message;
+    this.toast.hidden = false;
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => { this.toast.hidden = true; }, 3200);
+  }
+
+  position() {
+    if (!this.header.isConnected) return;
+    reproportion(this.header);
+    const header = rect(this.header);
+    if (header.width < 1) return;
+    const scroller = candidate('main .thread-scroll-container');
+    const column = scroller?.parentElement ? rect(scroller.parentElement) : header;
+    const paneRight = column.width > 0 && column.right > header.left + 120
+      ? Math.min(column.right, header.right) : header.right;
+    positionHeaderControls(this, this.header, header, paneRight, !!scroller);
+  }
+
+  destroy() {
+    clearTimeout(this.toastTimer);
+    this.tools.remove();
+    this.toast.remove();
+    if (this.splitButton === menuOwner) closeMenu();
+    this.header?.removeAttribute('data-cpn-header-cramped');
+    this.titleArea?.style.removeProperty('--local-chat-toolbar-space');
+    this.titleArea?.removeAttribute('data-local-chat-caption');
+  }
+}
+
 let directory;
+let codexSplitBar;
 let pending = 0;
 let inspectAgain = true;
 
@@ -1178,18 +1322,19 @@ function sync() {
     directory?.watchIndex(false);
     return;
   }
-  if (directory && !inspectAgain && directory.route === window.location.pathname &&
+  const codex = isCodexPane();
+  updatePaneKind(codex);
+  if (codex && codexSplitBar && !inspectAgain && codexSplitBar.header.isConnected) {
+    codexSplitBar.position();
+    return;
+  }
+  if (!codex && directory && !inspectAgain && directory.route === window.location.pathname &&
       directory.content.isConnected && directory.header.isConnected) {
     directory.position();
     return;
   }
   inspectAgain = false;
   const chat = inspectChat();
-  if (!chat) {
-    const header = candidate('header.shell-header-controls');
-    reproportion(header);
-    updateRightControls(header, false);
-  }
   if (directory && (!chat || directory.content !== chat.content || directory.stage !== chat.stage ||
       directory.activePage !== chat.activePage || directory.threadId !== chat.threadId ||
       directory.route !== chat.route)) {
@@ -1197,13 +1342,34 @@ function sync() {
     directory = null;
   }
   if (chat) {
+    if (codexSplitBar) {
+      codexSplitBar.destroy();
+      codexSplitBar = null;
+    }
     if (!directory) directory = new Directory(chat);
     else {
       directory.header = chat.header;
       directory.position();
     }
+  } else {
+    const header = candidate('header.shell-header-controls');
+    if (codex && header) {
+      if (codexSplitBar && codexSplitBar.header !== header) {
+        codexSplitBar.destroy();
+        codexSplitBar = null;
+      }
+      if (!codexSplitBar) codexSplitBar = new CodexSplitBar(header);
+      else codexSplitBar.position();
+    } else {
+      if (codexSplitBar) {
+        codexSplitBar.destroy();
+        codexSplitBar = null;
+      }
+      reproportion(header);
+      updateRightControls(header, false);
+    }
   }
-  observeShell(chat);
+  observeShell(chat, codexSplitBar?.header);
 }
 
 function schedule() {
@@ -1226,6 +1392,8 @@ const changes = new MutationObserver(records => {
     if (target.closest?.('.local-chat-ui')) continue;
     if (directory?.content.contains(target) &&
         !['data-conversation-id', 'data-thread-id'].includes(record.attributeName)) continue;
+    if (!directory && target.closest?.('.thread-scroll-container') &&
+        !['data-conversation-id', 'data-thread-id', 'data-cpn-active-topic'].includes(record.attributeName)) continue;
     if (directory && target === document.body &&
         [...record.addedNodes, ...record.removedNodes].every(node =>
           node.nodeType === 1 && node.id !== 'root')) {
@@ -1237,40 +1405,56 @@ const changes = new MutationObserver(records => {
   }
 });
 
-function observeShell(chat) {
-  if (chat?.content === observedContent && chat?.header === observedHeader &&
+function observeShell(chat, codexHeader) {
+  const activeHeader = chat?.header ?? codexHeader;
+  if (chat?.content === observedContent && activeHeader === observedHeader &&
       chat?.stage === observedStage) return;
   observedContent = chat?.content;
-  observedHeader = chat?.header;
+  observedHeader = activeHeader;
   observedStage = chat?.stage;
   changes.disconnect();
   const options = { childList: true, attributes: true,
-    attributeFilter: ['data-app-shell-active-page', 'data-conversation-id', 'data-thread-id', 'hidden'] };
-  if (!chat) {
+    attributeFilter: ['data-app-shell-active-page', 'data-conversation-id', 'data-thread-id',
+      'data-cpn-active-topic', 'data-cpn-quota-label', 'data-sidebar-mode', 'hidden'] };
+  if (!chat && !codexHeader) {
     changes.observe(document.body, { ...options, subtree: true });
     return;
   }
   const shell = new Set();
-  for (const first of [chat.content, chat.header.parentElement]) {
+  for (const first of [chat?.content, activeHeader?.parentElement].filter(Boolean)) {
     for (let node = first; node; node = node.parentElement) {
       shell.add(node);
       if (node === document.body) break;
     }
   }
   for (const node of shell) changes.observe(node, options);
-  changes.observe(chat.header, { childList: true, subtree: true, attributes: true,
-    attributeFilter: ['data-state', 'aria-expanded', 'hidden'] });
+  const sidebar = document.getElementById('app-shell-sidebar');
+  if (sidebar && !shell.has(sidebar)) {
+    changes.observe(sidebar, { subtree: true, attributes: true, attributeFilter: ['data-sidebar-mode'] });
+  }
+  if (activeHeader) {
+    changes.observe(activeHeader, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['data-state', 'aria-expanded', 'data-cpn-quota-label', 'hidden'] });
+  }
 }
 
 changes.observe(document.body, { childList: true, subtree: true, attributes: true,
-  attributeFilter: ['data-app-shell-active-page', 'hidden'] });
+  attributeFilter: ['data-app-shell-active-page', 'data-cpn-active-topic', 'data-cpn-quota-label',
+    'data-sidebar-mode', 'hidden'] });
+new MutationObserver(scheduleInspection).observe(document.documentElement, {
+  attributes: true, attributeFilter: ['data-cpn-product-mode'],
+});
 document.addEventListener('transitionend', event => {
   if (event.target.closest?.('.local-chat-ui') || directory?.content.contains(event.target)) return;
   if (/^(width|height|left|right|transform|margin|padding|flex|grid)/.test(event.propertyName)) schedule();
 }, true);
 
-usePanes(scheduleInspection, message => directory?.notice(message));
-window.addEventListener('resize', schedule);
+usePanes(scheduleInspection, message => (directory ?? codexSplitBar)?.notice(message));
+window.addEventListener('resize', () => {
+  if (directory) directory._lastHeaderKey = null;
+  if (codexSplitBar) codexSplitBar._lastHeaderKey = null;
+  schedule();
+});
 window.navigation?.addEventListener('currententrychange', scheduleInspection);
 window.addEventListener('popstate', scheduleInspection);
 window.addEventListener('hashchange', scheduleInspection);

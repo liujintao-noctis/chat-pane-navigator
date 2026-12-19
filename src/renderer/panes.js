@@ -82,6 +82,10 @@ export function isSplit() {
   return open || isRight();
 }
 
+export function hostTopInset() {
+  return companionLayout?.workspace?.top ?? 0;
+}
+
 export function usePanes(callback, notify) {
   onChange = callback;
   announce = notify;
@@ -95,11 +99,27 @@ function requestWindow(action, detail) {
   window.dispatchEvent(new CustomEvent('secondary-chat-' + action, { detail }));
 }
 
+function syncActivePaneAttr(activePane) {
+  if (!open && !isRight()) {
+    document.documentElement.removeAttribute('data-cpn-active-pane');
+    return;
+  }
+  const active = isRight() ? activePane === 'child' : activePane !== 'child';
+  document.documentElement.setAttribute('data-cpn-active-pane', active ? 'true' : 'false');
+}
+
 function updateFocus(right) {
   const label = right ? '第二聊天区已选中' : '第二聊天区';
-  if (open && slot.getAttribute('aria-label') !== label) {
-    slot.setAttribute('aria-label', label);
-    slot.dataset.selected = right ? '1' : '0';
+  if (!open) {
+    syncActivePaneAttr('host');
+    return;
+  }
+  const changed = slot.getAttribute('aria-label') !== label;
+  slot.setAttribute('aria-label', label);
+  slot.dataset.selected = right ? '1' : '0';
+  syncActivePaneAttr(right ? 'child' : 'host');
+  if (changed) {
+    if (childId) channel.postMessage({ type: 'focus-state', from: viewId, to: childId, active: !!right });
     notifyWindow();
   }
 }
@@ -110,8 +130,11 @@ function removeSpace() {
   root.removeAttribute('data-local-split-main');
   root.removeAttribute('data-local-pane-leading');
   root.style.removeProperty('--pane-space');
+  root.style.removeProperty('--pane-start');
   dimensions?.header.style.removeProperty('--pane-space');
+  dimensions?.header.style.removeProperty('--pane-start');
   dimensions?.body?.style.removeProperty('--pane-space');
+  dimensions?.body?.style.removeProperty('--pane-start');
   releaseUpper(dimensions?.stage);
   root = dimensions = null;
 }
@@ -135,6 +158,7 @@ function close() {
   slot.setAttribute('data-folded', '');
   slot.setAttribute('aria-label', '分屏已收起');
   slot.dataset.selected = '0';
+  syncActivePaneAttr('host');
   notifyWindow();
   separator.hidden = true;
   removeSpace();
@@ -171,6 +195,7 @@ window.addEventListener('secondary-chat-paired', event => {
     opening = '';
     slot.textContent = '';
     requestWindow('accept-pair', id);
+    channel.postMessage({ type: 'focus-state', from: viewId, to: childId, active: slot.dataset.selected === '1' });
     notifyWindow();
     publishPreviewLayout();
     onChange();
@@ -187,7 +212,7 @@ window.addEventListener('secondary-chat-pair-ended', event => {
     guide.hidden = true;
     chooseButton(false);
     if (controls) controls.hidden = true;
-    for (const attr of ['data-local-chat-child', 'data-local-pane-folded', 'data-local-pick-chat']) {
+    for (const attr of ['data-local-chat-child', 'data-local-pane-folded', 'data-local-pick-chat', 'data-cpn-active-pane']) {
       document.documentElement.removeAttribute(attr);
     }
     onChange();
@@ -237,6 +262,7 @@ export function setSplit(direction, chat = null) {
     selectedChat = chat;
   }
   if (open) {
+    if (chat) updateFocus(true);
     onChange();
     deliverSelection();
     return;
@@ -247,6 +273,7 @@ export function setSplit(direction, chat = null) {
   slot.setAttribute('aria-label', '第二聊天区');
   slot.textContent = childId ? '' : '正在打开第二个聊天区…';
   slot.hidden = separator.hidden = false;
+  updateFocus(!!chat);
   if (!childId) {
     const id = opening = crypto.randomUUID();
     slot.dataset.pair = id;
@@ -304,12 +331,17 @@ export function reproportion(header, stage) {
   const top = Math.max(0, bar.top - (dimensions?.stacked ? oldOffset : 0));
   const height = window.innerHeight - top;
   if (bar.width < 1 || height < 1) return;
-  const side = Math.max(0, bar.left - (dimensions?.stacked ? 0 : oldOffset));
+  const leftPanel = !stacked ? container.querySelector('aside.app-shell-left-panel') : null;
+  const panelRect = leftPanel?.getBoundingClientRect();
+  const side = panelRect && panelRect.width > 1
+    ? Math.max(0, Math.round(panelRect.right))
+    : Math.max(0, bar.left - (dimensions?.stacked ? 0 : oldOffset));
   const workspace = { left: side, top, width: total - side, height };
   const { available, low, high, size } = paneSize(workspace, stacked, ratios[axis]);
   // CSS zoom can differ between the shell and the fixed split controls.
   const scale = boxZoom(root, root.getBoundingClientRect());
   const reserve = Math.round((size + grip) / scale);
+  const start = Math.round((side + size + grip) / scale);
   const fingerprint = [axis, leading, total, side, top, height, size, reserve].join('/');
   const upper = stacked ? stage : null;
   const body = stage?.closest('main') || root.querySelector('main');
@@ -321,12 +353,18 @@ export function reproportion(header, stage) {
   const resize = dimensions && dimensions.stacked === stacked &&
     (dimensions.total !== total || dimensions.side !== side || dimensions.top !== top || dimensions.height !== height);
   if (dimensions?.stage && dimensions.stage !== upper) releaseUpper(dimensions.stage);
-  if (dimensions && dimensions.header !== header) dimensions.header.style.removeProperty('--pane-space');
-  if (dimensions?.body && dimensions.body !== body) dimensions.body.style.removeProperty('--pane-space');
+  if (dimensions && dimensions.header !== header) {
+    dimensions.header.style.removeProperty('--pane-space');
+    dimensions.header.style.removeProperty('--pane-start');
+  }
+  if (dimensions?.body && dimensions.body !== body) {
+    dimensions.body.style.removeProperty('--pane-space');
+    dimensions.body.style.removeProperty('--pane-start');
+  }
   const [nativePane, primaryPane] = paneBoxes(workspace, stacked, leading, size);
   dimensions = { fingerprint, size, low, high, available, side, top, height, header, body, stage: upper,
     workspace, nativePane, primaryPane, tabHeight: bar.height,
-    leading, offset: reserve * scale,
+    leading, offset: (stacked ? reserve : start) * scale,
     total, stacked, ratio: (size + grip / 2) / available };
   publishPreviewLayout();
   const { left: paneLeft, top: paneTop, width: paneWidth, height: paneHeight } = nativePane;
@@ -359,7 +397,10 @@ export function reproportion(header, stage) {
   else publish();
   // Non-inheriting CSS properties keep this change local to the shell boxes.
   for (const box of [root, header, body]) {
-    if (box) box.style.setProperty('--pane-space', reserve + 'px');
+    if (box) {
+      box.style.setProperty('--pane-space', reserve + 'px');
+      box.style.setProperty('--pane-start', start + 'px');
+    }
   }
   root.toggleAttribute('data-local-pane-leading', leading);
   if (upper) fitUpper(upper, leading ? window.innerHeight : paneTop - grip);
@@ -858,9 +899,14 @@ export function updateRightControls(header, hasThread, headerBounds) {
   });
   controls.toggleAttribute('data-empty', !hasThread && !hasTitle);
   if (!hasThread) {
-    const top = (bounds ? bounds.top + 5 : 47) + 'px';
+    const minTop = child ? (companionLayout?.workspace?.top ?? 0) + 6 : 0;
+    const baseTop = bounds ? bounds.top + 5 : 47;
+    const top = Math.max(baseTop, minTop) + 'px';
     if (controls.style.top !== top) controls.style.top = top;
-    if (!child && bounds) controls.style.right = Math.max(8, window.innerWidth - bounds.right + 96) + 'px';
+    if (bounds) {
+      controls.style.removeProperty('left');
+      controls.style.right = Math.max(8, window.innerWidth - bounds.right + (child ? 12 : 96)) + 'px';
+    }
   }
   if (child && hasThread && !hadThread) {
     showRightList(false);
@@ -869,14 +915,24 @@ export function updateRightControls(header, hasThread, headerBounds) {
 
 }
 
-const rowSelector = '.sidebar-item[role="button"], button.sidebar-item, a.sidebar-item';
+const rowSelector = '.sidebar-item[role="button"], button.sidebar-item, a.sidebar-item, ' +
+  '[role="listitem"] [data-sidebar-cycle-item], [role="listitem"] a[data-interactive-row-link], ' +
+  '[role="listitem"] button[data-interactive-row-button], [role="listitem"] [role="button"]';
 const rowKeySelector = '[data-sidebar-chatgpt-conversation-key]';
+
+function normalizeRowName(text) {
+  return (text || '').trim().replace(/\s+/g, ' ');
+}
 
 function reference(row) {
   const key = row.closest(rowKeySelector)?.getAttribute('data-sidebar-chatgpt-conversation-key') ||
-    row.closest('[data-sidebar-archive-chatgpt-id]')?.getAttribute('data-sidebar-archive-chatgpt-id');
-  const name = (row.getAttribute('aria-label') || row.textContent || '').trim();
-  return { key, name };
+    row.closest('[data-sidebar-archive-chatgpt-id]')?.getAttribute('data-sidebar-archive-chatgpt-id') ||
+    row.closest('[data-sidebar-archive-thread-id]')?.getAttribute('data-sidebar-archive-thread-id');
+  const name = normalizeRowName(row.getAttribute('aria-label') || row.textContent);
+  const mode = key?.startsWith('chatgpt:') || row.closest('[data-sidebar-chatgpt-conversation-key], [data-sidebar-archive-chatgpt-id]')
+    ? 'work'
+    : (row.closest('#app-shell-sidebar')?.querySelector('[data-sidebar-mode]')?.getAttribute('data-sidebar-mode') || '');
+  return { key, name, mode };
 }
 
 export function sidebarTarget(target) {
@@ -888,14 +944,53 @@ export function sidebarTarget(target) {
   return result;
 }
 
+function isNestedRowAction(target, row) {
+  if (target.closest?.('[aria-haspopup="menu"]')) return true;
+  const actionButton = target.closest?.('button');
+  return !!(actionButton && actionButton !== row && row?.contains(actionButton));
+}
+
 function deliverSelection() {
   if (!selectedChat || !childId) return;
   channel.postMessage({ type: 'choose', from: viewId, to: childId, selection: selectedChat });
   selectedChat = null;
 }
 
+async function switchChildProductMode(sidebar, targetMode, isCurrent) {
+  const scope = sidebar?.closest?.('aside.app-shell-left-panel') || sidebar || document;
+  const trigger = [...scope.querySelectorAll('button[aria-haspopup="menu"]')].find(button => {
+    const label = button.getAttribute('aria-label') || '';
+    const text = normalizeRowName(button.textContent);
+    return /switch mode|切换模式/i.test(label) || /^(ChatGPT|Codex)( Work)?$/i.test(text);
+  });
+  if (!trigger) return false;
+  const targetLabel = targetMode === 'codex' ? /^Codex$/i : /^ChatGPT(\s+Work)?$/i;
+  document.documentElement.setAttribute('data-cpn-mode-switching', '');
+  try {
+    trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
+    trigger.click();
+    for (let i = 0; i < 12; i++) {
+      await new Promise(resolve => setTimeout(resolve, 60));
+      if (!isCurrent()) return false;
+      const items = [...document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menu"] [role="menuitemradio"]')];
+      const item = items.find(node => targetLabel.test(normalizeRowName(node.firstElementChild?.firstElementChild?.textContent || node.textContent).split(/\s{2,}/)[0]) ||
+        (targetMode === 'codex' ? /^\s*Codex\b/i.test(node.textContent || '') : /^\s*ChatGPT\b/i.test(node.textContent || '')));
+      if (item) {
+        item.click();
+        return true;
+      }
+    }
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return false;
+  } finally {
+    document.documentElement.removeAttribute('data-cpn-mode-switching');
+  }
+}
+
 async function chooseConversation(selected) {
   const serial = ++selectionSerial;
+  const desiredMode = selected.key?.startsWith('chatgpt:') ? 'work' : (selected.mode || '');
+  let switchedMode = false;
   let scrollArea;
   // A cold client can show the shell before any history rows are available.
   // Count search attempts only after the sidebar has rendered real conversations.
@@ -905,16 +1000,37 @@ async function chooseConversation(selected) {
     if (!sidebar || !document.documentElement.hasAttribute('data-local-pick-chat')) {
       if (i % 7 === 0) showRightList(true);
     } else {
+      const currentMode = sidebar.querySelector('[data-sidebar-mode]')?.getAttribute('data-sidebar-mode') ||
+        document.documentElement.dataset.cpnProductMode || '';
+      if (desiredMode && currentMode && currentMode !== desiredMode && !switchedMode) {
+        switchedMode = true;
+        if (await switchChildProductMode(sidebar, desiredMode, () => serial === selectionSerial)) {
+          scrollArea = null;
+          searches = 0;
+          await new Promise(resolve => setTimeout(resolve, 250));
+          continue;
+        }
+      }
       if (sidebar.querySelector(rowKeySelector) || sidebar.querySelector('[role="listitem"]')) searches++;
       let match;
       if (selected.key) {
         const key = CSS.escape(selected.key);
         const keyed = sidebar.querySelector(
-          `[data-sidebar-chatgpt-conversation-key="${key}"], [data-sidebar-archive-chatgpt-id="${key}"]`);
+          `[data-sidebar-chatgpt-conversation-key="${key}"], [data-sidebar-archive-chatgpt-id="${key}"], [data-sidebar-archive-thread-id="${key}"]`);
         match = keyed?.matches(rowSelector) ? keyed : keyed?.querySelector(rowSelector);
       } else {
-        const same = [...sidebar.querySelectorAll(rowSelector)].filter(row => reference(row).name === selected.name);
-        if (same.length === 1) match = same[0];
+        const targetName = normalizeRowName(selected.name);
+        const rows = [...sidebar.querySelectorAll(rowSelector)];
+        const same = rows.filter(row => reference(row).name === targetName);
+        if (same.length === 1) {
+          match = same[0];
+        } else if (targetName) {
+          const prefixed = rows.filter(row => {
+            const candidateName = reference(row).name;
+            return candidateName && (candidateName.startsWith(targetName) || targetName.startsWith(candidateName));
+          });
+          if (prefixed.length === 1) match = prefixed[0];
+        }
       }
       if (match) {
         match.click();
@@ -945,7 +1061,9 @@ async function chooseConversation(selected) {
 channel.onmessage = event => {
   const { from, to, type, selection } = event.data || {};
   if (!from || from === viewId || to !== viewId) return;
-  if ((type === 'pick-on' || type === 'pick-off') && parentId && from === parentId) {
+  if (type === 'focus-state' && parentId && from === parentId) {
+    syncActivePaneAttr(event.data.active ? 'child' : 'host');
+  } else if ((type === 'pick-on' || type === 'pick-off') && parentId && from === parentId) {
     chooseButton(type === 'pick-on');
   } else if ((type === 'folded' || type === 'revealed') && parentId && from === parentId) {
     const folded = type === 'folded';
@@ -958,8 +1076,10 @@ channel.onmessage = event => {
       showRightList(false);
     } else onChange();
   } else if (type === 'preview-layout' && parentId && from === parentId) {
+    const prevInset = companionLayout?.workspace?.top ?? 0;
     companionLayout = event.data.layout;
     if (moving && latestPoint) paintPreview(latestPoint);
+    else if ((companionLayout?.workspace?.top ?? 0) !== prevInset) onChange();
   } else if (type === 'local-resize' && parentId && from === parentId) {
     paintPreview(event.data.point);
   } else if (type === 'local-resize-end' && parentId && from === parentId) {
@@ -977,7 +1097,7 @@ channel.onmessage = event => {
 };
 document.addEventListener('pointerdown', event => {
   if (open) {
-    updateFocus(false);
+    if (!event.target.closest?.('#app-shell-sidebar')) updateFocus(false);
     if (choosing && !event.target.closest?.('#app-shell-sidebar')) setPicking(false);
   }
   if (!isRight()) return;
@@ -990,16 +1110,19 @@ document.addEventListener('pointerdown', event => {
   }
 }, true);
 document.addEventListener('click', event => {
-  if (open && choosing && event.button === 0 &&
-      !event.target.closest?.('[aria-haspopup="menu"], .sidebar-item button')) {
-    const picked = sidebarTarget(event.target);
-    if (picked) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      setPicking(false);
-      selectedChat = picked;
-      deliverSelection();
-      return;
+  if (open && childId && (choosing || slot.dataset.selected === '1') && event.button === 0) {
+    const row = event.target.closest?.(rowSelector);
+    if (!isNestedRowAction(event.target, row)) {
+      const picked = sidebarTarget(event.target);
+      if (picked) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (choosing) setPicking(false);
+        selectedChat = picked;
+        updateFocus(true);
+        deliverSelection();
+        return;
+      }
     }
   }
   if (isRight() && event.target.closest?.('#app-shell-sidebar .sidebar-item') &&
