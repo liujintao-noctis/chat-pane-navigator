@@ -19,25 +19,24 @@ const mainPage = 'app://-/index.html';
 const appPages = new Set([mainPage, 'app://-/detached-window.html']);
 const resizeVisibilityGraceMs = 320;
 const helperExitGraceMs = 1000;
+const openingRequestMs = 20000;
 const releaseRequestMs = 5000;
 const { rememberPrimary } = require('./chat-pane-navigator-window-placement.cjs');
 const isViewId = value => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 const appPage = url => url.split(/[?#]/, 1)[0];
 
-function validShape(shape) {
-  return Array.isArray(shape) && shape.length === 7 && [0, 1, 2, 3, 4, 5, 6].every(i =>
-    Object.hasOwn(shape, i) && Number.isFinite(shape[i]) && shape[i] >= 0 && shape[i] <= 1) &&
-    shape[0] + shape[5] <= 1.000001 && shape[1] + shape[6] <= 1.000001;
-}
+const fractions = (values, count) => Array.isArray(values) && values.length === count &&
+  Array.from(values).every(value => Number.isFinite(value) && value >= 0 && value <= 1);
 
-function directOpenRequest(url) {
-  try {
-    const route = new URL(url).searchParams.get('initialRoute');
-    return route?.startsWith('/') ? new URL('app://-' + route).searchParams.get('chat-pane-request') : null;
-  } catch {
-    return null;
-  }
+function validShape(shape) {
+  if (!Array.isArray(shape) || ![7, 8].includes(shape.length) || !fractions(shape.slice(0, 7), 7) ||
+      shape[0] + shape[5] > 1.000001 || shape[1] + shape[6] > 1.000001) return false;
+  if (shape.length === 7) return true;
+  const overlay = shape[7];
+  return Array.isArray(overlay) && overlay.length === 2 && typeof overlay[0] === 'boolean' &&
+    Array.isArray(overlay[1]) && overlay[1].length <= 8 && Array.from(overlay[1]).every(rect =>
+      fractions(rect, 4) && rect[0] < rect[2] && rect[1] < rect[3]);
 }
 
 function fileNewWindowItem() {
@@ -48,10 +47,19 @@ function fileNewWindowItem() {
 }
 
 function restorePaneThrottling(pair) {
-  if (!pair.resizeTimer) return;
   clearTimeout(pair.resizeTimer);
   pair.resizeTimer = null;
+  if (pair.move || !pair.restoreThrottling) return;
+  pair.restoreThrottling = false;
   if (!pair.child.win.isDestroyed()) pair.child.wc.setBackgroundThrottling(true);
+}
+
+function keepPaneVisible(pair) {
+  const child = pair.child.wc;
+  if (child.getBackgroundThrottling()) {
+    child.setBackgroundThrottling(false);
+    pair.restoreThrottling = true;
+  }
 }
 
 function holdPaneVisibilityDuringResize(pair, window) {
@@ -66,9 +74,9 @@ function holdPaneVisibilityDuringResize(pair, window) {
   if (pair.resizeTimer) {
     clearTimeout(pair.resizeTimer);
   } else {
-    const child = pair.child.wc;
-    if (window !== host || !child.getBackgroundThrottling()) return;
-    child.setBackgroundThrottling(false);
+    if (window !== host) return;
+    keepPaneVisible(pair);
+    if (!pair.restoreThrottling) return;
   }
   pair.resizeTimer = setTimeout(() => restorePaneThrottling(pair), resizeVisibilityGraceMs);
   pair.resizeTimer.unref();
@@ -114,7 +122,9 @@ function wireWindows() {
     const { id, host, child } = pair;
     if (pairs.get(id) !== pair) return;
     pairs.delete(id);
+    clearTimeout(pair.openDeadline);
     clearTimeout(pair.move?.deadline);
+    pair.move = null;
     host.pair = null;
     if (child) child.pair = null;
     restorePaneThrottling(pair);
@@ -122,7 +132,8 @@ function wireWindows() {
     if (host !== departing && reason) send(host, 'ended', pair, reason);
     if (child && child !== departing) {
       if (pair.offered) send(child, 'ended', pair, reason);
-      trackMain(child);
+      if (!pair.promoting && !pair.worker?.embedded && !child.win.isDestroyed()) child.win.close();
+      else trackMain(child);
     }
   }
 
@@ -182,10 +193,14 @@ function wireWindows() {
       const exited = () => {
         worker.exited = true;
         clearTimeout(worker.deadline);
-        if (!pair.promoting) failed();
       };
       subprocess.once('exit', exited);
-      subprocess.once('close', exited);
+      // The embedding acknowledgement can still be in stdout when 'exit' arrives.
+      subprocess.once('close', () => {
+        worker.closed = true;
+        exited();
+        failed();
+      });
       subprocess.on('error', failed);
       if (subprocess.stdout) {
         createInterface({ input: subprocess.stdout }).on('line', line => receiveHelper(pair, worker, line));
@@ -200,14 +215,19 @@ function wireWindows() {
         writeShape(pair);
       });
     }
-    pair.worker.pending = pair.move ? [...pair.shape, pair.move.token] : pair.shape;
+    const overlay = pair.shape[7];
+    if (overlay) pair.worker.pending = [...pair.shape.slice(0, 7), pair.move?.token ?? null, overlay];
+    else pair.worker.pending = pair.move ? [...pair.shape, pair.move.token] : pair.shape;
     writeShape(pair);
   }
 
-  function stopMove(pair) {
+  function stopMove(pair, released = false) {
     if (!pair.move) return;
+    const keepVisible = released && pair.move.kind === 'resize' && pair.move.dragging;
     clearTimeout(pair.move.deadline);
     pair.move = null;
+    if (keepVisible) holdPaneVisibilityDuringResize(pair, pair.host.win);
+    else if (!pair.resizeTimer) restorePaneThrottling(pair);
     for (const state of [pair.host, pair.child]) send(state, 'move-state', pair, false);
     resizePair(pair);
   }
@@ -220,14 +240,48 @@ function wireWindows() {
       worker.detached = true;
       return;
     }
+    if (sample === 'embedded') {
+      worker.embedded = true;
+      clearTimeout(pair.openDeadline);
+      pair.openDeadline = null;
+      return;
+    }
     if (!pair.move) return;
     if (!Array.isArray(sample) || sample.length !== 4 || sample[0] !== pair.move.token ||
         typeof sample[3] !== 'boolean') return;
     const [, x, y, released] = sample;
+    const move = pair.move;
     if (Number.isFinite(x) && Number.isFinite(y)) {
-      send(pair.host, 'move-point', pair, { x, y, released, child: pair.move.child });
+      const { origin, width, height, child, kind, title } = move;
+      const dx = x - origin[0];
+      const dy = y - origin[1];
+      move.dragging ||= Math.hypot(dx * width, dy * height) >= (kind === 'resize' ? 2 : 6);
+      if (move.dragging) {
+        const point = { x, y, dx, dy, released, child, kind, title };
+        send(pair.host, 'move-point', pair, point);
+        if (!released) send(pair.child, 'move-point', pair, point);
+      }
     }
-    if (released) stopMove(pair);
+    if (released) stopMove(pair, true);
+  }
+
+  function startMove(pair, state, value) {
+    const point = value?.point;
+    if (!Array.isArray(point) || point.length !== 2 ||
+        ![point[0], point[1]].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return;
+    const child = pair.child === state;
+    const kind = value.kind === 'resize' ? 'resize' : 'dock';
+    if (kind === 'resize' && child) return;
+    const [w, h, , , , left, top] = pair.shape;
+    const origin = child ? [left + point[0] * w, top + point[1] * h] : point;
+    const { width, height } = pair.host.win.getContentBounds();
+    const title = typeof value.title === 'string' ? value.title.slice(0, 160) : '';
+    const deadline = setTimeout(() => stopMove(pair), 30000);
+    deadline.unref();
+    pair.move = { token: randomUUID(), child, kind, origin, width, height, title, deadline };
+    keepPaneVisible(pair);
+    for (const member of [pair.host, pair.child]) send(member, 'move-state', pair, true);
+    resizePair(pair);
   }
 
   function releaseHost(pair) {
@@ -250,7 +304,7 @@ function wireWindows() {
       // Native beforeunload may still keep the former host as a normal window.
       host.win.close();
     };
-    if (worker && !worker.exited) {
+    if (worker && !worker.closed) {
       worker.process.once('close', () => {
         if (worker.detached) promote();
         else finishPair(pair, 'failed');
@@ -279,8 +333,8 @@ function wireWindows() {
   app.on('browser-window-created', (_event, win) => {
     const wc = win.webContents;
     const session = wc.session;
-    const state = { win, wc };
-    reserveChild(openingFile.getStore(), state);
+    const state = { win, wc, session };
+    const request = openingFile.getStore();
     if (!sessions.has(session)) {
       session.registerPreloadScript({
         type: 'frame',
@@ -300,7 +354,10 @@ function wireWindows() {
     });
     for (const event of ['hide', 'minimize']) {
       win.on(event, () => {
-        if (state.pair?.host === state) restorePaneThrottling(state.pair);
+        if (state.pair?.host === state) {
+          stopMove(state.pair);
+          restorePaneThrottling(state.pair);
+        }
       });
     }
     wc.on('did-start-navigation', (details, url, sameDocument, mainFrame) => {
@@ -315,14 +372,15 @@ function wireWindows() {
       if ((details.isMainFrame ?? mainFrame) && state.navigation) state.navigation.url = details.url ?? url;
     });
     wc.on('did-navigate', (_event, url) => {
-      const initial = !state.committed && !state.viewId;
-      state.committed = true;
       state.loaded = false;
       state.navigation = null;
-      if (!initial || !appPages.has(appPage(url))) leave('closed');
-      else if (!state.pair) {
-        const request = pairs.get(directOpenRequest(url));
-        if (request && !request.fileStarted) reserveChild(request, state);
+      if (state.viewId || !appPages.has(appPage(url))) leave('closed');
+      else if (request && !request.child && request.host.session === session) {
+        if (pairs.get(request.id) === request) reserveChild(request, state);
+        else {
+          request.child = state;
+          win.close();
+        }
       }
       if (appPage(url) !== mainPage) placement.untrack(win);
     });
@@ -368,12 +426,15 @@ function wireWindows() {
       }
       if (!trusted) return;
       const pair = state.pair;
+      if (pair?.release && pair.release.expires < Date.now()) pair.release = null;
       // Geometry can continue during a provisional navigation for an
       // established pair. A new document must register its own open request.
       if (action === 'host' && pair?.id === id && pair.confirmed && pair.host === state &&
           validShape(value)) {
+        const modal = value[7]?.[0] === true;
+        if (modal !== (pair.shape?.[7]?.[0] === true)) send(pair.child, 'host-modal', pair, modal);
         pair.shape = value;
-        if (!value[4]) {
+        if (!value[4] || modal) {
           restorePaneThrottling(pair);
           if (pair.move) return stopMove(pair);
         }
@@ -396,6 +457,8 @@ function wireWindows() {
           finishPair(pair, 'failed');
           return;
         }
+        pair.openDeadline = setTimeout(() => finishPair(pair, 'failed'), openingRequestMs);
+        pair.openDeadline.unref();
         try {
           Promise.resolve(openingFile.run(pair, () =>
             item.click({ triggeredByAccelerator: false }, win, wc))).catch(() => finishPair(pair, 'failed'));
@@ -412,13 +475,9 @@ function wireWindows() {
           !pair.confirmed && available(pair.child)) {
         pair.confirmed = true;
         placement.track(win);
-      } else if (action === 'move-start' && pair.confirmed && pair.worker && pair.shape?.[4] &&
+      } else if (action === 'move-start' && pair.confirmed && pair.worker && pair.shape?.[4] && !pair.shape[7]?.[0] &&
           !pair.move && !pair.release && !pair.promoting) {
-        const deadline = setTimeout(() => stopMove(pair), 30000);
-        deadline.unref();
-        pair.move = { token: randomUUID(), child: pair.child === state, deadline };
-        for (const member of [pair.host, pair.child]) send(member, 'move-state', pair, true);
-        resizePair(pair);
+        startMove(pair, state, value);
       } else if (action === 'move-cancel') {
         stopMove(pair);
       } else if (action === 'release-request' && pair.confirmed && !pair.promoting &&

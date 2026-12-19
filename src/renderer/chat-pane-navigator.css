@@ -553,25 +553,49 @@ html[data-local-choosing] #app-shell-sidebar .sidebar-item:hover {
 }
 html[data-chat-paired] #secondary-chat-tools .nav-caption { display: none; }
 html[data-chat-paired] #secondary-chat-tools :is(.cpn-pane-close, .cpn-pane-move) .nav-caption { display: inline; }
-.local-chat-ui .cpn-pane-move { cursor: grab; touch-action: none; }
-html[data-cpn-moving] .cpn-pane-move { cursor: grabbing; }
+.local-chat-ui .cpn-pane-move,
+html:is([data-chat-paired], [data-local-chat-child]) header.shell-header-controls,
+html:is([data-chat-paired], [data-local-chat-child]) [data-local-chat-caption] {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+html:is([data-chat-paired], [data-local-chat-child]) header.shell-header-controls {
+    -webkit-app-region: no-drag;
+    pointer-events: auto;
+}
+html[data-cpn-moving] :is(header.shell-header-controls, .cpn-pane-move, [data-local-chat-caption]) {
+    cursor: grabbing;
+}
 .local-chat-ui .cpn-pane-close { font-size: 20px; }
-#cpn-pane-drop {
-    z-index: 85;
+#cpn-dock-preview, #cpn-dragged-tab {
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
     pointer-events: none;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    border: 1px solid var(--nav-active);
-    border-radius: 9px;
+}
+#cpn-dock-preview {
+    z-index: 85;
+    border: 1px solid color-mix(in srgb, var(--nav-q) 55%, transparent);
+    background: color-mix(in srgb, var(--nav-q) 21%, transparent);
+    will-change: transform;
+}
+#cpn-dragged-tab {
+    z-index: 86;
+    height: 28px;
+    line-height: 26px;
+    padding-inline: 9px;
+    border: 1px solid var(--nav-line);
+    border-block-start-color: var(--nav-q);
+    border-radius: 4px;
     color: var(--nav-fg);
     background: var(--nav-base);
-    padding: 8px 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    box-shadow: 0 3px 12px rgb(0 0 0 / .24);
+    will-change: transform;
 }
-#cpn-pane-drop[data-edge="left"] { border-left-width: 5px; }
-#cpn-pane-drop[data-edge="right"] { border-right-width: 5px; }
-#cpn-pane-drop[data-edge="top"] { border-top-width: 5px; }
-#cpn-pane-drop[data-edge="bottom"] { border-bottom-width: 5px; }
 html[data-chat-paired] #secondary-chat-tools button { min-width: 25px; padding-inline: 4px; }
 #secondary-chat-guide { background: var(--nav-active); }
 #secondary-chat-divider[aria-orientation="horizontal"] { cursor: row-resize; }
@@ -611,6 +635,15 @@ html[data-chat-paired] #secondary-chat-tools:not([data-small]) #secondary-chat-s
 #secondary-chat-tools[data-tiny] { gap: 1px; padding: 0; }
 #secondary-chat-tools[data-tiny] #secondary-chat-split .nav-symbol:last-child { display: none; }
 #secondary-chat-tools[data-tiny] .nav-caption { display: none !important; }
+/* The host modal's backdrop cannot tint the embedded X11 window. */
+html[data-cpn-host-modal]::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647;
+    background: rgb(0 0 0 / .25);
+    pointer-events: none;
+}
 /* Keep the modal pointer lock out of the transcript's descendants. The
    shield stays inside the app shell, below the native menu's body portal. */
 body[style*="pointer-events: none"]:has(> [data-radix-popper-content-wrapper] [role="menu"][data-state="open"])

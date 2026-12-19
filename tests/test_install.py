@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -64,6 +65,62 @@ class InstallTests(unittest.TestCase):
                 action()
         self.assertEqual(text, self.desktop.read_text())
 
+    def custom_shortcut(self):
+        directory = self.data / "applications"
+        directory.mkdir(parents=True)
+        shortcut = directory / "profile.desktop"
+        shortcut.write_text(
+            "[Desktop Entry]\nType=Application\nName=Profile test\nStartupWMClass=ChatGPT-ProfileTest\n"
+            'Exec=/usr/bin/env HTTPS_PROXY=http://proxy.invalid:8080 "/test/profile launcher" %U\n'
+            "DBusActivatable=true\nActions=Window;\n\n"
+            "[Desktop Action Window]\nName=Open\nExec=/test/open\n",
+            encoding="utf-8",
+        )
+        shortcut.chmod(0o600)
+        return shortcut
+
+    def test_gnome_refresh_keeps_the_launch_command_and_actions_under_the_new_id(self):
+        old = self.custom_shortcut()
+        new = old.with_name("profile-gnome.desktop")
+        for _ in range(2):
+            install.refresh_gnome_shortcut(self.data, old.name, new.name)
+        text = new.read_text()
+        self.assertIn('Exec=/usr/bin/env HTTPS_PROXY=http://proxy.invalid:8080 "/test/profile launcher" %U\n', text)
+        self.assertIn("StartupWMClass=ChatGPT-ProfileTest\n", text)
+        self.assertIn("[Desktop Action Window]\nName=Open\nExec=/test/open\n", text)
+        self.assertIn("DBusActivatable=false\n", text)
+        self.assertIn("NoDisplay=false\n", text)
+        self.assertIn("NoDisplay=true\n", old.read_text())
+        self.assertIn("DBusActivatable=true\n", old.read_text())
+        self.assertEqual(0o600, stat.S_IMODE(old.stat().st_mode))
+        self.assertEqual(0o600, stat.S_IMODE(new.stat().st_mode))
+        self.assertFalse(self.desktop.exists())
+
+    def test_gnome_refresh_keeps_the_old_menu_entry_on_failure(self):
+        old = self.custom_shortcut()
+        original = old.read_text()
+        new = old.with_name("profile-gnome.desktop")
+        publish = install.publish
+
+        def refuse_retiring(path, text, **kwargs):
+            if path == old:
+                raise PermissionError("cannot hide the old shortcut")
+            publish(path, text, **kwargs)
+
+        with patch.object(install, "publish", side_effect=refuse_retiring):
+            with self.assertRaises(PermissionError):
+                install.refresh_gnome_shortcut(self.data, old.name, new.name)
+        self.assertEqual(original, old.read_text())
+        self.assertFalse(new.exists())
+        new.write_text("another application")
+        with self.assertRaises(install.InstallError):
+            install.refresh_gnome_shortcut(self.data, old.name, new.name)
+        self.assertEqual(original, old.read_text())
+        self.assertEqual("another application", new.read_text())
+        for invalid in (old.name, "../other.desktop", "chatgpt.desktop"):
+            with self.subTest(invalid=invalid), self.assertRaises(install.InstallError):
+                install.refresh_gnome_shortcut(self.data, old.name, invalid)
+
     def test_failed_desktop_install_restores_previous_release(self):
         install.install(ROOT, self.data)
         current = self.data / install.PROJECT / "current"
@@ -76,6 +133,83 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(old, current.resolve())
         self.assertEqual(desktop, self.desktop.read_text())
         self.assertEqual(1, len(list(current.parent.glob("release-*"))))
+
+    def test_failed_install_through_symlinked_data_home_rolls_back(self):
+        real_data = self.root / "real-data"
+        real_data.mkdir()
+        linked_data = self.root / "linked-data"
+        linked_data.symlink_to(real_data, target_is_directory=True)
+        install.install(ROOT, linked_data)
+        current = linked_data / install.PROJECT / "current"
+        old = current.resolve()
+        desktop_file = install.desktop_entry(linked_data)
+        desktop = desktop_file.read_text()
+        self.stock.write_text(self.stock.read_text().replace("--example", "--changed"))
+        with patch.object(install, "publish", side_effect=PermissionError("read only")):
+            with self.assertRaises(PermissionError):
+                install.install(ROOT, linked_data)
+        self.assertEqual(old, current.resolve())
+        self.assertTrue((current / "src/launch").is_file())
+        self.assertEqual(desktop, desktop_file.read_text())
+        self.assertEqual(1, len(list(current.parent.glob("release-*"))))
+
+    def test_default_command_ownership_is_checked_even_when_a_plugin_action_remains(self):
+        install.install(ROOT, self.data)
+        current = self.data / install.PROJECT / "current"
+        old = current.resolve()
+        desktop = self.desktop.read_text()
+        old_exec = next(line for line in desktop.splitlines() if line.startswith("Exec="))
+        custom = desktop.replace(old_exec, "Exec=chatgpt --local %U", 1)
+        self.desktop.write_text(custom)
+        with self.assertRaises(install.InstallError):
+            install.install(ROOT, self.data)
+        with self.assertRaises(install.InstallError):
+            install.uninstall(self.data)
+        self.assertEqual(custom, self.desktop.read_text())
+        self.assertEqual(old, current.resolve())
+
+    def test_stock_entry_rejects_a_duplicate_first_action(self):
+        stock = self.stock.read_text().replace("Window;", "ChatPaneNavigator;").replace(
+            "[Desktop Action Window]", "[Desktop Action ChatPaneNavigator]")
+        with self.assertRaises(install.InstallError):
+            install.managed_entry(stock, self.data / install.PROJECT)
+
+    def test_interrupted_desktop_publish_leaves_current_version_usable(self):
+        install.install(ROOT, self.data)
+        current = self.data / install.PROJECT / "current"
+        old = current.resolve()
+        desktop = self.desktop.read_text()
+        self.stock.write_text(self.stock.read_text().replace("--example", "--changed"))
+        with patch.object(install, "publish", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                install.install(ROOT, self.data)
+        self.assertEqual(old, current.resolve())
+        self.assertTrue((current / "src/launch").is_file())
+        self.assertEqual(desktop, self.desktop.read_text())
+
+    def test_interrupt_after_publishing_restores_the_old_desktop_entry(self):
+        install.install(ROOT, self.data)
+        old = self.desktop.read_text()
+        self.stock.write_text(self.stock.read_text().replace("--example", "--changed"))
+        publish = install.publish
+
+        def interrupt_after_write(path, text):
+            publish(path, text)
+            if text != old:
+                raise KeyboardInterrupt
+
+        with patch.object(install, "publish", side_effect=interrupt_after_write):
+            with self.assertRaises(KeyboardInterrupt):
+                install.install(ROOT, self.data)
+        self.assertEqual(old, self.desktop.read_text())
+
+    def test_metadata_must_be_a_json_object(self):
+        (self.root / "package.json").write_text("[]")
+        with self.assertRaises(install.InstallError):
+            install.read_version(self.root)
+        with patch.object(install, "fetch", return_value=b"null"):
+            with self.assertRaises(install.InstallError):
+                install.newer_release("0.2.3")
 
     def bundle(self, tag, extra=None):
         buffer = BytesIO()

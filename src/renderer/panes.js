@@ -1,18 +1,16 @@
 // Layout-only coordination between two views of the same local app profile.
-// Only view controls and a sidebar selection travel between the two local views.
+// The paired views share layout controls, drag previews and sidebar selections.
 const channel = new BroadcastChannel('chat-pane-navigator-layout');
 const viewId = crypto.randomUUID();
 let parentId = '';
 let childId = '';
 let childPair = '';
 let opening = '';
-let directlyOpenedChat = null;
 let open = false;
 let axis = 'columns';
 let leading = false;
 const ratios = { columns: .5, rows: .5 };
 let root;
-let timeout;
 let controls;
 let hadThread = false;
 let tipTimer = 0;
@@ -37,16 +35,24 @@ separator.tabIndex = 0;
 separator.setAttribute('aria-description', '拖动调整比例，双击恢复均分，按 Esc 取消');
 const grip = 10;
 let dimensions;
-let drag;
+let companionLayout;
+let companionHeader;
+let localResize;
 let childHeader = 0;
 let panePublishFrame = null;
 let moving = false;
-let previewEdge = null;
-const dropLabel = document.createElement('div');
-dropLabel.id = 'cpn-pane-drop';
-dropLabel.className = 'local-chat-ui';
-dropLabel.setAttribute('aria-hidden', 'true');
-dropLabel.hidden = true;
+let latestPoint;
+let titlePress;
+let suppressTitleClick = false;
+const dockPreview = document.createElement('div');
+const draggedTab = document.createElement('div');
+dockPreview.id = 'cpn-dock-preview';
+draggedTab.id = 'cpn-dragged-tab';
+for (const node of [dockPreview, draggedTab]) {
+  node.className = 'local-chat-ui';
+  node.setAttribute('aria-hidden', 'true');
+  node.hidden = true;
+}
 
 // Never derive the next width from the previous rounded width. Native CSS
 // zoom is invariant under reflow, unlike a fractional rect / integer offset.
@@ -57,7 +63,6 @@ export function boxZoom(box, rect) {
   return Math.round(measured * 100) / 100 || 1;
 }
 
-let previewFrame = 0;
 const guide = document.createElement('div');
 guide.className = 'local-chat-ui';
 guide.id = 'secondary-chat-guide';
@@ -121,12 +126,9 @@ function close() {
   opening = '';
   clearMove();
   if (controls && !parentId) controls.hidden = true;
-  endDrag(false);
   if (choosing) setPicking(false);
   open = false;
-  directlyOpenedChat = null;
   selectedChat = null;
-  clearTimeout(timeout);
   // Keep the native child alive when folded, including its draft and reading position.
   if (childId) send('folded', childId);
   else delete slot.dataset.pair;
@@ -167,14 +169,11 @@ window.addEventListener('secondary-chat-paired', event => {
   } else if (side === 'host' && opening === id && open && !childId) {
     childId = peer;
     opening = '';
-    clearTimeout(timeout);
     slot.textContent = '';
     requestWindow('accept-pair', id);
     notifyWindow();
+    publishPreviewLayout();
     onChange();
-    // A newer selection can arrive while the first window is loading.
-    if (selectedChat === directlyOpenedChat) selectedChat = null;
-    directlyOpenedChat = null;
     deliverSelection();
   }
 });
@@ -182,6 +181,7 @@ window.addEventListener('secondary-chat-pair-ended', event => {
   const { id, reason } = event.detail;
   if (childPair === id) {
     childPair = parentId = '';
+    companionHeader = companionLayout = null;
     ++selectionSerial;
     clearMove();
     guide.hidden = true;
@@ -221,85 +221,14 @@ function canReleaseChat() {
     /^(停止(生成|產生|回复|回覆|回答|响应|響應|听写|聽寫|录音|錄音)?|Stop( generating| generation| response| streaming| dictation| recording)?)$/i.test(button.getAttribute('aria-label')));
 }
 
-function openDirectly(openConversation, id) {
-  if (!openConversation) return false;
-  // The desktop AppView RPC carries the initial route through to the new
-  // window. Tag only the native open call issued by this conversation action.
-  const port = MessagePort.prototype;
-  const post = port.postMessage;
-  let tagged = false;
-  port.postMessage = function (message, ...args) {
-    const call = Array.isArray(message) && message[0] === 'push' && message[1];
-    const params = call?.[3]?.[0];
-    const path = params?.[0]?.path;
-    if (!tagged && call?.[0] === 'pipeline' && call[2]?.at(-1) === 'openInNewWindow' &&
-        typeof path === 'string' && /^\/(?!\/)/.test(path)) {
-      const route = new URL('app://-' + path);
-      route.searchParams.set('chat-pane-request', id);
-      const options = { ...params[0], path: route.pathname + route.search + route.hash };
-      message = ['push', [...call.slice(0, 3), [[options]]]];
-      tagged = true;
-    }
-    return post.call(this, message, ...args);
-  };
-  try {
-    return openConversation() === true && tagged;
-  } finally {
-    port.postMessage = post;
-  }
-}
-
-// Activate the desktop's own File > New Window command. Restrict the lookup
-// to native menu items, never links or buttons inside the conversation.
-async function openSecondWindow(id) {
-  const current = () => open && opening === id;
-  while (current()) {
-    const trigger = document.getElementById('application-menu-trigger-file-menu');
-    if (document.hasFocus() && trigger) {
-      trigger.click();
-      for (let i = 0; i < 20 && current(); i++) {
-        await new Promise(resolve => setTimeout(resolve, 35));
-        if (!current()) return;
-        const items = [...document.querySelectorAll('#application-menu-content [role="menuitem"], #application-menu-content button')]
-          .filter(item => !item.closest('main, #app-shell-sidebar, .local-chat-ui') &&
-            item.getClientRects().length && !item.hasAttribute('data-disabled') &&
-            item.getAttribute('aria-disabled') !== 'true');
-        const action = items.find(item => item.matches(
-          '#application-menu-item-new-window, [data-command-id="newWindow"], [data-command-id="new-window"]')) ??
-          items.find(item => /^(新建窗口|新增視窗|新建視窗|New Window)(?:\s|Ctrl|⌘|$)/i.test(
-            (item.getAttribute('aria-label') || item.innerText || '').trim()));
-        if (action) {
-          action.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape',
-            bubbles: true, cancelable: true }));
-          requestWindow('open-file', id);
-          return;
-        }
-        if (i === 4 && trigger.getAttribute('aria-expanded') !== 'true') {
-          trigger.dispatchEvent(new KeyboardEvent('keydown', {
-            key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true,
-          }));
-        }
-      }
-      if (current()) {
-        close();
-        announce('找不到“文件”中的新建窗口，请重新打开分屏');
-      }
-      return;
-    }
-    await new Promise(resolve => setTimeout(resolve, 250));
-  }
-}
-
-export function setSplit(direction, chat = null, openConversation = null) {
+export function setSplit(direction, chat = null) {
   if (isRight()) {
-    send('collapse', parentId);
-    return false;
+    return;
   }
   if (!direction) {
     close();
-    return false;
+    return;
   }
-  endDrag(false);
   if (choosing) setPicking(false);
   if (axis !== direction) cancelPanePublish();
   axis = direction;
@@ -310,7 +239,7 @@ export function setSplit(direction, chat = null, openConversation = null) {
   if (open) {
     onChange();
     deliverSelection();
-    return false;
+    return;
   }
   open = true;
   if (!slot.isConnected) document.body.append(slot, separator);
@@ -318,40 +247,20 @@ export function setSplit(direction, chat = null, openConversation = null) {
   slot.setAttribute('aria-label', '第二聊天区');
   slot.textContent = childId ? '' : '正在打开第二个聊天区…';
   slot.hidden = separator.hidden = false;
-  let openedDirectly = false;
   if (!childId) {
     const id = opening = crypto.randomUUID();
     slot.dataset.pair = id;
     if (!window.dispatchEvent(new CustomEvent('secondary-chat-open-request', { detail: id, cancelable: true }))) {
       close();
       announce('第二个聊天区未能打开，请重试');
-      return false;
+      return;
     }
-    // The native context menu can open the chosen conversation directly.
-    // This avoids loading a blank page and searching its sidebar on startup.
-    openedDirectly = openDirectly(openConversation, id);
-    directlyOpenedChat = openedDirectly ? chat : null;
-    if (!openedDirectly) openSecondWindow(id);
-    // The native File menu can only service a request while its owner has
-    // focus. Switching applications briefly must not discard the selection.
-    let foregroundTicks = 0;
-    const checkOpening = () => {
-      if (!open || opening !== id) return;
-      if (document.hasFocus()) foregroundTicks++;
-      if (foregroundTicks >= 20) {
-        close();
-        announce('第二个聊天区未能打开，请重试');
-      } else {
-        timeout = setTimeout(checkOpening, 1000);
-      }
-    };
-    timeout = setTimeout(checkOpening, 1000);
+    requestWindow('open-file', id);
   } else {
     send('revealed', childId);
     deliverSelection();
   }
   onChange();
-  return openedDirectly;
 }
 
 function releaseUpper(stage) {
@@ -379,7 +288,6 @@ export function reproportion(header, stage) {
   while (container && container.getBoundingClientRect().width < 1) container = container.parentElement;
   if (!container) return;
   if (root !== container) {
-    endDrag(false);
     removeSpace();
     root = container;
     dimensions = null;
@@ -397,17 +305,14 @@ export function reproportion(header, stage) {
   const height = window.innerHeight - top;
   if (bar.width < 1 || height < 1) return;
   const side = Math.max(0, bar.left - (dimensions?.stacked ? 0 : oldOffset));
-  const available = Math.max(grip, stacked ? height : total - side);
-  const low = Math.min((available - grip) / 2,
-    Math.max(stacked ? 230 : 390, available * .22 - grip / 2));
-  const high = available - grip - low;
-  const size = Math.round(clamp(available * ratios[axis] - grip / 2, low, high));
+  const workspace = { left: side, top, width: total - side, height };
+  const { available, low, high, size } = paneSize(workspace, stacked, ratios[axis]);
   // CSS zoom can differ between the shell and the fixed split controls.
   const scale = boxZoom(root, root.getBoundingClientRect());
   const reserve = Math.round((size + grip) / scale);
   const fingerprint = [axis, leading, total, side, top, height, size, reserve].join('/');
   const upper = stacked ? stage : null;
-  const body = stacked ? upper?.closest('main') || root.querySelector('main') : null;
+  const body = stage?.closest('main') || root.querySelector('main');
   if (dimensions?.fingerprint === fingerprint && dimensions.header === header &&
       dimensions.body === body && dimensions.stage === upper) {
     if (upper) fitUpper(upper, leading ? window.innerHeight : window.innerHeight - size - grip);
@@ -416,16 +321,15 @@ export function reproportion(header, stage) {
   const resize = dimensions && dimensions.stacked === stacked &&
     (dimensions.total !== total || dimensions.side !== side || dimensions.top !== top || dimensions.height !== height);
   if (dimensions?.stage && dimensions.stage !== upper) releaseUpper(dimensions.stage);
-  if (drag) endDrag(false);
   if (dimensions && dimensions.header !== header) dimensions.header.style.removeProperty('--pane-space');
   if (dimensions?.body && dimensions.body !== body) dimensions.body.style.removeProperty('--pane-space');
+  const [nativePane, primaryPane] = paneBoxes(workspace, stacked, leading, size);
   dimensions = { fingerprint, size, low, high, available, side, top, height, header, body, stage: upper,
+    workspace, nativePane, primaryPane, tabHeight: bar.height,
     leading, offset: reserve * scale,
     total, stacked, ratio: (size + grip / 2) / available };
-  const paneTop = stacked && !leading ? window.innerHeight - size : top;
-  const paneLeft = stacked || leading ? side : total - size;
-  const paneWidth = stacked ? total - side : size;
-  const paneHeight = stacked ? size : height;
+  publishPreviewLayout();
+  const { left: paneLeft, top: paneTop, width: paneWidth, height: paneHeight } = nativePane;
   root.dataset.localSplitMain = axis;
   Object.assign(slot.style, {
     left: paneLeft + 'px', top: paneTop + 'px', width: paneWidth + 'px', height: paneHeight + 'px',
@@ -466,8 +370,34 @@ export function reproportion(header, stage) {
   separator.setAttribute('aria-valuenow', String(Math.round(100 * (leading ? dimensions.ratio : 1 - dimensions.ratio))));
 }
 
+function publishPreviewLayout() {
+  if (!childId || !dimensions) return;
+  const { workspace, nativePane, primaryPane, tabHeight, leading, stacked, size, low, high, available } = dimensions;
+  channel.postMessage({ type: 'preview-layout', from: viewId, to: childId,
+    layout: { workspace, nativePane, primaryPane, tabHeight, leading, stacked, size, low, high, available, ratios } });
+}
+
 function clamp(value, low, high) {
   return Math.max(low, Math.min(high, value));
+}
+
+function paneSize(workspace, stacked, ratio) {
+  const available = Math.max(grip, stacked ? workspace.height : workspace.width);
+  const low = Math.min((available - grip) / 2,
+    Math.max(stacked ? 230 : 390, available * .22 - grip / 2));
+  const high = available - grip - low;
+  const size = Math.round(clamp(available * ratio - grip / 2, low, high));
+  return { available, low, high, size };
+}
+
+function paneBoxes(workspace, stacked, childFirst, size) {
+  const position = stacked ? 'top' : 'left';
+  const extent = stacked ? 'height' : 'width';
+  const remaining = Math.max(0, workspace[extent] - size - grip);
+  return [
+    { ...workspace, [position]: workspace[position] + (childFirst ? 0 : remaining + grip), [extent]: size },
+    { ...workspace, [position]: workspace[position] + (childFirst ? size + grip : 0), [extent]: remaining },
+  ];
 }
 
 function changeRatio(value) {
@@ -489,104 +419,102 @@ function displayGuide(stacked, pos, start, length) {
       width: (stacked ? length : 2) + 'px', height: (stacked ? 2 : length) + 'px',
     });
   }
-  guide.style.transform = stacked ? 'translate3d(0,' + (pos - 1) + 'px,0)' :
+  const transform = stacked ? 'translate3d(0,' + (pos - 1) + 'px,0)' :
     'translate3d(' + (pos - 1) + 'px,0,0)';
+  if (guide.style.transform !== transform) guide.style.transform = transform;
   if (guide.hidden) guide.hidden = false;
 }
 
-function childPreview(coordinate, stacked) {
-  if (!Number.isFinite(coordinate)) {
+function resizeSize(layout, point) {
+  const { workspace, stacked, leading, size, low, high } = layout;
+  const dx = point.dx * (workspace.left + workspace.width);
+  const dy = point.dy * (workspace.top + workspace.height);
+  const delta = stacked ? dy : dx;
+  return Math.round(clamp(size + (leading ? delta : -delta), low, high));
+}
+
+function paintResize(layout, size) {
+  const { workspace, nativePane, stacked, leading } = layout;
+  const { left, top, width, height } = workspace;
+  const start = stacked ? top : left;
+  const length = stacked ? height : width;
+  const position = leading ? start + size + grip / 2 : start + length - size - grip / 2;
+  if (!isRight()) {
+    displayGuide(stacked, position, stacked ? left : top, stacked ? width : height);
+    return;
+  }
+  const edge = stacked ? nativePane.top : nativePane.left;
+  const extent = stacked ? nativePane.height : nativePane.width;
+  const offset = (position - edge) / Math.max(1, extent);
+  if (offset < 0 || offset > 1) {
     guide.hidden = true;
     return;
   }
-  const h = window.innerHeight - childHeader;
-  const width = window.innerWidth;
-  displayGuide(stacked, stacked ? childHeader + coordinate * h : coordinate * width,
-    stacked ? 0 : childHeader, stacked ? width : h);
+  const visibleHeight = window.innerHeight - childHeader;
+  if (stacked) displayGuide(true, childHeader + offset * visibleHeight, 0, window.innerWidth);
+  else displayGuide(false, offset * window.innerWidth, childHeader, visibleHeight);
 }
 
-function renderDrag() {
-  previewFrame = 0;
-  if (!drag || !drag.moved) return;
-  const { stacked, size, top, side, total, height } = dimensions;
-  const delta = size - drag.next;
-  const origin = stacked ? top : side;
-  const end = stacked ? top + height : total;
-  displayGuide(stacked, leading ? origin + drag.next + grip / 2 : end - drag.next - grip / 2,
-    stacked ? side : top, stacked ? total - side : height);
-  if (!childId) return;
-  const inside = delta - grip / 2 >= -4;
-  if (inside || drag.inChild) {
-    channel.postMessage({ type: 'guide', from: viewId, to: childId, stacked,
-      fraction: inside ? (leading ? 1 - (delta - grip / 2) / size : (delta - grip / 2) / size) : null });
-    drag.inChild = inside;
-  }
+function commitResize(size) {
+  if (size === dimensions.size) return;
+  const { available, header, stage } = dimensions;
+  changeRatio((size + grip / 2) / available);
+  if (header.isConnected) reproportion(header, stage);
 }
 
-function track(event) {
-  const delta = (dimensions.stacked ? event.clientY : event.clientX) - drag.origin;
-  if (!drag.moved && Math.abs(delta) < 2) return;
-  drag.moved = true;
-  drag.next = Math.round(clamp(dimensions.size + (leading ? delta : -delta), dimensions.low, dimensions.high));
-}
-
-function endDrag(apply, event) {
-  if (!drag || (event && drag.id !== event.pointerId)) return;
-  if (apply && event) track(event);
-  const last = drag;
-  drag = null;
-  cancelAnimationFrame(previewFrame);
-  previewFrame = 0;
-  guide.hidden = true;
-  if (last.inChild && childId) send('guide', childId);
-  separator.classList.remove('dragging');
-  if (document.activeElement === separator) separator.blur();
-  if (separator.hasPointerCapture(last.id)) separator.releasePointerCapture(last.id);
-  if (apply && last.moved && last.next !== dimensions.size) {
-    changeRatio((last.next + grip / 2) / dimensions.available);
-    if (dimensions.header.isConnected) reproportion(dimensions.header, dimensions.stage);
-  }
+function startPointerMove(event, kind, title) {
+  const inset = parentId ? childHeader : 0;
+  const point = [event.clientX / window.innerWidth, (event.clientY - inset) / (window.innerHeight - inset)];
+  requestWindow('move-start', { kind, title, point });
 }
 
 separator.addEventListener('pointerdown', event => {
-  if (!event.isPrimary || event.button !== 0 || drag || !dimensions || !open) return;
+  if (!event.isPrimary || event.button !== 0 || moving || !dimensions || !open) return;
   event.preventDefault();
   separator.focus({ preventScroll: true });
+  if (event.pointerType === 'mouse' && childId) {
+    startPointerMove(event, 'resize');
+    return;
+  }
   separator.setPointerCapture(event.pointerId);
-  drag = { id: event.pointerId, origin: dimensions.stacked ? event.clientY : event.clientX,
-    next: dimensions.size, moved: false, inChild: false };
-  separator.classList.add('dragging');
+  localResize = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  moving = true;
 });
+function localPoint(event) {
+  return { kind: 'resize', dx: (event.clientX - localResize.x) / window.innerWidth,
+    dy: (event.clientY - localResize.y) / window.innerHeight };
+}
+function endLocalResize(event, commit) {
+  if (event.pointerId !== localResize?.id) return;
+  const point = localPoint(event);
+  clearMove();
+  if (commit && dimensions) commitResize(resizeSize(dimensions, point));
+}
 separator.addEventListener('pointermove', event => {
-  if (event.pointerId !== drag?.id) return;
-  if (!(event.buttons & 1)) return endDrag(true, event);
-  track(event);
-  if (drag.moved && !previewFrame) previewFrame = requestAnimationFrame(renderDrag);
+  if (event.pointerId !== localResize?.id) return;
+  if (event.pointerType !== 'touch' && !(event.buttons & 1)) endLocalResize(event, true);
+  else paintPreview(localPoint(event));
 });
-separator.addEventListener('pointerup', event => endDrag(true, event));
-separator.addEventListener('pointercancel', event => endDrag(false, event));
-separator.addEventListener('lostpointercapture', event => endDrag(false, event));
-window.addEventListener('blur', () => endDrag(false));
-// X11 can deliver Escape to the descendant beneath the pointer, even with
-// the parent focused. Return only a cancellation signal, never a key event.
+separator.addEventListener('pointerup', event => endLocalResize(event, true));
+separator.addEventListener('pointercancel', event => endLocalResize(event, false));
+separator.addEventListener('lostpointercapture', event => endLocalResize(event, false));
 function cancelPreview() {
-  if (moving) requestWindow('move-cancel');
-  if (isRight() && !guide.hidden) {
-    guide.hidden = true;
-    send('cancel-drag', parentId);
-  } else endDrag(false);
+  if (localResize) clearMove();
+  else if (moving) requestWindow('move-cancel');
 }
 window.addEventListener('secondary-chat-cancel', cancelPreview);
-window.addEventListener('resize', () => endDrag(false));
+window.addEventListener('resize', () => {
+  if (!isRight()) cancelPreview();
+});
 window.addEventListener('keydown', event => {
-  if ((!drag && guide.hidden && !moving) || event.key !== 'Escape') return;
+  if (!moving || event.key !== 'Escape') return;
   event.preventDefault();
   event.stopPropagation();
   cancelPreview();
 }, true);
 separator.addEventListener('dblclick', () => changeRatio(.5));
 separator.addEventListener('keydown', event => {
-  if (!dimensions || drag) return;
+  if (!dimensions || moving) return;
   const arrows = axis === 'rows' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
   if (arrows.includes(event.key)) {
     changeRatio(dimensions.ratio + (event.key === arrows[0] ? .04 : -.04) * (leading ? -1 : 1));
@@ -594,7 +522,7 @@ separator.addEventListener('keydown', event => {
   }
 });
 
-const edges = { left: '左侧', right: '右侧', top: '上方', bottom: '下方' };
+const edges = new Set(['left', 'right', 'top', 'bottom']);
 
 export function dropEdge(x, y, left, top, right, bottom) {
   const horizontal = (x - left) / (right - left);
@@ -607,27 +535,85 @@ export function dropEdge(x, y, left, top, right, bottom) {
   return nearest === vertical ? 'top' : 'bottom';
 }
 
-function showDrop(edge) {
-  if (edge && !dropLabel.isConnected) document.body.append(dropLabel);
-  if (edge) {
-    dropLabel.dataset.edge = edge;
-    dropLabel.textContent = '移到' + edges[edge];
-  }
-  dropLabel.hidden = !edge;
-}
-
 function clearMove() {
   moving = false;
-  previewEdge = null;
-  showDrop(null);
+  latestPoint = null;
+  const pointerId = localResize?.id;
+  localResize = null;
+  if (pointerId !== undefined) {
+    if (separator.hasPointerCapture(pointerId)) separator.releasePointerCapture(pointerId);
+    if (childId) send('local-resize-end', childId);
+  }
+  separator.classList.remove('dragging');
+  dockPreview.hidden = draggedTab.hidden = guide.hidden = true;
   document.documentElement.removeAttribute('data-cpn-moving');
 }
 
+function dockLayout(edge, child) {
+  const axis = edge === 'left' || edge === 'right' ? 'columns' : 'rows';
+  return { axis, childFirst: (edge === 'left' || edge === 'top') === child };
+}
+
+export function dockTarget(x, y, child, geometry) {
+  const { workspace, nativePane, primaryPane, tabHeight, leading, stacked } = geometry;
+  const inTabStrip = pane => x >= pane.left && x < pane.left + pane.width &&
+    y >= pane.top && y < pane.top + Math.min(tabHeight, pane.height);
+  if (inTabStrip(child ? nativePane : primaryPane)) return null;
+  if (inTabStrip(child ? primaryPane : nativePane)) {
+    const first = child ? !leading : leading;
+    return stacked ? (first ? 'top' : 'bottom') : (first ? 'left' : 'right');
+  }
+  const { left, top, width, height } = workspace;
+  return dropEdge(x, y, left, top, left + width, top + height);
+}
+
+export function dockBounds(edge, child, workspace, sizes) {
+  if (!edges.has(edge)) return null;
+  const { axis, childFirst } = dockLayout(edge, child);
+  const stacked = axis === 'rows';
+  const { size } = paneSize(workspace, stacked, sizes[axis]);
+  return paneBoxes(workspace, stacked, childFirst, size)[child ? 0 : 1];
+}
+
 function movePane(edge, movingChild) {
-  if (!open || !childId || !Object.hasOwn(edges, edge)) return;
-  const childFirst = (edge === 'left' || edge === 'top') === movingChild;
-  leading = childFirst;
-  setSplit(edge === 'left' || edge === 'right' ? 'columns' : 'rows');
+  if (!open || !childId || !edges.has(edge)) return;
+  const layout = dockLayout(edge, movingChild);
+  if (axis === layout.axis && leading === layout.childFirst) return;
+  leading = layout.childFirst;
+  setSplit(layout.axis);
+}
+
+function placeOverlay(node, x, y, width, height) {
+  if (!node.isConnected) document.body.append(node);
+  const w = Math.round(width) + 'px';
+  const h = height === undefined ? '' : Math.round(height) + 'px';
+  const transform = `translate3d(${Math.round(x)}px,${Math.round(y)}px,0)`;
+  if (node.style.width !== w) node.style.width = w;
+  if (h && node.style.height !== h) node.style.height = h;
+  if (node.style.transform !== transform) node.style.transform = transform;
+  if (node.hidden) node.hidden = false;
+}
+
+function paintDock(bounds, pointer, pane, child = false) {
+  // The X11 companion surface obscures the host overlay. Paint the same
+  // rectangle in the companion's coordinate space and let X11 clip it.
+  const sx = child ? window.innerWidth / Math.max(1, pane.width) : 1;
+  const sy = child ? (window.innerHeight - childHeader) / Math.max(1, pane.height) : 1;
+  const x = value => child ? (value - pane.left) * sx : value;
+  const y = value => child ? (value - pane.top) * sy + childHeader : value;
+  if (titlePress) suppressTitleClick = true;
+  if (bounds) placeOverlay(dockPreview, x(bounds.left), y(bounds.top), bounds.width * sx, bounds.height * sy);
+  else dockPreview.hidden = true;
+  if (!pointer) {
+    draggedTab.hidden = true;
+    return;
+  }
+  const width = Math.max(1, Math.min(222, pane.width * sx - 16));
+  const left = clamp(x(pointer.x) + 14, x(pane.left) + 8, x(pane.left + pane.width) - width - 8);
+  const top = clamp(y(pointer.y) + 16, y(pane.top) + 4, y(pane.top + pane.height) - 32);
+  const title = pointer.title || '对话';
+  if (draggedTab.textContent !== title) draggedTab.textContent = title;
+  placeOverlay(draggedTab, left, top, width);
 }
 
 window.addEventListener('secondary-chat-move-state', event => {
@@ -638,30 +624,85 @@ window.addEventListener('secondary-chat-move-state', event => {
   }
 });
 
+function paintPreview(point) {
+  latestPoint = point;
+  const layout = isRight() ? companionLayout : dimensions;
+  if (!layout) return;
+  if (point.kind === 'resize') {
+    if (!isRight()) separator.classList.add('dragging');
+    paintResize(layout, resizeSize(layout, point));
+    if (localResize && childId) channel.postMessage({ type: 'local-resize', from: viewId, to: childId, point });
+  } else paintMove(layout, point);
+}
+
+function dockPointer(layout, sample) {
+  const { left, top, width, height } = layout.workspace;
+  return { x: sample.x * (left + width), y: sample.y * (top + height), title: sample.title };
+}
+
+function paintMove(layout, sample) {
+  const child = isRight();
+  const pane = child ? layout.nativePane : layout.primaryPane;
+  const pointer = dockPointer(layout, sample);
+  const edge = dockTarget(pointer.x, pointer.y, sample.child, layout);
+  const bounds = dockBounds(edge, sample.child, layout.workspace, child ? layout.ratios : ratios);
+  const inside = pointer.x >= pane.left && pointer.x < pane.left + pane.width &&
+    pointer.y >= pane.top && pointer.y < pane.top + pane.height;
+  const overlaps = bounds && (!child || (
+    bounds.left < pane.left + pane.width && bounds.left + bounds.width > pane.left &&
+    bounds.top < pane.top + pane.height && bounds.top + bounds.height > pane.top
+  ));
+  paintDock(overlaps ? bounds : null, inside ? pointer : null, pane, child);
+}
+
 window.addEventListener('secondary-chat-move-point', event => {
-  if (!moving || !open || !dimensions) return;
-  const { x, y, released, child } = event.detail;
-  const { side, top, total, height } = dimensions;
-  const bottom = top + height;
-  const edge = dropEdge(x * total, y * bottom, side, top, total, bottom);
-  if (released) movePane(edge, child);
-  else if (edge !== previewEdge) {
-    previewEdge = edge;
-    showDrop(edge);
-    channel.postMessage({ type: 'move-preview', from: viewId, to: childId, edge });
+  if (!moving) return;
+  const sample = event.detail;
+  if (!sample.released) paintPreview(sample);
+  else if (open && dimensions) {
+    if (sample.kind === 'resize') commitResize(resizeSize(dimensions, sample));
+    else {
+      const pointer = dockPointer(dimensions, sample);
+      movePane(dockTarget(pointer.x, pointer.y, sample.child, dimensions), sample.child);
+    }
   }
 });
+
+const paneHeaderSelector = 'header.shell-header-controls';
+const headerControl = 'button, a, input, select, textarea, [role="button"], [role="menu"], [role="menuitem"], [contenteditable]';
+
+document.addEventListener('pointerdown', event => {
+  suppressTitleClick = false;
+  titlePress = null;
+  if (!event.isPrimary || event.button !== 0 || event.pointerType !== 'mouse' || moving ||
+      !(parentId || (open && childId))) return;
+  const target = event.target;
+  const header = parentId ? companionHeader : dimensions?.header;
+  const title = header?.querySelector('[data-local-chat-caption]');
+  const onTitle = title?.contains(target);
+  const onHandle = target.closest?.('.cpn-pane-move');
+  const onHeader = header && target.closest?.(paneHeaderSelector) === header && !target.closest?.(headerControl);
+  if (!(onTitle || onHandle || onHeader)) return;
+  if (onTitle) {
+    titlePress = { control: title, x: event.clientX, y: event.clientY };
+  } else event.preventDefault();
+  startPointerMove(event, 'dock', title?.textContent?.trim().slice(0, 160));
+}, true);
+window.addEventListener('pointermove', event => {
+  if (titlePress && (event.buttons & 1) &&
+      Math.hypot(event.clientX - titlePress.x, event.clientY - titlePress.y) >= 6) suppressTitleClick = true;
+}, true);
+window.addEventListener('click', event => {
+  if (event.detail && suppressTitleClick && titlePress?.control.contains(event.target)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
 
 export function paneMoveButton(button) {
   button.classList.add('cpn-pane-move');
   button.setAttribute('aria-label', '拖动窗格到左、右、上或下，也可使用方向键');
   button.title = button.getAttribute('aria-label');
-  button.addEventListener('pointerdown', event => {
-    if (!event.isPrimary || event.button !== 0 || event.pointerType !== 'mouse' ||
-        moving || !(childId || parentId)) return;
-    event.preventDefault();
-    requestWindow('move-start');
-  });
   button.addEventListener('keydown', event => {
     const edge = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom' }[event.key];
     if (!edge) return;
@@ -777,6 +818,7 @@ document.addEventListener('pointerover', event => {
 
 export function updateRightControls(header, hasThread, headerBounds) {
   const child = isRight();
+  if (child) companionHeader = header;
   if (!child && (hasThread || !open || !childId)) {
     if (controls) controls.hidden = true;
     return;
@@ -915,17 +957,19 @@ channel.onmessage = event => {
       chooseButton(false);
       showRightList(false);
     } else onChange();
-  } else if (type === 'move-preview' && moving && parentId && from === parentId) {
-    showDrop(Object.hasOwn(edges, event.data.edge) ? event.data.edge : null);
-  } else if (type === 'guide' && parentId && from === parentId) {
-    childPreview(event.data.fraction, !!event.data.stacked);
+  } else if (type === 'preview-layout' && parentId && from === parentId) {
+    companionLayout = event.data.layout;
+    if (moving && latestPoint) paintPreview(latestPoint);
+  } else if (type === 'local-resize' && parentId && from === parentId) {
+    paintPreview(event.data.point);
+  } else if (type === 'local-resize-end' && parentId && from === parentId) {
+    clearMove();
   } else if (type === 'choose' && parentId && from === parentId && selection &&
       !document.documentElement.hasAttribute('data-local-pane-folded')) {
     chooseConversation(selection);
   } else if (from === childId) {
     if (type === 'start-pick') setPicking(true);
     if (type === 'stop-pick') setPicking(false);
-    if (type === 'cancel-drag') endDrag(false);
     if (type === 'focus') updateFocus(true);
     if (type === 'move-pane') movePane(event.data.edge, true);
     if (type === 'not-found') announce('第二栏暂未加载该会话，可在“选择对话”中打开');

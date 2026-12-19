@@ -32,6 +32,7 @@ class SplitViewTests(unittest.TestCase):
             self.split = load_split()
         self.view = self.split.SplitView.__new__(self.split.SplitView)
         self.view.withdrawn = False
+        self.view.overlay = ((), False, ())
 
     def test_invalid_geometry_does_not_remove_the_stdin_watch_before_eof(self):
         self.view.frames = self.split.GeometryFrames()

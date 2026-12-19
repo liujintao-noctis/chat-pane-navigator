@@ -2,7 +2,6 @@
 
 import json
 import os
-from math import hypot
 from time import monotonic
 import signal
 import sys
@@ -15,7 +14,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Wnck", "3.0")
 from gi.repository import Gdk, GdkX11, GLib, Gtk, Wnck
 
-from pane_geometry import GeometryFrames, bounds, surface_size
+from pane_geometry import GeometryFrames, bounds, overlay_cutouts, surface_size
 from x11_pane import PaneConnection, PaneWindows
 
 
@@ -26,15 +25,16 @@ class SplitView:
         self.host_id, self.peer_id = host, peer
         self.host = self.clip = None
         self.layout = self.selected = self.shape = self.surface = None
+        self.overlay = ((), False, ())
         self.frames = GeometryFrames()
         self.size_timer = None
         self.x11 = self.pane = None
         self.restack_timer = None
         self.attach_source = None
         self.withdrawn = False
-        self.move_token = self.move_start = self.move_point = None
+        self.move_token = self.move_point = None
+        self.move_scale = None
         self.move_timer = None
-        self.move_active = False
         self.window_watch = self.screen.connect("window-opened", self.window_opened)
         GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
                           self.receive)
@@ -55,11 +55,15 @@ class SplitView:
             return False
         shape = self.frames.feed(data)
         if shape is not None:
+            geometry_changed = self.shape is None or self.shape[:7] != shape[:7]
+            overlay_changed = (self.shape or [])[8:] != shape[8:]
             self.shape = shape
-            self.track_move(shape[7] if len(shape) == 8 else None)
+            self.track_move(shape[7] if len(shape) > 7 else None)
             if self.clip is None:
                 self.schedule_attach()
-            elif self.x11:
+            elif self.x11 and overlay_changed:
+                self.place()
+            elif self.x11 and geometry_changed:
                 self.resized()
         return True
 
@@ -70,26 +74,24 @@ class SplitView:
             GLib.source_remove(self.move_timer)
             self.move_timer = None
         self.move_token = token
-        self.move_start = self.move_point = None
-        self.move_active = False
+        self.move_point = None
+        self.move_scale = None
         if token:
-            self.move_timer = GLib.timeout_add(24, self.sample_move)
+            self.move_timer = GLib.timeout_add(8, self.sample_move)
 
     def sample_move(self):
         if not self.host or not self.outer:
             return GLib.SOURCE_CONTINUE
+        if self.move_scale is None:
+            width, height = self.host.get_client_window_geometry()[2:]
+            scale = max(1, self.outer.get_scale_factor())
+            self.move_scale = (scale / max(1, width), scale / max(1, height))
         pointer = self.display.get_default_seat().get_pointer()
         _, x, y, modifiers = self.outer.get_device_position(pointer)
         released = not bool(modifiers & Gdk.ModifierType.BUTTON1_MASK)
-        if self.move_start is None:
-            self.move_start = (x, y)
-        start_x, start_y = self.move_start
-        self.move_active = self.move_active or hypot(x - start_x, y - start_y) >= 5
-        if released or (self.move_active and self.move_point != (x, y)):
+        if released or self.move_point != (x, y):
             self.move_point = (x, y)
-            width, height = self.host.get_client_window_geometry()[2:]
-            scale = max(1, self.outer.get_scale_factor())
-            point = [x * scale / max(1, width), y * scale / max(1, height)] if self.move_active else [None, None]
+            point = [x * self.move_scale[0], y * self.move_scale[1]]
             print(json.dumps([self.move_token, *point, released]), flush=True)
         if released:
             self.move_timer = None
@@ -161,6 +163,7 @@ class SplitView:
             return False
         self.withdrawn = False
         self.place()
+        print('"embedded"', flush=True)
         GLib.io_add_watch(self.x11.fd, GLib.PRIORITY_DEFAULT,
                           GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.stack_changed)
         self.restack()
@@ -216,8 +219,9 @@ class SplitView:
         surface = surface_size(layout)
         self.display.error_trap_push()
         try:
-            if self.layout != layout or self.surface != surface:
-                revealing = layout is not None and self.layout is None
+            moved = self.layout != layout
+            revealing = layout is not None and self.layout is None
+            if moved:
                 if layout is None:
                     self.clip.hide()
                 else:
@@ -226,20 +230,29 @@ class SplitView:
                     if self.surface != surface or not self.layout or inset != self.layout[4]:
                         self.pane.resize_peer(inset, *surface)
                         self.surface = surface
-                    if revealing:
-                        self.clip.show()
-                        self.clip.raise_()
                 self.layout = layout
-                if revealing:
-                    self.display.sync()
-                    self.x11.remap()
-                else:
-                    self.display.flush()
-                if layout and not self.restack_timer:
-                    self.restack_timer = GLib.idle_add(self.restack)
+            overlay_changed = False
+            if layout:
+                modal, rectangles = self.shape[8] if len(self.shape) == 9 else (False, [])
+                cutouts = overlay_cutouts(size, layout, rectangles)
+                dimensions = layout[2:4]
+                overlay = (cutouts, modal, dimensions if cutouts else ())
+                overlay_changed = overlay != self.overlay
+                if overlay_changed:
+                    self.pane.set_overlay(*dimensions, cutouts, modal)
+                    self.overlay = overlay
+            if revealing:
+                self.clip.show()
+                self.clip.raise_()
+                self.display.sync()
+                self.x11.remap()
+            elif moved or overlay_changed:
+                self.display.flush()
+            if layout and moved and not self.restack_timer:
+                self.restack_timer = GLib.idle_add(self.restack)
         finally:
             self.display.error_trap_pop_ignored()
-        self.focus(bool(layout and self.shape[3]))
+        self.focus(bool(layout and self.shape[3] and not (len(self.shape) == 9 and self.shape[8][0])))
 
     def focus(self, right):
         # Never raise another application, read editor text or forward keystrokes.

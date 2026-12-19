@@ -158,17 +158,10 @@ function installSidebarCommands(menu, selection, signal) {
     const action = button(label, event => {
       event.preventDefault();
       event.stopPropagation();
-      const opened = setSplit(direction, selection, () => {
-        if (!target.isConnected || target.hasAttribute('data-disabled') ||
-            target.getAttribute('aria-disabled') === 'true') return false;
-        target.click();
-        return true;
-      });
-      if (!opened) {
-        menu.dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
-        }));
-      }
+      menu.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
+      }));
+      setSplit(direction, selection);
     }, icon, label, 'secondary-chat-command');
     action.setAttribute('role', 'menuitem');
     action.tabIndex = -1;
@@ -695,7 +688,7 @@ class Directory {
     pixels(this.tools, 'left', Math.max(header.left + 4, right - toolsWidth));
     pixels(this.tools, 'top', header.top + (header.height - toolsHeight) / 2);
     const title = nativeButtons.find(({ node, area }) => area.left < header.left + 110 &&
-      area.width > 36 && (area.width > 68 || node === this.titleArea));
+      area.width > 36 && (area.width > 68 || node === this.titleArea || node.textContent?.trim()));
     if (this.titleArea && title?.node !== this.titleArea) {
       this.titleArea.removeAttribute('data-local-chat-caption');
       this.titleArea.style.removeProperty('--local-chat-toolbar-space');

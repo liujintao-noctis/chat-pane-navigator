@@ -20,7 +20,7 @@ const pairId = '01234567-89ab-cdef-0123-456789abcdef';
 const secondId = '01234567-89ab-cdef-0123-456789abcdee';
 const shape = [0.5, 0.9, 0.1, 0, 1, 0.5, 0.1];
 
-function directURL(id, page = mainPage) {
+function legacyURL(id, page = mainPage) {
   return page + '?' + new URLSearchParams({ initialRoute: '/c/example?chat-pane-request=' + id });
 }
 
@@ -43,10 +43,10 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
   let now = 10;
   const item = {
     enabled: true, visible: true,
-    async click(_event, host) {
-      const request = { host };
-      const args = await new Promise(resolve => { request.create = resolve; native.push(request); });
-      request.child = window(...args);
+    click(_event, host) {
+      const scoped = AsyncLocalStorage.snapshot();
+      const request = { host, create: args => scoped(() => { request.child = window(...args); }) };
+      native.push(request);
     },
     ...nativeItem,
   };
@@ -132,6 +132,7 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
     win.getNativeWindowHandle = () => Buffer.from([id, 0, 0, 0]);
     win.closeRequests = 0;
     win.getNormalBounds = () => ({ x: 10, y: 20, width: 900, height: 800 });
+    win.getContentBounds = win.getNormalBounds;
     win.isMaximized = () => false;
     win.setBounds = bounds => { win.promotedBounds = bounds; };
     win.show = () => { win.visible = true; };
@@ -151,6 +152,13 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
       wc.ipc.emit(channel, event, id, action, value);
       assert.ok(answers.length <= 1, 'Electron sends only the first synchronous reply');
       return answers[0];
+    };
+    win.openPeer = (peerId, id = pairId) => {
+      win.send('open-file', undefined, id);
+      const request = native.at(-1);
+      assert.equal(request.host, win);
+      request.create([peerId, 'app://-/detached-window.html']);
+      return request.child;
     };
     app.emit('browser-window-created', {}, win);
     if (initialURL) {
@@ -183,9 +191,10 @@ function confirmPair(host, child, id = pairId) {
 
 function paired(bridge, host = bridge.window(12), id = pairId, childId = 34) {
   requestPair(host, id);
-  const child = bridge.window(childId, directURL(id, 'app://-/detached-window.html'));
+  const child = host.openPeer(childId, id);
   confirmPair(host, child, id);
   host.send('host', shape, id);
+  bridge.helpers.at(-1)?.worker.stdout?.write('"embedded"\n');
   return { host, child };
 }
 
@@ -193,7 +202,7 @@ test('the native helper starts only after both windows confirm the same request'
   const { sessions, helpers, window } = loadBridge();
   const host = window(12);
   requestPair(host);
-  const child = window(34, directURL(pairId, 'app://-/detached-window.html'));
+  const child = host.openPeer(34);
   assert.deepEqual(host.notifications, []);
   host.send('host', shape);
   child.send('child-accepted');
@@ -253,23 +262,94 @@ test('cancelled requests and later navigations of unrelated windows cannot claim
   await Promise.resolve();
   const old = native[0].child;
   assert.deepEqual(old.notifications, []);
-  old.start(directURL(secondId));
-  old.commit(directURL(secondId));
-  old.send('ready', undefined, old.viewId);
-  const lateDirect = window(56, directURL(pairId));
-  assert.deepEqual(lateDirect.notifications, []);
-  assert.deepEqual(old.notifications, []);
-  const child = window(57, directURL(secondId));
+  assert.equal(old.closeRequests, 1);
+  native[0].create([58]);
+  assert.equal(native[0].child.closeRequests, 0);
+  const unrelated = window(56, legacyURL(secondId));
+  assert.deepEqual(unrelated.notifications, []);
+  assert.equal(unrelated.closeRequests, 0);
+  const child = host.openPeer(57, secondId);
   confirmPair(host, child, secondId);
   host.send('host', shape, secondId);
   assert.deepEqual(helpers.map(helper => helper.args.slice(-2)), [['12', '57']]);
+});
+
+test('a confirmed split that never embeds expires and closes its unused window', () => {
+  const bridge = loadBridge();
+  const host = bridge.window(12);
+  requestPair(host);
+  const child = host.openPeer(34);
+  confirmPair(host, child);
+  host.send('host', shape);
+  bridge.runTimer(20000);
+  assert.deepEqual(host.notifications.at(-1), [pairChannel, 'ended', pairId, 'failed']);
+  assert.equal(child.closeRequests, 1);
+  assert.equal(bridge.helpers[0].ended, true);
+  requestPair(host, secondId);
+});
+
+test('the opening deadline stops when the native helper confirms embedding', () => {
+  const bridge = loadBridge();
+  const host = bridge.window(12);
+  requestPair(host);
+  const child = host.openPeer(34);
+  confirmPair(host, child);
+  host.send('host', shape);
+  assert.ok([...bridge.timers.values()].some(timer => timer.delay === 20000));
+  bridge.helpers[0].worker.stdout.write('"embedded"\n');
+  assert.equal([...bridge.timers.values()].some(timer => timer.delay === 20000), false);
+  assert.equal(child.closeRequests, 0);
+  assert.equal(host.notifications.at(-1)[1], 'host');
+});
+
+test('helper exit waits for the embedding acknowledgement before choosing window cleanup', () => {
+  const bridge = loadBridge();
+  const host = bridge.window(12);
+  requestPair(host);
+  const child = host.openPeer(34);
+  confirmPair(host, child);
+  host.send('host', shape);
+  const { worker } = bridge.helpers[0];
+  worker.emit('exit');
+  worker.stdout.end('"embedded"\n');
+  worker.emit('close');
+  assert.deepEqual(host.notifications.at(-1), [pairChannel, 'ended', pairId, 'failed']);
+  assert.equal(child.closeRequests, 0);
+});
+
+test('host close between helper exit and close waits for detachment confirmation', () => {
+  const bridge = loadBridge();
+  const { host } = paired(bridge);
+  const { worker } = bridge.helpers[0];
+  worker.emit('exit');
+  host.send('release-request', 'current');
+  const token = host.notifications.at(-1)[3];
+  host.send('release-result', { token, allowed: true });
+  assert.equal(host.closeRequests, 0);
+  assert.notEqual(host.notifications.at(-1)?.[1], 'ended');
+  worker.emit('close');
+  assert.deepEqual(host.notifications.at(-1), [pairChannel, 'ended', pairId, 'failed']);
+  assert.equal(host.closeRequests, 0);
+});
+
+test('a close check that expired does not disable dragging', () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  const helper = bridge.helpers[0];
+  host.send('release-request', 'companion');
+  const token = child.notifications.at(-1)[3];
+  bridge.advance(5001);
+  child.send('release-result', { token, allowed: true });
+  assert.equal(child.closeRequests, 0);
+  host.send('move-start', { kind: 'resize', point: [.5, .5] });
+  assert.ok(helper.messages.at(-1)[7], 'an expired check must not block the next drag');
 });
 
 test('cancelling after the child replies clears its offer before the host can confirm', () => {
   const { helpers, window } = loadBridge();
   const host = window(12);
   requestPair(host);
-  const child = window(34, directURL(pairId));
+  const child = host.openPeer(34);
   child.send('child-accepted');
   host.send('cancel-open');
   host.send('host-accepted');
@@ -286,7 +366,7 @@ test('other origins or frames cannot open a pair and sparse or nonfinite geometr
   const host = window(12);
   assert.equal(host.send('open', host.viewId, pairId, {}), false);
   requestPair(host);
-  const child = window(34, directURL(pairId));
+  const child = host.openPeer(34);
   confirmPair(host, child);
   for (const value of [[0.5, , 0.1, 0, 1], [0.5, 0.9, Infinity, 0, 1], [1.5, 0.9, 0.1, 0, 1],
     [0.5, 0.9, NaN, 0, 1], [0.5, 0.9, 0.1, 0], [0.5, 0.9, 0.1, 0, 1, 0]]) {
@@ -371,22 +451,69 @@ test('the host cannot close when native detachment could not be verified', () =>
   assert.equal(host.notifications.at(-1)[3], 'failed');
 });
 
-test('the native pointer observer is active only for the requested pane move', async () => {
+test('native pane moves start beyond the pressed point and ignore canceled samples', () => {
   const bridge = loadBridge();
   const { host, child } = paired(bridge);
   host.send('host', shape);
   const helper = bridge.helpers[0];
-  child.send('move-start');
+  child.send('move-start', { point: [.5, .01], title: 'Companion title' });
   assert.deepEqual(child.notifications.at(-1), [pairChannel, 'move-state', pairId, true]);
   const token = helper.messages.at(-1)[7];
   assert.ok(token);
+  helper.worker.stdout.write(JSON.stringify([token, .75, .109, false]) + '\n');
+  assert.equal(host.notifications.at(-1)[1], 'move-state');
   helper.worker.stdout.write(JSON.stringify([token, .15, .9, false]) + '\n');
   assert.equal(host.notifications.at(-1)[1], 'move-point');
   assert.equal(host.notifications.at(-1)[3].child, true);
+  assert.equal(host.notifications.at(-1)[3].title, 'Companion title');
   host.send('move-cancel');
   assert.deepEqual(helper.messages.at(-1), shape);
   helper.worker.stdout.write(JSON.stringify([token, .15, .9, true]) + '\n');
   assert.deepEqual(host.notifications.at(-1), [pairChannel, 'move-state', pairId, false]);
+  helper.worker.stdout.end();
+});
+
+test('a stationary title click stays a click and a quick release carries the landing position', () => {
+  const bridge = loadBridge();
+  const { host } = paired(bridge);
+  host.send('host', shape);
+  const helper = bridge.helpers[0];
+  host.send('move-start', { point: [.22, .13], title: 'Title' });
+  helper.worker.stdout.write(JSON.stringify([helper.messages.at(-1)[7], .221, .13, true]) + '\n');
+  assert.equal(host.notifications.some(([, action]) => action === 'move-point'), false);
+  host.send('move-start', { point: [.22, .13], title: 'Title' });
+  helper.worker.stdout.write(JSON.stringify([helper.messages.at(-1)[7], .78, .95, true]) + '\n');
+  const [, action, , detail] = host.notifications.at(-2);
+  assert.equal(action, 'move-point');
+  assert.equal(detail.released, true);
+  assert.equal(detail.child, false);
+  assert.equal(detail.y, .95);
+  helper.worker.stdout.end();
+});
+
+test('divider resize previews reach both windows and restore the pane throttling after the final frame', () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  host.send('host', shape);
+  const helper = bridge.helpers[0];
+  const detail = { kind: 'resize', point: [.5, .6] };
+  child.send('move-start', detail);
+  assert.deepEqual(helper.messages.at(-1), shape);
+  host.send('move-start', detail);
+  const token = helper.messages.at(-1)[7];
+  assert.deepEqual(child.throttlingChanges, [false]);
+  helper.worker.stdout.write(JSON.stringify([token, .504, .6, false]) + '\n');
+  for (const window of [host, child]) {
+    const [, action, , point] = window.notifications.at(-1);
+    assert.equal(action, 'move-point');
+    assert.equal(point.kind, 'resize');
+    assert.equal(point.x, .504);
+  }
+  helper.worker.stdout.write(JSON.stringify([token, .6, .6, true]) + '\n');
+  assert.equal(host.notifications.at(-2)[3].released, true);
+  assert.deepEqual(child.throttlingChanges, [false]);
+  bridge.runTimer(320);
+  assert.deepEqual(child.throttlingChanges, [false, true]);
   helper.worker.stdout.end();
 });
 
@@ -423,7 +550,7 @@ test('new registrations wait for provisional navigation to cancel or commit', as
   host.start(next);
   host.webContents.emit('did-fail-provisional-load', {}, -3, 'ERR_ABORTED', earlier, true);
   assert.equal(host.send('open', host.viewId), false);
-  const stale = window(34, directURL(pairId));
+  const stale = window(34, legacyURL(pairId));
   assert.deepEqual(stale.notifications, []);
   host.webContents.emit('will-navigate', { defaultPrevented: true });
   await Promise.resolve();
@@ -435,7 +562,7 @@ test('new registrations wait for provisional navigation to cancel or commit', as
   host.viewId = randomUUID();
   host.send('ready', undefined, host.viewId);
   requestPair(host, secondId);
-  const child = window(35, directURL(secondId));
+  const child = host.openPeer(35, secondId);
   confirmPair(host, child, secondId);
   host.send('host', shape, secondId);
   assert.deepEqual(helpers.map(helper => helper.args.slice(-2)), [['12', '35']]);
@@ -448,6 +575,7 @@ test('spawn exceptions and missing helper pipes leave both windows unpaired', ()
     const ended = [pairChannel, 'ended', pairId, 'failed'];
     assert.deepEqual(host.notifications.at(-1), ended);
     assert.deepEqual(child.notifications.at(-1), ended);
+    assert.equal(child.closeRequests, 1);
     requestPair(host, secondId);
     if (bridge.helpers.length) {
       bridge.helpers[0].worker.emit('error', new Error('cannot spawn'));
@@ -554,22 +682,39 @@ test('window hooks work with the normal desktop and CLI profile settings', () =>
 
 function loadPreload() {
   const slot = { dataset: { pair: pairId, rw: '0.5', rh: '0.9', inset: '0.1', selected: '0', rx: '0.5', ry: '0.1' },
-    hasAttribute: () => false };
+    folded: false, hasAttribute: name => name === 'data-folded' && slot.folded };
   const window = new EventTarget();
   const ipc = new EventEmitter();
   const sends = [];
+  const surfaces = [];
+  let observer;
+  let flushFrame;
+  const resize = { observe() {}, disconnect() {} };
+  Object.assign(window, {
+    innerWidth: 1000, innerHeight: 800,
+    requestAnimationFrame(callback) { flushFrame = callback; return 1; },
+    cancelAnimationFrame() { flushFrame = undefined; },
+  });
+  class MutationObserver {
+    constructor(callback) { observer = this; this.callback = callback; }
+    observe() { this.observing = true; }
+    disconnect() { this.observing = false; }
+  }
   ipc.send = (...values) => sends.push(JSON.parse(JSON.stringify(values)));
   ipc.sendSync = (...values) => { ipc.send(...values); return true; };
   runInNewContext(preload, {
     process: { isMainFrame: true },
     location: { protocol: 'app:', host: '-', pathname: '/index.html' },
-    document: { getElementById: () => slot },
-    window, CustomEvent, Event,
+    document: { body: {}, getElementById: () => slot, querySelectorAll: () => surfaces,
+      addEventListener() {}, removeEventListener() {}, documentElement: { removeAttribute() {} } },
+    getComputedStyle: () => ({ visibility: 'visible' }),
+    window, CustomEvent, Event, MutationObserver, ResizeObserver: function () { return resize; },
     require: () => ({ ipcRenderer: ipc }),
   });
   window.addEventListener('secondary-chat-paired', event => window.dispatchEvent(
     new CustomEvent('secondary-chat-accept-pair', { detail: event.detail.id })));
-  return { ipc, sends, slot, window };
+  return { ipc, sends, slot, window, surfaces, get observer() { return observer; },
+    flush() { flushFrame?.(); } };
 }
 
 test('preload measures only a main-confirmed host and sends changed geometry once', () => {
@@ -590,6 +735,99 @@ test('preload measures only a main-confirmed host and sends changed geometry onc
     [channel, pairId, 'host', shape],
     [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1]],
   ]);
+});
+
+test('host popups expose only their bounds and a modal keeps the peer visible with input blocked', () => {
+  const bridge = loadPreload();
+  const { ipc, window, sends, slot, surfaces } = bridge;
+  const update = () => window.dispatchEvent(new Event('secondary-chat-layout'));
+  ipc.emit(pairChannel, {}, 'host', pairId, randomUUID());
+  slot.dataset.selected = '1';
+  update();
+  const surface = {
+    nodeType: 1, closed: false, modal: false,
+    matches(selector) { return selector.startsWith('dialog:modal') ? this.modal : !selector.startsWith('dialog:not'); },
+    closest(selector) { return this.closed && selector.startsWith('[hidden]') ? this : null; },
+    getBoundingClientRect: () => ({ left: 425, top: 360, right: 575, bottom: 440 }),
+  };
+  surfaces.push(surface);
+  bridge.observer.callback([{ type: 'childList', target: {}, addedNodes: [surface], removedNodes: [] }]);
+  bridge.flush();
+  surface.modal = true;
+  bridge.observer.callback([{ type: 'attributes', target: surface, attributeName: 'aria-modal' }]);
+  bridge.flush();
+  update();
+  const rectangle = [[.425, .45, .575, .55]];
+  assert.deepEqual(sends.slice(1), [
+    [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1]],
+    [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1, [false, rectangle]]],
+    [channel, pairId, 'host', [0.5, 0.9, 0.1, 0, 1, 0.5, 0.1, [true, rectangle]]],
+  ]);
+  assert.equal(slot.folded, false);
+
+  slot.folded = true;
+  surface.closed = true;
+  bridge.observer.callback([{ type: 'attributes', target: surface, attributeName: 'data-state' }]);
+  bridge.flush();
+  assert.deepEqual(sends.at(-1), [channel, pairId, 'host', [0.5, 0.9, 0.1, 0, 0, 0.5, 0.1]]);
+  slot.folded = false;
+  update();
+  assert.deepEqual(sends.at(-1), [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1]]);
+  ipc.emit(pairChannel, {}, 'ended', pairId, 'closed');
+  assert.equal(bridge.observer.observing, false);
+});
+
+test('preload skips degenerate cutouts and keeps modal cutouts ahead of other popups', () => {
+  const bridge = loadPreload();
+  const { ipc, window, sends, slot, surfaces } = bridge;
+  const update = () => window.dispatchEvent(new Event('secondary-chat-layout'));
+  const makeSurface = (rect, modal = false) => ({
+    nodeType: 1,
+    matches(selector) { return selector.startsWith('dialog:modal') ? modal : !selector.startsWith('dialog:not'); },
+    closest() { return null; },
+    getBoundingClientRect: () => rect,
+  });
+  ipc.emit(pairChannel, {}, 'host', pairId, randomUUID());
+  slot.dataset.selected = '1';
+  slot.dataset.rx = '0';
+  slot.dataset.ry = '0';
+  slot.dataset.rw = '1';
+  slot.dataset.rh = '1';
+  surfaces.push(makeSurface({ left: -50, top: 20, right: 0.0004, bottom: 120 }));
+  update();
+  assert.deepEqual(sends.at(-1), [channel, pairId, 'host', [1, 1, 0.1, 1, 1, 0, 0]]);
+
+  window.innerWidth = 0;
+  surfaces.splice(0, surfaces.length, makeSurface({ left: 10, top: 10, right: 100, bottom: 100 }));
+  update();
+  assert.deepEqual(sends.at(-1), [channel, pairId, 'host', [1, 1, 0.1, 1, 1, 0, 0]]);
+
+  window.innerWidth = 1000;
+  surfaces.splice(0);
+  for (let i = 0; i < 8; i++) {
+    surfaces.push(makeSurface({ left: 10 + i * 20, top: 10, right: 25 + i * 20, bottom: 60 }, false));
+  }
+  surfaces.push(makeSurface({ left: 400, top: 300, right: 600, bottom: 500 }, true));
+  update();
+  const lastShape = sends.at(-1)[3];
+  assert.equal(lastShape[7][0], true);
+  assert.equal(lastShape[7][1].length, 8);
+  assert.deepEqual(lastShape[7][1][0], [0.4, 0.375, 0.6, 0.625]);
+});
+
+test('the bridge forwards valid host cutouts and clears modal state in the peer', () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  const popup = [true, [[.4, .2, .6, .5]]];
+  child.send('host', [...shape, popup]);
+  host.send('host', [...shape, [true, [[.6, .2, .4, .5]]]]);
+  assert.deepEqual(bridge.helpers[0].messages, [shape]);
+  host.send('host', [...shape, popup]);
+  assert.deepEqual(bridge.helpers[0].messages.at(-1), [...shape, null, popup]);
+  assert.deepEqual(child.notifications.at(-1), [pairChannel, 'host-modal', pairId, true]);
+  host.send('host', shape);
+  assert.deepEqual(bridge.helpers[0].messages.at(-1), shape);
+  assert.deepEqual(child.notifications.at(-1), [pairChannel, 'host-modal', pairId, false]);
 });
 
 test('preload forwards approval only while handling the paired child challenge', () => {
