@@ -62,6 +62,7 @@ export function createWorkspace() {
     state = next;
     const root = document.documentElement;
     root.setAttribute('data-cpn-workspace', '');
+    root.toggleAttribute('data-cpn-workspace-pending', next.pending === true);
     if (!before || before.font !== next.font) applyFont(next.font);
     renderFrameGrips(next.resizable);
     root.toggleAttribute('data-local-pane-folded', isEmbedded() && next.folded);

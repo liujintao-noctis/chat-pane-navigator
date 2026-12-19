@@ -9,7 +9,7 @@ const dockLabels = { left: '合并到左侧', right: '合并到右侧', top: '�
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
 function createWorkspaces({ screen, available, preventRestore, track, attach, detach, openWindow, treeModel,
-  preview = () => {}, watchPointer, activatePane = () => {} }) {
+  preview = () => {}, watchPointer, activatePane = () => {}, fitBounds }) {
   const { contains, dropEdge, exchange, insert, layout, leaves, replace, resize } = treeModel;
   const windows = new Map();
   const groups = new Set();
@@ -33,6 +33,10 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return leaves(group.tree).map(id => windows.get(id)).filter(Boolean);
   }
 
+  function settling(group) {
+    return !!(group.transition || members(group).some(member => member.link?.ready === false));
+  }
+
   function canResize(win) {
     return !win.isMaximized() && !win.isFullScreen?.() && win.isResizable?.() !== false;
   }
@@ -52,16 +56,10 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     const axis = typeof group.tree === 'object' ? group.tree.axis : null;
     const count = leaves(group.tree).length;
     const modal = group.overlays?.[0] === true;
-    for (const member of members(group)) {
-      member.state.workspaceFont = group.font;
+    const panes = members(group);
+    for (const member of panes) {
       const box = grid?.panes.find(pane => pane.id === member.id);
       const host = group.host === member;
-      const inset = member.chrome?.top ?? data?.top ?? 0;
-      send(member, 'layout', { host: group.host.id, active: group.active, picker: group.picker,
-        axis, count, folded: !!group.folded, modal: !host && modal, inset, font: group.font,
-        resizable: host && !modal && canResize(member.state.win),
-        primary: host && count > 1 && !group.folded && box ? box : null,
-        dividers: host && count > 1 ? grid?.dividers ?? [] : [], opening: !!group.opening });
       if (host || !data) continue;
       if (!member.link && !box) continue;
       const insetFraction = member.chrome
@@ -72,6 +70,18 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         : [0, 0, insetFraction, 0, 0, 0, 0];
       member.link = attach(group.host.state, member.state, member.link, shape, group.overlays,
         () => embedFailed(member));
+    }
+    const pending = settling(group);
+    for (const member of panes) {
+      member.state.workspaceFont = group.font;
+      const box = grid?.panes.find(pane => pane.id === member.id);
+      const host = group.host === member;
+      const inset = member.chrome?.top ?? data?.top ?? 0;
+      send(member, 'layout', { host: group.host.id, active: group.active, picker: group.picker,
+        axis, count, folded: !!group.folded, modal: !host && modal, inset, font: group.font,
+        resizable: host && !modal && canResize(member.state.win),
+        primary: host && count > 1 && !group.folded && box ? box : null,
+        dividers: host && count > 1 ? grid?.dividers ?? [] : [], opening: !!group.opening, pending });
     }
   }
 
@@ -194,8 +204,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
 
   function split(member, value) {
     const group = member.group;
-    if (busy || group.transition || group.opening || !edges.has(value?.edge) || leaves(group.tree).length >= maxPanes) {
-      send(member, 'notice', group.transition || group.opening || busy ? '请等待当前窗格操作完成' : `每个窗口最多容纳 ${maxPanes} 个窗格`);
+    if (busy || group.opening || settling(group) || !edges.has(value?.edge) || leaves(group.tree).length >= maxPanes) {
+      send(member, 'notice', group.opening || settling(group) || busy ? '请等待当前窗格操作完成' : `每个窗口最多容纳 ${maxPanes} 个窗格`);
       return;
     }
     const target = member === group.host ? group.active : member.id;
@@ -262,7 +272,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
           distance = offset;
         }
       }
-      if (!box || box.id === source.id || group.transition || group.opening || group.folded ||
+      if (!box || box.id === source.id || group.opening || settling(group) || group.folded ||
           (group !== source.group && leaves(group.tree).length >= maxPanes)) return { group };
       const edge = dropEdge(box, left, top);
       return { group, box, edge: group !== source.group && edge === 'center' ? 'right' : edge };
@@ -447,7 +457,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     const before = member.nativeBounds;
     const bounds = state.win.getContentBounds();
     member.nativeBounds = bounds;
-    if (busy || drag || !watchPointer || !connected(member) || member.group.transition || member.group.tree !== member.id ||
+    if (busy || drag || !watchPointer || !connected(member) || settling(member.group) || member.group.tree !== member.id ||
         member.suppressNativeUntil > Date.now() || !before ||
         (before.x === bounds.x && before.y === bounds.y) ||
         before.width !== bounds.width || before.height !== bounds.height) return;
@@ -469,7 +479,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     }
     if (target && !target.box) return;
     if (!await removeFromGroup(source) || !connected(source)) return;
-    if (target && groups.has(target.group) && !target.group.transition && !target.group.folded &&
+    if (target && groups.has(target.group) && !settling(target.group) && !target.group.folded &&
         connected(target.group.host) && leaves(target.group.tree).length < maxPanes &&
         leaves(target.group.tree).includes(target.box.id)) {
       const group = target.group;
@@ -486,6 +496,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (!member || !connected(member)) return;
     const group = member.group;
     if (!leaves(group.tree).includes(member.id)) return;
+    if (settling(group) && ['close', 'detach', 'place-edge', 'fold', 'drag'].includes(action)) {
+      if (action !== 'drag' || value !== 'end') send(member, 'notice', '正在连接窗格，请稍候再试');
+      if (action === 'drag') send(member, 'drag-finished');
+      return;
+    }
     if (action === 'measure' && member === group.host) {
       const { width, height, left, top, scale = 1 } = value ?? {};
       if ([width, height, left, top].every(Number.isFinite) && width > left && height > top &&
@@ -594,6 +609,23 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (member && member.group.host === member) publish(member.group);
   }
 
+  function displaysChanged(removed = false) {
+    if (drag) cancelDrag();
+    for (const group of groups) {
+      if (!connected(group.host)) continue;
+      const win = group.host.state.win;
+      if (removed && canResize(win) && fitBounds) {
+        const current = win.getBounds();
+        const next = fitBounds(current);
+        if (next && Object.keys(next).some(key => next[key] !== current[key])) {
+          group.host.suppressNativeUntil = Date.now() + 500;
+          win.setBounds(next);
+        }
+      }
+      publish(group);
+    }
+  }
+
   function prepareClose(state, retry) {
     const member = state.workspace;
     if (member?.closing) return true;
@@ -613,7 +645,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return true;
   }
 
-  return { ready, command, forget, activated, prepareClose, nativeMove, frameChanged, cancelFromKeyboard };
+  return { ready, command, forget, activated, prepareClose, nativeMove, frameChanged, displaysChanged, cancelFromKeyboard };
 }
 
 module.exports = { createWorkspaces };

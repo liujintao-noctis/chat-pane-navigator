@@ -44,7 +44,7 @@ test('nested divider resizing preserves sibling dimensions and fits narrow windo
   assert.equal(narrow.panes[2].left + narrow.panes[2].width, 500);
 });
 
-function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () => {} } = {}) {
+function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () => {}, linkReady } = {}) {
   const session = {};
   const openRequests = [];
   const attachments = new Set();
@@ -69,7 +69,7 @@ function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () =
     preventRestore() {},
     track() {},
     attach(host, child, link, shape) {
-      link ??= { host, child };
+      link ??= { host, child, ready: linkReady };
       link.shape = shape;
       attachments.add(link);
       return link;
@@ -111,6 +111,28 @@ function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () =
     endPointer() { endPointer(); },
   };
 }
+
+test('conflicting actions wait for native embedding and can continue after its acknowledgement', async () => {
+  const { controller, state, measure, split, cursor, attachments } = fixture({ linkReady: false });
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  cursor(820, 80);
+  controller.command(child, 'drag', 'move');
+  controller.command(child, 'close');
+  assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'notice', '正在连接窗格，请稍候再试']);
+  assert.equal(child.messages.some(([, action]) => action === 'check-close'), false);
+  assert.equal(child.messages.findLast(([, action]) => action === 'layout')[2].pending, true);
+
+  [...attachments][0].ready = true;
+  controller.frameChanged(host);
+  assert.equal(child.messages.findLast(([, action]) => action === 'layout')[2].pending, false);
+  controller.command(child, 'drag', 'move');
+  cursor(1650, 330);
+  controller.command(child, 'drag', 'end');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.notEqual(child.workspace.group, host.workspace.group);
+});
 
 test('detaching and merging panes retain their existing native window and selection', async () => {
   const { controller, state, measure, split, drag, attachments } = fixture();

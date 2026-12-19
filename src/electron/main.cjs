@@ -24,7 +24,7 @@ const resizeVisibilityGraceMs = 320;
 const helperExitGraceMs = 1000;
 const openingRequestMs = 20000;
 const releaseRequestMs = 5000;
-const { rememberPrimary, splitChildren } = require('./chat-pane-navigator-window-placement.cjs');
+const { rememberPrimary, restoreBounds, splitChildren } = require('./chat-pane-navigator-window-placement.cjs');
 const isViewId = value => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 const appPage = url => url?.split(/[?#]/, 1)[0];
@@ -229,6 +229,10 @@ function wireWindows() {
         return;
       }
       const worker = pair.worker = { process: subprocess };
+      if (pair.workspace) {
+        pair.openDeadline = setTimeout(() => failPair(pair), openingRequestMs);
+        pair.openDeadline.unref();
+      }
       const failed = () => {
         if (!pair.promoting) failPair(pair);
       };
@@ -278,7 +282,7 @@ function wireWindows() {
   }
 
   function receiveHelper(pair, worker, line) {
-    if (pair.workspace ? !workspaceLinks.has(pair) : pairs.get(pair.id) !== pair) return;
+    if (pair.worker !== worker || (pair.workspace ? !workspaceLinks.has(pair) : pairs.get(pair.id) !== pair)) return;
     let sample;
     try { sample = JSON.parse(line); } catch { return; }
     if (sample === 'detached') {
@@ -289,6 +293,7 @@ function wireWindows() {
       worker.embedded = true;
       clearTimeout(pair.openDeadline);
       pair.openDeadline = null;
+      if (pair.workspace) workspaces.frameChanged(pair.host);
       return;
     }
     if (pair.workspace && Array.isArray(sample) && sample[0] === 'clip' &&
@@ -386,6 +391,7 @@ function wireWindows() {
     function stopLink(link, hide = false) {
       workspaceLinks.delete(link);
       link.promoting = true;
+      clearTimeout(link.openDeadline);
       restorePaneThrottling(link);
       const worker = link.worker;
       if (!worker || worker.closed) return Promise.resolve();
@@ -429,7 +435,8 @@ function wireWindows() {
     }
 
     const treeModel = require('./chat-pane-navigator-pane-tree.cjs');
-    return createWorkspaces({ screen, available, treeModel, watchPointer,
+    const controller = createWorkspaces({ screen, available, treeModel, watchPointer,
+      fitBounds: bounds => restoreBounds(bounds, screen.getDisplayMatching(bounds).workArea),
       activatePane(host, pane) {
         if (host.win.isMinimized() || !host.win.isVisible()) return;
         if (!host.win.isFocused()) host.win.focus();
@@ -450,6 +457,7 @@ function wireWindows() {
         if (host.session !== child.session) return null;
         if (!link) {
           link = { host, child, workspace: true, confirmed: true, failed };
+          Object.defineProperty(link, 'ready', { get: () => !!link.worker?.embedded && !link.worker.exited });
           workspaceLinks.add(link);
         }
         link.shape = overlay ? [...shape, overlay] : shape;
@@ -479,6 +487,10 @@ function wireWindows() {
         } catch { abort(); }
       },
     });
+    screen.on?.('display-removed', () => controller.displaysChanged(true));
+    screen.on?.('display-added', () => controller.displaysChanged());
+    screen.on?.('display-metrics-changed', () => controller.displaysChanged());
+    return controller;
   }
 
   app.on('browser-window-created', (_event, win) => {
