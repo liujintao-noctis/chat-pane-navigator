@@ -921,6 +921,7 @@ export function updateRightControls(header, hasThread, headerBounds) {
     choose.type = 'button';
     choose.textContent = '选择对话';
     choose.setAttribute('aria-label', '选择第二个对话');
+    choose.setAttribute('data-cpn-choose-conversation', '');
     choose.addEventListener('click', () => {
       if (workspace?.enabled) workspace.pick();
       else send(choosing ? 'stop-pick' : 'start-pick', parentId);
@@ -1185,7 +1186,9 @@ function isSidebarInput(target) {
 
 document.addEventListener('pointerdown', event => {
   if (workspace?.enabled) {
-    if (isSplit() && !isSidebarInput(event.target)) workspace.focus();
+    // Focusing first clears the picker before its click can toggle it off.
+    if (isSplit() && !event.target.closest?.('[data-cpn-choose-conversation]') &&
+        !isSidebarInput(event.target)) workspace.focus();
     return;
   }
   if (open && !isSidebarInput(event.target)) {

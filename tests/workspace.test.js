@@ -44,11 +44,12 @@ test('nested divider resizing preserves sibling dimensions and fits narrow windo
   assert.equal(narrow.panes[2].left + narrow.panes[2].width, 500);
 });
 
-function fixture({ globalPointer = false } = {}) {
+function fixture({ globalPointer = false, waitForDetach = () => {} } = {}) {
   const session = {};
   const openRequests = [];
   const attachments = new Set();
   const previews = [];
+  const activations = [];
   let point = { x: 0, y: 0 };
   let pointerSample;
   const controller = workspace.createWorkspaces({
@@ -58,6 +59,7 @@ function fixture({ globalPointer = false } = {}) {
     treeModel: tree,
     available: state => !state.win.isDestroyed(),
     preview: value => previews.push(value),
+    activatePane(host, child) { activations.push([host, child]); },
     watchPointer: globalPointer ? sample => {
       pointerSample = sample;
       return { stop() { pointerSample = null; }, preview() {} };
@@ -70,7 +72,10 @@ function fixture({ globalPointer = false } = {}) {
       attachments.add(link);
       return link;
     },
-    async detach(link) { attachments.delete(link); },
+    async detach(link) {
+      attachments.delete(link);
+      await waitForDetach(link);
+    },
     openWindow(host, request) { openRequests.push(request); },
   });
   function state(id, request = undefined, bounds = { x: 0, y: 0, width: 1000, height: 800 }) {
@@ -98,7 +103,7 @@ function fixture({ globalPointer = false } = {}) {
     controller.command(pane, 'drag', 'end');
     await new Promise(resolve => setImmediate(resolve));
   }
-  return { controller, state, measure, split, drag, attachments, previews,
+  return { controller, state, measure, split, drag, attachments, previews, openRequests, activations,
     cursor(x, y) { point = { x, y }; }, sample(released) { pointerSample(released, point); } };
 }
 
@@ -141,6 +146,46 @@ test('moving the host pane out promotes a remaining pane without opening new win
   assert.equal(c.workspace.group.host.state, b);
   measure(b);
   assert.deepEqual([...attachments].map(link => [link.host, link.child]), [[b, c]]);
+});
+
+test('a late window cannot block subsequent splits after its target has detached', async () => {
+  const { controller, state, measure, split, drag, openRequests } = fixture();
+  const host = state('host');
+  measure(host);
+  const remaining = split(host, 'remaining', 'right');
+  controller.command(host, 'focus');
+  controller.command(host, 'split', { edge: 'bottom' });
+  const pending = openRequests.shift();
+  assert.equal(pending.target, 'host');
+  await drag(host, 1350, 450);
+  const late = state('late', pending);
+  assert.deepEqual(tree.leaves(late.workspace.group.tree), ['late']);
+
+  controller.command(remaining, 'split', { edge: 'bottom' });
+  assert.equal(openRequests.length, 1);
+});
+
+test('renderer measurements cannot reattach peers to a departing host during promotion', async () => {
+  let resume;
+  const held = new Promise(resolve => { resume = resolve; });
+  const { controller, state, measure, split, drag, attachments, activations } = fixture({ waitForDetach: () => held });
+  const host = state('host');
+  measure(host);
+  const first = split(host, 'first', 'right');
+  const second = split(first, 'second', 'bottom');
+  await drag(host, 1350, 450);
+  assert.equal(attachments.size, 0);
+  controller.command(second, 'pane-chrome', { top: 39, scale: 1.25 });
+  assert.equal(attachments.size, 0);
+  controller.command(second, 'focus');
+  assert.deepEqual(activations, []);
+
+  resume();
+  await new Promise(resolve => setImmediate(resolve));
+  measure(first);
+  assert.deepEqual([...attachments].map(link => [link.host, link.child]), [[first, second]]);
+  controller.command(second, 'focus');
+  assert.deepEqual(activations, [[first, second]]);
 });
 
 test('native title-bar movement can dock on the other display without a renderer pointer-up', async () => {

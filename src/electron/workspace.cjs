@@ -45,6 +45,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   }
 
   function publish(group) {
+    if (group.transition || !groups.has(group) || !connected(group.host)) return;
     const data = group.metrics;
     const grid = data && layout(group.folded ? group.host.id : group.tree, layoutArea(group, data));
     group.grid = grid;
@@ -108,28 +109,39 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (group.tree === null) groups.delete(group);
   }
 
-  async function removeFromGroup(member) {
+  function removeFromGroup(member) {
     const group = member.group;
-    const promote = member === group.host && leaves(group.tree).length > 1;
-    const win = member.state.win;
-    const bounds = promote ? (win.isDestroyed() ? group.lastBounds : win.getNormalBounds()) : null;
-    const maximized = promote && (win.isDestroyed() ? group.wasMaximized : win.isMaximized());
-    removeLeaf(group, member);
-    await disconnectLink(member);
-    if (promote) {
-      await Promise.all(members(group).map(disconnectLink));
-      const host = members(group).find(connected);
-      if (host) {
-        group.host = host;
-        group.metrics = null;
-        group.grid = null;
-        group.overlays = null;
-        if (bounds) host.state.win.setBounds(bounds);
-        if (maximized) host.state.win.maximize();
-        track(host.state);
+    // Native reparenting is asynchronous. Keep layout messages from rebuilding
+    // a clip against the old host, and serialize close events for this group.
+    const transition = Promise.resolve(group.transition).catch(() => {}).then(async () => {
+      if (member.group !== group || !leaves(group.tree).includes(member.id)) return false;
+      const promote = member === group.host && leaves(group.tree).length > 1;
+      const win = member.state.win;
+      const bounds = promote ? (win.isDestroyed() ? group.lastBounds : win.getNormalBounds()) : null;
+      const maximized = promote && (win.isDestroyed() ? group.wasMaximized : win.isMaximized());
+      removeLeaf(group, member);
+      await disconnectLink(member);
+      if (promote) {
+        await Promise.all(members(group).map(disconnectLink));
+        const host = members(group).find(connected);
+        if (host) {
+          group.host = host;
+          group.metrics = null;
+          group.grid = null;
+          group.overlays = null;
+          if (bounds) host.state.win.setBounds(bounds);
+          if (maximized) host.state.win.maximize();
+          track(host.state);
+        }
       }
-    }
-    if (group.tree && connected(group.host)) publish(group);
+      return true;
+    });
+    group.transition = transition;
+    return transition.finally(() => {
+      if (group.transition !== transition) return;
+      group.transition = null;
+      publish(group);
+    });
   }
 
   function showStandalone(member, bounds) {
@@ -149,7 +161,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
 
   function embedFailed(member) {
     if (!connected(member) || !member.link) return;
-    removeFromGroup(member).then(() => {
+    removeFromGroup(member).then(removed => {
+      if (!removed) return;
       showStandalone(member);
       send(member, 'notice', '窗格连接中断，已恢复为独立窗口');
     }).catch(() => send(member, 'notice', '无法恢复窗格布局'));
@@ -161,9 +174,10 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     windows.set(id, member);
     state.workspace = member;
     const group = request?.group;
-    if (group && groups.has(group) && group.opening === request && connected(group.host) &&
+    const pending = group && group.opening === request;
+    if (pending) group.opening = null;
+    if (pending && groups.has(group) && !group.transition && connected(group.host) &&
         leaves(group.tree).includes(request.target)) {
-      group.opening = null;
       group.tree = insert(group.tree, request.target, id, request.edge);
       group.active = id;
       group.folded = false;
@@ -173,13 +187,14 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       if (request.selection) send(member, 'choose', request.selection);
     } else {
       publish(groupFor(member));
+      if (pending) publish(group);
     }
   }
 
   function split(member, value) {
     const group = member.group;
-    if (busy || group.opening || !edges.has(value?.edge) || leaves(group.tree).length >= maxPanes) {
-      send(member, 'notice', group.opening || busy ? '请等待当前窗格操作完成' : `每个窗口最多容纳 ${maxPanes} 个窗格`);
+    if (busy || group.transition || group.opening || !edges.has(value?.edge) || leaves(group.tree).length >= maxPanes) {
+      send(member, 'notice', group.transition || group.opening || busy ? '请等待当前窗格操作完成' : `每个窗口最多容纳 ${maxPanes} 个窗格`);
       return;
     }
     const target = member === group.host ? group.active : member.id;
@@ -246,7 +261,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
           distance = offset;
         }
       }
-      if (!box || box.id === source.id || group.opening || group.folded ||
+      if (!box || box.id === source.id || group.transition || group.opening || group.folded ||
           (group !== source.group && leaves(group.tree).length >= maxPanes)) return { group };
       const edge = dropEdge(box, left, top);
       return { group, box, edge: group !== source.group && edge === 'center' ? 'right' : edge };
@@ -335,7 +350,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   }
 
   function beginResize(member, value) {
-    if (busy || drag || member !== member.group.host || member.group.overlays?.[0]) return;
+    if (busy || drag || member.group.transition || member !== member.group.host || member.group.overlays?.[0]) return;
     const capture = { source: member, resize: value?.kind, origin: screen.getCursorScreenPoint() };
     if (capture.resize === 'divider') {
       if (member.group.folded) return;
@@ -402,7 +417,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     const before = member.nativeBounds;
     const bounds = state.win.getContentBounds();
     member.nativeBounds = bounds;
-    if (busy || drag || !watchPointer || !connected(member) || member.group.tree !== member.id ||
+    if (busy || drag || !watchPointer || !connected(member) || member.group.transition || member.group.tree !== member.id ||
         member.suppressNativeUntil > Date.now() || !before ||
         (before.x === bounds.x && before.y === bounds.y) ||
         before.width !== bounds.width || before.height !== bounds.height) return;
@@ -422,9 +437,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       return;
     }
     if (target && !target.box) return;
-    await removeFromGroup(source);
-    if (!connected(source)) return;
-    if (target && groups.has(target.group) && connected(target.group.host) &&
+    if (!await removeFromGroup(source) || !connected(source)) return;
+    if (target && groups.has(target.group) && !target.group.transition && connected(target.group.host) &&
         leaves(target.group.tree).includes(target.box.id)) {
       const group = target.group;
       group.tree = nextTree(source, target);
@@ -439,6 +453,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     const member = state.workspace;
     if (!member || !connected(member)) return;
     const group = member.group;
+    if (!leaves(group.tree).includes(member.id)) return;
     if (action === 'measure' && member === group.host) {
       const { width, height, left, top, scale = 1 } = value ?? {};
       if ([width, height, left, top].every(Number.isFinite) && width > left && height > top &&
@@ -466,7 +481,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       group.active = member.id;
       group.picker = null;
       publish(group);
-    } else if (action === 'focus' && !group.folded) {
+    } else if (action === 'focus' && !group.folded && !group.transition && connected(group.host)) {
       activatePane(group.host.state, state);
       focus(group, member);
     } else if (action === 'pick' && member !== group.host && !group.folded) {
@@ -500,11 +515,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       member.closeRequested = false;
       if (value === true) member.state.win.close();
       else send(member, 'notice', '此窗格仍有草稿、附件或正在生成的回复，已保留');
-    } else if (action === 'place-edge' && edges.has(value) && !busy && !group.folded) {
+    } else if (action === 'place-edge' && edges.has(value) && !busy && !group.transition && !group.folded) {
       const target = group.grid?.panes.find(pane => pane.id === group.active && pane.id !== member.id) ??
         group.grid?.panes.find(pane => pane.id !== member.id);
       if (target) move(member, { group, box: target, edge: value });
-    } else if (action === 'detach' && !busy && leaves(group.tree).length > 1) {
+    } else if (action === 'detach' && !busy && !group.transition && leaves(group.tree).length > 1) {
       busy = true;
       move(member, null).catch(() => send(member, 'notice', '无法移出窗格，请重试'))
         .finally(() => { busy = false; });
@@ -516,7 +531,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       beginResize(member, value);
     } else if (action === 'resize-update' && drag?.source === member && drag.resize) {
       if (value === 'end' || !drag.tracker) updateDrag(value === 'end');
-    } else if (action === 'drag' && !busy && (!drag || (drag.source === member && !drag.resize))) {
+    } else if (action === 'drag' && !busy && !group.transition && (!drag || (drag.source === member && !drag.resize))) {
       if (!drag && value !== 'end') beginDrag(member);
       else if (drag && (value === 'end' || !drag.tracker)) updateDrag(value === 'end');
     } else if (action === 'cancel-drag' && drag?.source === member) {
@@ -550,9 +565,9 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       return false;
     }
     member.closing = true;
-    removeFromGroup(member).then(() => {
+    removeFromGroup(member).then(removed => {
       if (!connected(member)) return;
-      publish(groupFor(member));
+      if (removed) publish(groupFor(member));
       member.closing = false;
       retry();
     }).catch(() => {

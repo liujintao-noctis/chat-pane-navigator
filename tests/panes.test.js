@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('../src/renderer/panes.js', import.meta.url), 'utf8')
   .replace(/^export (?=function)/gm, '') +
-  '\n({ setSplit, hasSecondaryChat, isRight, orientation, releaseSecondaryChat, reproportion, dropEdge, dockBounds, dockTarget })';
+  '\n({ setSplit, hasSecondaryChat, isRight, orientation, releaseSecondaryChat, reproportion, dropEdge, dockBounds, dockTarget, useWorkspace, updateRightControls })';
 
 function loadPanes() {
   const window = Object.assign(new EventTarget(), { innerWidth: 1400, innerHeight: 900 });
@@ -43,6 +43,7 @@ function loadPanes() {
     }
     get isConnected() { return this === document.body || !!this.parentElement?.isConnected; }
     get offsetWidth() { return this.rect.width; }
+    get firstChild() { return this.children[0] ?? null; }
     setAttribute(name, value) {
       if (name.startsWith('data-')) this.dataset[dataKey(name)] = value;
       else this.attributes.set(name, value);
@@ -610,4 +611,20 @@ test('focus-driven sidebar clicks route directly to the last clicked pane withou
   // Closing split clears active pane attribute
   panes.setSplit(null);
   assert.equal(document.documentElement.hasAttribute('data-cpn-active-pane'), false);
+});
+
+test('clicking the child chooser again can cancel picking without refocusing first', () => {
+  const { panes, document, Element } = loadPanes();
+  let picking = true;
+  panes.useWorkspace({ enabled: true, isEmbedded: () => true, isSplit: () => true,
+    start() {}, focus() { picking = false; }, pick() { picking = !picking; } });
+  panes.updateRightControls(new Element(), true);
+  const button = document.getElementById('secondary-pane-actions').firstChild;
+  button.closest = selector => button.matches(selector) ? button : null;
+  button.matches = selector => selector === '[data-cpn-choose-conversation]' && button.hasAttribute('data-cpn-choose-conversation');
+  const press = new Event('pointerdown');
+  Object.defineProperty(press, 'target', { value: button });
+  document.dispatchEvent(press);
+  button.click();
+  assert.equal(picking, false);
 });
