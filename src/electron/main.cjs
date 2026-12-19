@@ -407,8 +407,10 @@ function wireWindows() {
       };
       const flush = () => {
         if (done || blocked || pending === undefined || !worker.stdin.writable) return;
-        blocked = !worker.stdin.write(JSON.stringify(pending) + '\n');
-        pending = undefined;
+        try {
+          blocked = !worker.stdin.write(JSON.stringify(pending) + '\n');
+          pending = undefined;
+        } catch { end(); }
       };
       worker.once('error', end);
       worker.once('close', end);
@@ -465,7 +467,12 @@ function wireWindows() {
           request.expired = true;
         }, openingRequestMs);
         request.deadline.unref();
-        const abort = () => { clearTimeout(request.deadline); request.expired = true; failed(); };
+        const abort = () => {
+          clearTimeout(request.deadline);
+          request.expired = true;
+          if (request.child && !request.child.win.isDestroyed()) request.child.win.close();
+          failed();
+        };
         try {
           Promise.resolve(openingFile.run(request, () =>
             item.click({ triggeredByAccelerator: false }, host.win, host.wc))).catch(abort);

@@ -131,6 +131,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
           group.overlays = null;
           if (bounds) host.state.win.setBounds(bounds);
           if (maximized) host.state.win.maximize();
+          if (host.state.win.isVisible?.() === false) host.state.win.show();
           track(host.state);
         }
       }
@@ -431,6 +432,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     const previous = source.group;
     const planned = target?.box ? nextTree(source, target) : null;
     if (target?.box && target.group === previous) {
+      if (previous.folded) return;
       previous.tree = planned;
       previous.active = source.id;
       publish(previous);
@@ -438,7 +440,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     }
     if (target && !target.box) return;
     if (!await removeFromGroup(source) || !connected(source)) return;
-    if (target && groups.has(target.group) && !target.group.transition && connected(target.group.host) &&
+    if (target && groups.has(target.group) && !target.group.transition && !target.group.folded &&
+        connected(target.group.host) && leaves(target.group.tree).length < maxPanes &&
         leaves(target.group.tree).includes(target.box.id)) {
       const group = target.group;
       group.tree = nextTree(source, target);
@@ -518,7 +521,12 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     } else if (action === 'place-edge' && edges.has(value) && !busy && !group.transition && !group.folded) {
       const target = group.grid?.panes.find(pane => pane.id === group.active && pane.id !== member.id) ??
         group.grid?.panes.find(pane => pane.id !== member.id);
-      if (target) move(member, { group, box: target, edge: value });
+      if (target) {
+        busy = true;
+        move(member, { group, box: target, edge: value })
+          .catch(() => send(member, 'notice', '无法移动窗格，请重试'))
+          .finally(() => { busy = false; });
+      }
     } else if (action === 'detach' && !busy && !group.transition && leaves(group.tree).length > 1) {
       busy = true;
       move(member, null).catch(() => send(member, 'notice', '无法移出窗格，请重试'))

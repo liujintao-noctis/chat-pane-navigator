@@ -44,11 +44,12 @@ class Preview:
             self.current = self.target = None
             return
         target = tuple(model[key] for key in ("x", "y", "width", "height"))
-        if target == self.target and self.label == model["label"] and self.floating == model["floating"]:
+        guide = model.get("guide", False)
+        if target == self.target and self.label == model["label"] and self.floating == model["floating"] and self.guide == guide:
             return
         self.label = model["label"]
         self.floating = model["floating"]
-        self.guide = model.get("guide", False)
+        self.guide = guide
         self.start = self.current
         self.target = target
         self.started = monotonic()

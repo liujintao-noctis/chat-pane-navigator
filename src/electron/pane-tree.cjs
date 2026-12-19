@@ -88,8 +88,8 @@ function contains(box, x, y) {
 }
 
 function dropEdge(box, x, y) {
-  const horizontal = (x - box.left) / box.width;
-  const vertical = (y - box.top) / box.height;
+  const horizontal = (x - box.left) / Math.max(1, box.width);
+  const vertical = (y - box.top) / Math.max(1, box.height);
   const distances = [['left', horizontal], ['right', 1 - horizontal], ['top', vertical], ['bottom', 1 - vertical]];
   distances.sort((a, b) => a[1] - b[1]);
   return distances[0][1] < .27 ? distances[0][0] : 'center';

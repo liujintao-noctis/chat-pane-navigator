@@ -283,3 +283,17 @@ test('resizing from any outside edge keeps the opposite edge anchored', () => {
     assert.deepEqual(host.win.getBounds(), bounds);
   }
 });
+
+test('dropEdge handles zero-sized boxes safely and cross-window merge rechecks pane capacity', async () => {
+  assert.equal(tree.dropEdge({ left: 0, top: 0, width: 0, height: 0 }, 0, 0), 'left');
+  const { controller, state, measure, split, drag } = fixture();
+  const source = state('source');
+  measure(source);
+  const destination = state('destination');
+  measure(destination, { x: 1400, y: 0, width: 1000, height: 800 });
+  for (let i = 1; i < 8; i++) split(destination, `d${i}`, i % 2 ? 'right' : 'bottom');
+  assert.equal(tree.leaves(destination.workspace.group.tree).length, 8);
+  await drag(source, 1900, 400);
+  assert.equal(tree.leaves(destination.workspace.group.tree).length, 8);
+  assert.notEqual(source.workspace.group, destination.workspace.group);
+});
