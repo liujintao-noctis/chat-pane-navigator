@@ -48,7 +48,48 @@ class HandoffReleaseTests(unittest.TestCase):
         patched = prepare.isolate_product_mode(source)
         self.assertNotIn(b'let g=e.get(D.o);', patched)
         self.assertIn(b'document.documentElement.dataset.cpnProductMode=r', patched)
-        self.assertIn(b'document.documentElement.dataset.cpnProductMode!==O', patched)
+        self.assertIn(b'document.documentElement.dataset.cpnSidebarMode!==O', patched)
+        self.assertIn(b'cpnProductMode=cpnSidebarOverride==null||A||f?O:cpnNativeMode', patched)
+
+    def test_split_mode_switch_changes_sidebar_without_changing_native_mode_or_route(self):
+        original, handler = next(pair for pair in prepare.MODE_SWITCH_PATCH
+                                 if pair[0] == prepare.MODE_SWITCH_HANDLER)
+        self.assertTrue(original.endswith(b'c&&Q(e,Promise.resolve());return}'))
+        source = rb"""
+import assert from 'node:assert/strict';
+const window = new EventTarget();
+let splitOpen = true;
+const document = { documentElement: { matches: () => splitOpen } };
+const cpnSidebarOverride = Symbol();
+const values = new Map();
+const store = { get: key => values.get(key), set: (key, value) => values.set(key, value) };
+const calls = [];
+const U = { X: Symbol(), U: () => calls.push('change topic settings') };
+const v = { x: Symbol() };
+const l = { p: '/access' };
+const Q = () => {};
+""" + handler + rb"""
+  calls.push('change native product mode');
+}
+function switchMode(currentMode, nextMode, codexLocalAccessStatus = 'allowed', openHome = false) {
+  Y(store, { currentMode, nextMode, codexLocalAccessStatus, openHome,
+    navigate: () => calls.push('navigate'), startNewConversation: () => calls.push('new chat') });
+}
+switchMode('work', 'codex');
+assert.equal(values.get(cpnSidebarOverride), 'codex');
+switchMode('codex', 'work');
+switchMode('work', 'codex', 'denied');
+assert.equal(values.get(cpnSidebarOverride), 'work');
+assert.deepEqual(calls, []);
+window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
+assert.equal(values.get(cpnSidebarOverride), null);
+switchMode('work', 'codex', 'allowed', true);
+assert.deepEqual(calls.splice(0), ['change topic settings', 'change native product mode']);
+splitOpen = false;
+switchMode('work', 'codex');
+assert.deepEqual(calls, ['change topic settings', 'change native product mode']);
+"""
+        subprocess.run(["node", "--input-type=module"], input=source, check=True)
 
     def test_isolate_product_mode_rejects_unknown_bundle(self):
         with self.assertRaises(prepare.ArchiveError):

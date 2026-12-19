@@ -206,7 +206,54 @@ CACHE_ARTIFACTS = (*ARCHIVES, *(f"runtime/{name}" for name in NATIVE_HELPERS))
 CACHE_VERSIONS = 3
 MODE_SWITCH_ASSET = "832345.2c90bbffe3.js"
 MODE_SWITCH_DIGEST = "1a4d27fcdc94af1e003ece90f4d293088f85aca77cbbec34df5b59c586301c8a"
+MODE_SWITCH_HANDLER = (
+    b'function Y(e,{codexLocalAccessStatus:t,currentMode:n,navigate:a,nextMode:r,openHome:s=!1,startNewConversation:o})'
+    b'{let c="codex"===r&&(e.get(U.X)??n)==="work";if("codex"===r){switch(t){'
+    b'case"loading":case"allowed":break;case"denied":{let t=e.get(v.x);a(l.p,{state:{returnLocation:t}});return}'
+    b'case"error":return}U.U(e)}if(r===n&&!s){c&&Q(e,Promise.resolve());return}'
+)
 MODE_SWITCH_PATCH = (
+    (
+        b'n.d(t,{T:()=>ee,l:()=>H,Z:()=>V,V:()=>Z,k:()=>$,b:()=>X,a:()=>q,Q:()=>z,H:()=>Y,u:()=>J,n:()=>et});',
+        b'n.d(t,{T:()=>ee,l:()=>H,Z:()=>V,V:()=>Z,k:()=>$,b:()=>X,a:()=>q,Q:()=>z,H:()=>Y,u:()=>J,n:()=>et,'
+        b'cpnSidebarOverride:()=>cpnSidebarOverride,cpnSidebarMode:()=>cpnSidebarMode});',
+    ),
+    (
+        b'let K=a.$(S.u,(e,t)=>e.signal$(null,null));function W(e)',
+        b'let K=a.$(S.u,(e,t)=>e.signal$(null,null)),cpnSidebarOverride=a.E(S.u,e=>e.signal$(null,null)), '
+        b'cpnSidebarMode=a.l(S.u,(e,{get:t})=>e.derived$(null,()=>t(cpnSidebarOverride)??t(P.l)));function W(e)',
+    ),
+    (
+        MODE_SWITCH_HANDLER,
+        MODE_SWITCH_HANDLER.replace(
+            b'{let c=',
+            b'{let cpnKeepPanes=!s&&document.documentElement.matches('
+            b'":is([data-cpn-active-pane],[data-local-chat-child]):not([data-local-pane-folded])");let c=',
+            1,
+        ).replace(
+            b'case"denied":{let t=', b'case"denied":{if(cpnKeepPanes)return;let t=', 1,
+        ).replace(
+            b'}U.U(e)}if(r===n&&!s)',
+            b'}if(!cpnKeepPanes)U.U(e)}'
+            b'if(cpnKeepPanes){'
+            b'if(r!==n){if(e.get(cpnSidebarOverride)==null)window.addEventListener('
+            b'"cpn-reset-split-sidebar-mode",()=>e.set(cpnSidebarOverride,null),{once:true});'
+            b'e.set(cpnSidebarOverride,r)}return}if(r===n&&!s)',
+            1,
+        ),
+    ),
+    (
+        b'ez=tR.L(s.L(tB.l)),eH=tR.L(s.L(dj.X))??ez,e$=null;',
+        b'ez=tR.L(s.L(tB.l)),cpnOverride=tR.L(s.L(iR.cpnSidebarOverride)),'
+        b'cpnRouteMode=tR.L(s.L(dj.X)),eH=cpnOverride??cpnRouteMode??ez,e$=null;',
+    ),
+    (b'k=tR.L(s.L(tB.l)),R=c.y(!I&&nu)', b'k=tR.L(s.L(iR.cpnSidebarMode)),R=c.y(!I&&nu)'),
+    (b'T=tR.L(s.L(tB.l)),k="work"===T', b'T=tR.L(s.L(iR.cpnSidebarMode)),k="work"===T'),
+    (
+        b'=>"work"===t(dj.X)||t(c3.e)?"work":"codex"===t(tB.l)?"codex":null)),uF=',
+        b'=>t(iR.cpnSidebarOverride)??("work"===t(dj.X)||t(c3.e)?"work":"codex"===t(tB.l)?"codex":null))),uF=',
+    ),
+    (b'"work"===n(tB.l)&&!n(tY.P,"chats")', b'"work"===n(iR.cpnSidebarMode)&&!n(tY.P,"chats")'),
     (
         b'let m=E.a(e,"work"===r?E.O:E._);if(c&&Q(e,m),s)return void a("/");'
         b'let g=e.get(D.o);if(null!=g&&null!=u&&("work"===r||null!=F.O(g)))'
@@ -217,7 +264,11 @@ MODE_SWITCH_PATCH = (
     (
         b'O=A||f?"codex":m,T="denied"!==j.status||"unsupported-surface"===j.reason,k=C||f||!1;return ',
         b'O=A||f?"codex":m,T="denied"!==j.status||"unsupported-surface"===j.reason,k=C||f||!1;'
-        b'document.documentElement.dataset.cpnProductMode!==O&&(document.documentElement.dataset.cpnProductMode=O);return ',
+        b'let cpnSidebarOverride=tR.L(s.L(iR.cpnSidebarOverride)),cpnNativeMode=tR.L(s.L(tB.l)), '
+        b'cpnProductMode=cpnSidebarOverride==null||A||f?O:cpnNativeMode;'
+        b'document.documentElement.dataset.cpnSidebarMode!==O&&(document.documentElement.dataset.cpnSidebarMode=O);'
+        b'document.documentElement.dataset.cpnProductMode!==cpnProductMode&&'
+        b'(document.documentElement.dataset.cpnProductMode=cpnProductMode);return ',
     ),
 )
 READING_ANCHOR_ASSET = "841092.457e822f90.js"

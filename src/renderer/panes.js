@@ -163,6 +163,7 @@ function close() {
   separator.hidden = true;
   removeSpace();
   document.documentElement.removeAttribute('data-chat-paired');
+  window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
   onChange();
 }
 
@@ -215,6 +216,7 @@ window.addEventListener('secondary-chat-pair-ended', event => {
     for (const attr of ['data-local-chat-child', 'data-local-pane-folded', 'data-local-pick-chat', 'data-cpn-active-pane']) {
       document.documentElement.removeAttribute(attr);
     }
+    window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
     onChange();
   } else if (slot.dataset.pair === id) {
     childId = '';
@@ -1022,6 +1024,7 @@ async function chooseConversation(selected) {
       if (i % 7 === 0) showRightList(true);
     } else {
       const currentMode = sidebar.querySelector('[data-sidebar-mode]')?.getAttribute('data-sidebar-mode') ||
+        document.documentElement.dataset.cpnSidebarMode ||
         document.documentElement.dataset.cpnProductMode || '';
       if (desiredMode && currentMode !== desiredMode) {
         if (currentMode && !switchedMode) {
@@ -1088,6 +1091,7 @@ channel.onmessage = event => {
     if (folded) syncActivePaneAttr('host');
     document.documentElement.toggleAttribute('data-local-pane-folded', folded);
     if (folded) {
+      window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
       clearMove();
       ++selectionSerial;
       guide.hidden = true;
@@ -1114,10 +1118,18 @@ channel.onmessage = event => {
     if (type === 'not-found') announce('第二栏暂未加载该会话，可在“选择对话”中打开');
   }
 };
+function isSidebarInput(target) {
+  const sidebar = '#app-shell-sidebar, aside.app-shell-left-panel, [data-testid="app-shell-floating-left-panel"]';
+  if (target.closest?.(sidebar)) return true;
+  // Native sidebar menus are mounted in a portal outside the sidebar.
+  const menuId = target.closest?.('[role="menu"]')?.id;
+  return !!menuId && !!document.querySelector(`:is(${sidebar}) [aria-controls="${CSS.escape(menuId)}"]`);
+}
+
 document.addEventListener('pointerdown', event => {
-  if (open) {
-    if (!event.target.closest?.('#app-shell-sidebar')) updateFocus(false);
-    if (choosing && !event.target.closest?.('#app-shell-sidebar')) setPicking(false);
+  if (open && !isSidebarInput(event.target)) {
+    updateFocus(false);
+    if (choosing) setPicking(false);
   }
   if (!isRight()) return;
   send('focus', parentId);
