@@ -177,6 +177,7 @@ class PaneConnection:
         self.peer = peer
         self.stack_sequence = None
         self.stack_dirty = False
+        self.sibling_clips = frozenset()
         self.connection = connect(None, None)
         if has_error(self.connection):
             self.close()
@@ -246,7 +247,8 @@ class PaneConnection:
         try:
             if visible:
                 siblings = children(reply)[:children_count(reply)]
-                if siblings and siblings[-1] != self.clip and self.clip in siblings:
+                if self.clip in siblings and any(
+                        window not in self.sibling_clips for window in siblings[siblings.index(self.clip) + 1:]):
                     configure(self.connection, self.clip, STACK_MODE, c_uint32(ABOVE))
                     flush(self.connection)
         finally:

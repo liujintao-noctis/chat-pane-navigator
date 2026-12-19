@@ -73,6 +73,7 @@ class StackEventTests(unittest.TestCase):
         connection.connection = 1
         connection.clip = 20
         connection.stack_dirty = False
+        connection.sibling_clips = frozenset({31})
 
         def poll_reply(_connection, _sequence, reply, _error):
             reply.value = 123
@@ -83,7 +84,7 @@ class StackEventTests(unittest.TestCase):
               patch.object(x11, "children") as read_children,
               patch.object(x11, "configure") as configure,
               patch.object(x11, "flush") as flush, patch.object(x11, "free") as free):
-            for visible, siblings in [(True, (15, 20, 30)), (True, (15, 30, 20)),
+            for visible, siblings in [(True, (15, 20, 30)), (True, (15, 30, 20)), (True, (15, 20, 31)),
                                       (True, (15, 25, 30)), (False, (15, 20, 30))]:
                 connection.stack_sequence = 40
                 read_children.return_value = (c_uint32 * 3)(*siblings)
@@ -93,7 +94,7 @@ class StackEventTests(unittest.TestCase):
         conn, window, mask, mode = configure.call_args.args
         self.assertEqual((1, 20, x11.STACK_MODE, x11.ABOVE), (conn, window, mask, mode.value))
         flush.assert_called_once_with(1)
-        self.assertEqual(4, free.call_count)
+        self.assertEqual(5, free.call_count)
 
     def test_focus_only_succeeds_when_the_server_accepts_the_checked_request(self):
         connection = x11.PaneConnection.__new__(x11.PaneConnection)

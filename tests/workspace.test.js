@@ -1,0 +1,299 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import tree from '../src/electron/pane-tree.cjs';
+import workspace from '../src/electron/workspace.cjs';
+
+const area = { left: 0, top: 40, width: 1000, height: 760 };
+
+test('splitting any leaf produces columns, a three-pane layout, or a two-by-two grid', () => {
+  const two = tree.insert('a', 'a', 'b', 'right');
+  const threeColumns = tree.insert(two, 'b', 'c', 'right');
+  assert.equal(new Set(tree.layout(threeColumns, area).panes.map(box => box.left)).size, 3);
+
+  const three = tree.insert(two, 'a', 'c', 'bottom');
+  const [a, c, b] = tree.layout(three, area).panes;
+  assert.equal(a.width, c.width);
+  assert.equal(b.height, area.height);
+  assert.equal(c.top, a.top + a.height + 10);
+
+  const grid = tree.insert(three, 'b', 'd', 'bottom');
+  const boxes = tree.layout(grid, area).panes;
+  assert.deepEqual(boxes.map(({ id, left, top }) => [id, left, top]), [
+    ['a', 0, 40], ['c', 0, 425], ['b', 505, 40], ['d', 505, 425],
+  ]);
+  const moved = tree.insert(tree.replace(grid, 'a', null), 'd', 'a', 'left');
+  assert.deepEqual(tree.leaves(moved), ['c', 'b', 'a', 'd']);
+  assert.deepEqual(tree.leaves(tree.exchange(moved, 'b', 'd')), ['c', 'd', 'a', 'b']);
+
+  const withTop = tree.insert(tree.insert('top', 'top', 'bottom-left', 'bottom'),
+    'bottom-left', 'bottom-right', 'right');
+  const [top, lowerLeft, lowerRight] = tree.layout(withTop, area).panes;
+  assert.equal(top.width, area.width);
+  assert.equal(lowerLeft.top, lowerRight.top);
+  assert.equal(lowerLeft.width + lowerRight.width + 10, top.width);
+});
+
+test('nested divider resizing preserves sibling dimensions and fits narrow windows', () => {
+  const split = tree.insert(tree.insert('a', 'a', 'b', 'right'), 'a', 'c', 'bottom');
+  const before = tree.layout(split, area);
+  const after = tree.layout(tree.resize(split, '0', .75), area);
+  assert.deepEqual(after.panes[2], before.panes[2]);
+  assert.ok(after.panes[0].height > before.panes[0].height);
+  const narrow = tree.layout(split, { ...area, width: 500, height: 420 });
+  assert.equal(narrow.panes[1].top + narrow.panes[1].height, 460);
+  assert.equal(narrow.panes[2].left + narrow.panes[2].width, 500);
+});
+
+function fixture({ globalPointer = false, waitForDetach = () => {} } = {}) {
+  const session = {};
+  const openRequests = [];
+  const attachments = new Set();
+  const previews = [];
+  const activations = [];
+  let point = { x: 0, y: 0 };
+  let pointerSample;
+  const controller = workspace.createWorkspaces({
+    screen: { getCursorScreenPoint: () => point,
+      getDisplayNearestPoint: ({ x }) => x >= 1400 ? { id: 2, workArea: { x: 1400, y: -80, width: 1400, height: 980 } }
+        : { id: 1, workArea: { x: 0, y: 0, width: 1400, height: 1000 } } },
+    treeModel: tree,
+    available: state => !state.win.isDestroyed(),
+    preview: value => previews.push(value),
+    activatePane(host, child) { activations.push([host, child]); },
+    watchPointer: globalPointer ? sample => {
+      pointerSample = sample;
+      return { stop() { pointerSample = null; }, preview() {} };
+    } : undefined,
+    preventRestore() {},
+    track() {},
+    attach(host, child, link, shape) {
+      link ??= { host, child };
+      link.shape = shape;
+      attachments.add(link);
+      return link;
+    },
+    async detach(link) {
+      attachments.delete(link);
+      await waitForDetach(link);
+    },
+    openWindow(host, request) { openRequests.push(request); },
+  });
+  function state(id, request = undefined, bounds = { x: 0, y: 0, width: 1000, height: 800 }) {
+    const messages = [];
+    const win = {
+      isDestroyed: () => false, isMaximized: () => false, isMinimized: () => false, isVisible: () => true,
+      getContentBounds: () => bounds, getNormalBounds: () => bounds, getBounds: () => bounds,
+      getMinimumSize: () => [270, 230],
+      setBounds(value) { bounds = value; }, show() {}, focus() {}, close() {},
+    };
+    const pane = { win, session, wc: { send: (...args) => messages.push(args) }, messages };
+    controller.ready(pane, id, request);
+    return pane;
+  }
+  function measure(pane) {
+    controller.command(pane, 'measure', { width: 1000, height: 800, left: 0, top: 40 });
+  }
+  function split(pane, id, edge, selection) {
+    controller.command(pane, 'split', { edge, selection });
+    return state(id, openRequests.shift());
+  }
+  async function drag(pane, x, y) {
+    point = { x, y };
+    controller.command(pane, 'drag', 'move');
+    controller.command(pane, 'drag', 'end');
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return { controller, state, measure, split, drag, attachments, previews, openRequests, activations,
+    cursor(x, y) { point = { x, y }; }, sample(released) { pointerSample(released, point); } };
+}
+
+test('detaching and merging panes retain their existing native window and selection', async () => {
+  const { controller, state, measure, split, drag, attachments } = fixture();
+  const host = state('a');
+  measure(host);
+  const b = split(host, 'b', 'right', { key: 'task' });
+  const c = split(b, 'c', 'bottom');
+  assert.deepEqual(tree.leaves(host.workspace.group.tree), ['a', 'b', 'c']);
+  assert.equal(attachments.size, 2);
+  assert.deepEqual(b.messages.find(([, action]) => action === 'choose')?.[2], { key: 'task' });
+
+  const originalWindow = c.win;
+  await drag(c, 1050, 450);
+  assert.equal(c.workspace.group.host.state.win, originalWindow);
+  assert.equal(attachments.size, 1);
+  assert.deepEqual(tree.leaves(host.workspace.group.tree), ['a', 'b']);
+
+  controller.activated(host);
+  controller.activated(c);
+  await drag(c, 975, 520);
+  assert.equal(c.workspace.group, host.workspace.group);
+  assert.equal(c.win, originalWindow);
+  assert.equal(host.workspace.group.active, 'c');
+  assert.equal(attachments.size, 2);
+  controller.command(host, 'choose', { key: 'another' });
+  assert.deepEqual(c.messages.at(-1), ['cpn-workspace', 'choose', { key: 'another' }]);
+});
+
+test('moving the host pane out promotes a remaining pane without opening new windows', async () => {
+  const { state, measure, split, drag, attachments } = fixture();
+  const a = state('a');
+  measure(a);
+  const b = split(a, 'b', 'right');
+  const c = split(b, 'c', 'bottom');
+  await drag(a, 1350, 450);
+  assert.equal(a.workspace.group.host.state, a);
+  assert.equal(b.workspace.group.host.state, b);
+  assert.equal(c.workspace.group.host.state, b);
+  measure(b);
+  assert.deepEqual([...attachments].map(link => [link.host, link.child]), [[b, c]]);
+});
+
+test('a late window cannot block subsequent splits after its target has detached', async () => {
+  const { controller, state, measure, split, drag, openRequests } = fixture();
+  const host = state('host');
+  measure(host);
+  const remaining = split(host, 'remaining', 'right');
+  controller.command(host, 'focus');
+  controller.command(host, 'split', { edge: 'bottom' });
+  const pending = openRequests.shift();
+  assert.equal(pending.target, 'host');
+  await drag(host, 1350, 450);
+  const late = state('late', pending);
+  assert.deepEqual(tree.leaves(late.workspace.group.tree), ['late']);
+
+  controller.command(remaining, 'split', { edge: 'bottom' });
+  assert.equal(openRequests.length, 1);
+});
+
+test('renderer measurements cannot reattach peers to a departing host during promotion', async () => {
+  let resume;
+  const held = new Promise(resolve => { resume = resolve; });
+  const { controller, state, measure, split, drag, attachments, activations } = fixture({ waitForDetach: () => held });
+  const host = state('host');
+  measure(host);
+  const first = split(host, 'first', 'right');
+  const second = split(first, 'second', 'bottom');
+  await drag(host, 1350, 450);
+  assert.equal(attachments.size, 0);
+  controller.command(second, 'pane-chrome', { top: 39, scale: 1.25 });
+  assert.equal(attachments.size, 0);
+  controller.command(second, 'focus');
+  assert.deepEqual(activations, []);
+
+  resume();
+  await new Promise(resolve => setImmediate(resolve));
+  measure(first);
+  assert.deepEqual([...attachments].map(link => [link.host, link.child]), [[first, second]]);
+  controller.command(second, 'focus');
+  assert.deepEqual(activations, [[first, second]]);
+});
+
+test('native title-bar movement can dock on the other display without a renderer pointer-up', async () => {
+  const { controller, state, measure, cursor, sample, previews } = fixture({ globalPointer: true });
+  const destination = state('destination', undefined, { x: 1500, y: -20, width: 1000, height: 800 });
+  measure(destination);
+  const source = state('source', undefined, { x: 430, y: 50, width: 650, height: 540 });
+  source.win.setBounds({ x: 520, y: 50, width: 650, height: 540 });
+  cursor(880, 64);
+  controller.nativeMove(source);
+  sample(false);
+  cursor(1590, -8);
+  sample(false);
+  assert.deepEqual(previews.at(-1), {
+    display: { id: 2, workArea: { x: 1400, y: -80, width: 1400, height: 980 } },
+    bounds: { x: 1507, y: 20, width: 986, height: 372 }, label: '合并到上方', floating: false,
+  });
+  sample(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(source.workspace.group, destination.workspace.group);
+  assert.equal(previews.at(-1), null);
+  assert.deepEqual(tree.leaves(source.workspace.group.tree), ['source', 'destination']);
+});
+
+test('detached windows can change their font independently and adopt the destination font when merged', async () => {
+  const { controller, state, measure, split, drag, previews } = fixture();
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  controller.command(child, 'font', 130);
+  controller.command(host, 'font', 85);
+  await drag(child, 1750, 200);
+  const indicator = previews.find(model => model?.floating);
+  assert.equal(indicator.display.id, 2);
+  assert.deepEqual(child.win.getNormalBounds(), indicator.bounds);
+  assert.equal(child.messages.filter(([, action]) => action === 'layout').at(-1)[2].font, 85);
+  controller.command(child, 'font-wheel', 1);
+  assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'font', 90]);
+  controller.command(host, 'font', 115);
+  assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'font', 90]);
+  await drag(child, 900, 350);
+  assert.equal(child.messages.filter(([, action]) => action === 'layout').at(-1)[2].font, 115);
+  controller.command(child, 'font-wheel', 1);
+  assert.deepEqual(host.messages.at(-1), ['cpn-workspace', 'font', 120]);
+});
+
+test('native divider guide moves across an embedded window while the layout waits for release', () => {
+  const { controller, state, measure, split, cursor, sample, previews } = fixture({ globalPointer: true });
+  const host = state('host');
+  measure(host);
+  split(host, 'child', 'right');
+  const group = host.workspace.group;
+  const initial = group.grid.dividers[0];
+  cursor(initial.left + 5, 200);
+  controller.command(host, 'resize-start', { kind: 'divider', path: '' });
+  sample(false);
+  cursor(initial.left + 119, 200);
+  sample(false);
+  assert.equal(group.tree.ratio, .5);
+  assert.equal(previews.at(-1).bounds.x, initial.left + 119);
+  assert.equal(previews.at(-1).guide, true);
+  sample(true);
+  assert.ok(group.tree.ratio > .6);
+  assert.equal(previews.at(-1), null);
+});
+
+test('each embedded titlebar is clipped according to its own chrome height and display scale', () => {
+  const { controller, state, split, attachments } = fixture();
+  const host = state('host');
+  controller.command(host, 'measure', { width: 1000, height: 800, left: 0, top: 54, scale: 1.6 });
+  const upper = split(host, 'upper', 'right');
+  const lower = split(upper, 'lower', 'bottom');
+  controller.command(upper, 'pane-chrome', { top: 32, scale: 1.25 });
+  controller.command(lower, 'pane-chrome', { top: 44, scale: 1.6 });
+  const shape = pane => [...attachments].find(link => link.child === pane).shape;
+  assert.equal(shape(upper)[2], (32 * 1.25 - 1) / (800 * 1.6));
+  assert.equal(shape(lower)[2], (44 * 1.6 - 1) / (800 * 1.6));
+  controller.command(lower, 'pane-chrome', { top: 28, scale: 1.25 });
+  assert.equal(shape(lower)[2], (28 * 1.25 - 1) / (800 * 1.6));
+});
+
+test('resizing from any outside edge keeps the opposite edge anchored', () => {
+  const { controller, state, cursor, sample } = fixture({ globalPointer: true });
+  for (const [edge, dx, dy, bounds] of [
+    ['left', -100, 0, { x: -100, y: 0, width: 1100, height: 800 }],
+    ['right', 100, 0, { x: 0, y: 0, width: 1100, height: 800 }],
+    ['top', 0, -75, { x: 0, y: -75, width: 1000, height: 875 }],
+    ['bottom', 0, 75, { x: 0, y: 0, width: 1000, height: 875 }],
+  ]) {
+    const host = state(edge);
+    cursor(500, 400);
+    controller.command(host, 'resize-start', { kind: 'frame', edge });
+    cursor(500 + dx, 400 + dy);
+    sample(true);
+    assert.deepEqual(host.win.getBounds(), bounds);
+  }
+});
+
+test('dropEdge handles zero-sized boxes safely and cross-window merge rechecks pane capacity', async () => {
+  assert.equal(tree.dropEdge({ left: 0, top: 0, width: 0, height: 0 }, 0, 0), 'left');
+  const { controller, state, measure, split, drag } = fixture();
+  const source = state('source');
+  measure(source);
+  const destination = state('destination');
+  measure(destination, { x: 1400, y: 0, width: 1000, height: 800 });
+  for (let i = 1; i < 8; i++) split(destination, `d${i}`, i % 2 ? 'right' : 'bottom');
+  assert.equal(tree.leaves(destination.workspace.group.tree).length, 8);
+  await drag(source, 1900, 400);
+  assert.equal(tree.leaves(destination.workspace.group.tree).length, 8);
+  assert.notEqual(source.workspace.group, destination.workspace.group);
+});

@@ -1,5 +1,8 @@
 // Local chat display controls. Read only the rendered conversation and keep its index in memory.
-import { boxZoom, closeCurrentPane, hasSecondaryChat, hostTopInset, isRight, isSplit, orientation, paneMoveButton, releaseSecondaryChat, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
+import { boxZoom, closeCurrentPane, detachCurrentPane, hasSecondaryChat, hostTopInset, isRight, isSplit, orientation,
+  paneFontSize, paneMoveButton, releaseSecondaryChat, reproportion, setPaneFontSize, setSplit, sidebarTarget,
+  updateRightControls, usePanes, useWorkspace, usesWorkspace } from './panes.js';
+import { createWorkspace } from './workspace.js';
 import { DirectoryList } from './directory-list.js';
 import { directoryAppearance } from './directory-appearance.js';
 import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
@@ -11,7 +14,7 @@ const turnBlocks = '[data-virtualized-turn], [data-turn-key]';
 const turnContent = '[data-virtualized-turn-content], [data-message-id]';
 const turnGap = 145;
 const menuSelector = '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
-const preferences = { docked: true, wide: true };
+const preferences = { docked: true, wide: true, codexWide: true };
 const svgPaths = {
   list: 'M8 6h13M8 12h13M8 18h13M3 6h.3M3 12h.3M3 18h.3',
   expand: 'M3 6v12M21 6v12M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3',
@@ -86,19 +89,33 @@ function showMenu(buttonNode) {
   menuOwner = buttonNode;
   menuOwner.setAttribute('aria-expanded', 'true');
   const current = orientation();
-  const choices = [['columns', '左右分屏', 'split'], ['rows', '上下分屏', 'stacked']];
-  if (current) choices.push([null, '收起分屏', 'single']);
+  const workspace = usesWorkspace();
+  const choices = workspace
+    ? [['columns', '向右拆分', 'split'], ['rows', '向下拆分', 'stacked']]
+    : [['columns', '左右分屏', 'split'], ['rows', '上下分屏', 'stacked']];
+  if (workspace ? hasSecondaryChat() && !isRight() : current) {
+    choices.push([null, current ? '收起分屏' : '恢复分屏', 'single']);
+  }
   splitMenu.replaceChildren();
   for (const [direction, label, icon] of choices) {
     const item = button(label, () => {
       closeMenu();
       setSplit(direction);
     }, icon, label, direction ? 'nav-direction' : 'nav-leave');
-    item.setAttribute('role', direction ? 'menuitemradio' : 'menuitem');
-    if (direction) item.setAttribute('aria-checked', String(direction === current));
+    item.setAttribute('role', direction && !workspace ? 'menuitemradio' : 'menuitem');
+    if (direction && !workspace) item.setAttribute('aria-checked', String(direction === current));
     splitMenu.append(item);
   }
   if (hasSecondaryChat()) {
+    if (workspace && current) {
+      const label = '移到独立窗口';
+      const detach = button(label, () => {
+        closeMenu();
+        detachCurrentPane();
+      }, 'single', label, 'nav-leave');
+      detach.setAttribute('role', 'menuitem');
+      splitMenu.append(detach);
+    }
     const label = '关闭另一栏并释放内存';
     const item = button(label, () => {
       closeMenu();
@@ -106,6 +123,25 @@ function showMenu(buttonNode) {
     }, 'single', label, 'nav-leave');
     item.setAttribute('role', 'menuitem');
     splitMenu.append(item);
+  }
+  if (workspace) {
+    const sizes = element('div', 'cpn-pane-font-options');
+    sizes.setAttribute('role', 'group');
+    sizes.setAttribute('aria-label', '窗口字号');
+    sizes.append(element('span', 'cpn-pane-font-label', `窗口字号 ${paneFontSize()}%`));
+    const choices = element('div', 'cpn-pane-font-buttons');
+    for (const size of [85, 100, 115, 130, 150]) {
+      const label = `${size}%`;
+      const item = button(`窗口字号 ${label}`, () => {
+        closeMenu();
+        setPaneFontSize(size);
+      }, null, label, 'cpn-pane-font-choice');
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', String(paneFontSize() === size));
+      choices.append(item);
+    }
+    sizes.append(choices);
+    splitMenu.append(sizes);
   }
   const manage = button('插件管理', () => {
     closeMenu();
@@ -290,11 +326,11 @@ function isLocalThreadPane() {
   return badge === 'local' || badge === 'cpn-cli-quota';
 }
 
-function isCodexPane(activeView) {
+function routeConversationType(activeView) {
   const kind = activeView?.getAttribute('data-cpn-route-kind');
-  if (kind === 'chatgpt-thread') return false;
-  if (kind === 'local-thread' || kind === 'client-local-thread' || kind === 'remote-thread') return true;
-  return isCodexMode() || isLocalThreadPane();
+  if (kind === 'chatgpt-thread') return 'chatgpt';
+  if (kind === 'local-thread' || kind === 'client-local-thread' || kind === 'remote-thread') return 'codex';
+  return null;
 }
 
 function updatePaneKind(codex) {
@@ -319,7 +355,25 @@ function rightControlsEdge(nativeButtons, headerLeft, paneRight) {
   return right - 5;
 }
 
+function updateConversationBadge(owner) {
+  if (!paneConversationType) {
+    owner.conversationBadge?.remove();
+    owner.conversationBadge = null;
+    return;
+  }
+  const type = paneConversationType;
+  if (owner.conversationBadge?.getAttribute('data-cpn-conversation-type') === type) return;
+  const badge = owner.conversationBadge ?? element('span', 'cpn-conversation-badge');
+  const label = type === 'codex' ? 'Codex' : 'ChatGPT';
+  badge.setAttribute('data-cpn-conversation-type', type);
+  badge.setAttribute('aria-label', `${label} 会话`);
+  badge.textContent = label;
+  if (!owner.conversationBadge) owner.tools.prepend(badge);
+  owner.conversationBadge = badge;
+}
+
 function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThread) {
+  updateConversationBadge(owner);
   const usable = paneRight - headerRect.left;
   const nativeButtons = Array.from(headerEl.querySelectorAll('button'), node => ({ node, area: rect(node) }))
     .filter(({ area }) => area.width > 0 && area.height > 0);
@@ -327,10 +381,11 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   const chooser = isRight() ? document.getElementById('secondary-pane-actions') : null;
   const inset = isRight() ? hostTopInset() : 0;
   const titleCandidate = nativeButtons.find(({ node, area }) => area.left < headerRect.left + 110 &&
-    area.width > 36 && (area.width > 68 || node === owner.titleArea || node.textContent?.trim()));
+    area.width > 18 && (area.width > 68 || node === owner.titleArea || node.textContent?.trim()));
   const headerKey = [
     Math.round(headerRect.left), Math.round(headerRect.top), Math.round(headerRect.width), Math.round(headerRect.height),
     Math.round(paneRight), hasThread ? 1 : 0, isRight() ? 1 : 0, isSplit() ? 1 : 0, hasSecondaryChat() ? 1 : 0,
+    owner.widthButton?.hidden ? 1 : 0, paneConversationType,
     ...nativeButtons.map(({ area }) => `${Math.round(area.left)},${Math.round(area.right)}`),
     quotaLabel?.getAttribute('data-cpn-quota-label') || '',
     quotaLabel?.textContent || '', quotaLabel ? Math.round(rect(quotaLabel).width) : 0,
@@ -343,15 +398,18 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
     return { usable };
   }
   if (owner._lastHeader !== headerEl) owner._lastHeader?.removeAttribute('data-cpn-header-cramped');
+  if (owner._lastTitleButton !== titleCandidate?.node) owner._lastTitleButton?.removeAttribute('data-cpn-pane-title');
   owner._lastHeaderKey = headerKey;
   owner._lastHeader = headerEl;
   owner._lastTitleButton = titleCandidate?.node;
+  titleCandidate?.node.setAttribute('data-cpn-pane-title', '');
   owner._lastQuotaLabel = quotaLabel;
   let right = rightControlsEdge(nativeButtons.filter(({ node }) => node !== titleCandidate?.node), headerRect.left, paneRight);
   const paneControls = !!orientation() && hasSecondaryChat();
-  owner.moveButton.hidden = owner.closeButton.hidden = !paneControls;
+  owner.moveButton.hidden = !paneControls && !usesWorkspace();
+  owner.closeButton.hidden = !paneControls;
   const hasVisibleTools = Array.from(owner.tools.children).some(child =>
-    !child.hidden && !(isRight() && child === owner.splitButton));
+    !child.hidden && !(isRight() && child === owner.splitButton && !usesWorkspace()));
   owner.tools.hidden = !hasVisibleTools;
   updateRightControls(headerEl, hasThread || (!isRight() && hasVisibleTools), headerRect);
   if (isRight()) {
@@ -698,6 +756,7 @@ class Directory {
     this.header?.removeAttribute('data-cpn-header-cramped');
     this.titleArea?.style.removeProperty('--local-chat-toolbar-space');
     this.titleArea?.removeAttribute('data-local-chat-caption');
+    this._lastTitleButton?.removeAttribute('data-cpn-pane-title');
   }
 
   buildTools() {
@@ -1274,12 +1333,17 @@ class CodexSplitBar {
     this.tools.setAttribute('data-codex-split', 'true');
     this.tools.setAttribute('role', 'toolbar');
     this.tools.setAttribute('aria-label', 'Codex 分屏');
+    this.widthButton = button('切换全宽与标准宽度', () => {
+      preferences.codexWide = !preferences.codexWide;
+      this.position();
+    }, 'expand', '全宽');
+    this.widthButton.hidden = true;
     this.splitButton = splitToggle();
     this.moveButton = paneMoveButton(button('移动窗格', () => {}, null, '⠿'));
     this.closeButton = button('关闭此窗格', closeCurrentPane, null, '×');
     this.closeButton.classList.add('cpn-pane-close');
     this.moveButton.hidden = this.closeButton.hidden = true;
-    this.tools.append(this.splitButton, this.moveButton, this.closeButton);
+    this.tools.append(this.widthButton, this.splitButton, this.moveButton, this.closeButton);
     this.toast = element('div', 'local-chat-ui');
     this.toast.id = 'secondary-chat-toast';
     this.toast.setAttribute('role', 'status');
@@ -1302,6 +1366,19 @@ class CodexSplitBar {
     const header = rect(this.header);
     if (header.width < 1) return;
     const scroller = candidate('main .thread-scroll-container');
+    const railScope = paneIsCodex ? scroller?.parentElement : null;
+    if (railScope !== this.railScope) {
+      this.railScope?.style.removeProperty('--cpn-native-rail-height');
+      this.railScope?.removeAttribute('data-cpn-codex-wide');
+      this.railScope = railScope;
+    }
+    this.widthButton.hidden = !railScope || !scroller.querySelector(contentSelector);
+    pressed(this.widthButton, preferences.codexWide);
+    railScope?.toggleAttribute('data-cpn-codex-wide', !this.widthButton.hidden && preferences.codexWide);
+    if (railScope) {
+      const scrollBounds = rect(scroller);
+      pixels(railScope, '--cpn-native-rail-height', Math.max(24, scrollBounds.height * .78 / boxZoom(scroller, scrollBounds)));
+    }
     const column = scroller?.parentElement ? rect(scroller.parentElement) : header;
     const paneRight = column.width > 0 && column.right > header.left + 120
       ? Math.min(column.right, header.right) : header.right;
@@ -1312,10 +1389,13 @@ class CodexSplitBar {
     clearTimeout(this.toastTimer);
     this.tools.remove();
     this.toast.remove();
+    this.railScope?.style.removeProperty('--cpn-native-rail-height');
+    this.railScope?.removeAttribute('data-cpn-codex-wide');
     if (this.splitButton === menuOwner) closeMenu();
     this.header?.removeAttribute('data-cpn-header-cramped');
     this.titleArea?.style.removeProperty('--local-chat-toolbar-space');
     this.titleArea?.removeAttribute('data-local-chat-caption');
+    this._lastTitleButton?.removeAttribute('data-cpn-pane-title');
   }
 }
 
@@ -1331,7 +1411,9 @@ function sync() {
     return;
   }
   const activeView = inspectAgain ? document.querySelector('[data-cpn-route-kind]') : observedView;
-  const codex = inspectAgain ? isCodexPane(activeView) : paneIsCodex;
+  const routeType = inspectAgain ? routeConversationType(activeView) : paneConversationType;
+  const localThread = inspectAgain && !routeType && isLocalThreadPane();
+  const codex = inspectAgain ? (routeType ? routeType === 'codex' : localThread || isCodexMode()) : paneIsCodex;
   paneIsCodex = codex;
   updatePaneKind(codex);
   if (codex && codexSplitBar && !inspectAgain && codexSplitBar.header.isConnected) {
@@ -1345,6 +1427,8 @@ function sync() {
   }
   inspectAgain = false;
   const chat = codex ? null : inspectChat();
+  // A retained thread may still be rendered behind a home page or tab.
+  paneConversationType = routeType ?? (activeView ? null : localThread ? 'codex' : chat ? 'chatgpt' : null);
   if (directory && (!chat || directory.content !== chat.content || directory.stage !== chat.stage ||
       directory.activePage !== chat.activePage || directory.threadId !== chat.threadId ||
       directory.route !== chat.route)) {
@@ -1363,7 +1447,7 @@ function sync() {
     }
   } else {
     const header = candidate('header.shell-header-controls');
-    if (codex && header) {
+    if ((codex || usesWorkspace()) && header) {
       if (codexSplitBar && codexSplitBar.header !== header) {
         codexSplitBar.destroy();
         codexSplitBar = null;
@@ -1398,6 +1482,7 @@ let observedHeader;
 let observedStage;
 let observedView;
 let paneIsCodex = false;
+let paneConversationType = null;
 const changes = new MutationObserver(records => {
   for (const record of records) {
     const target = record.target;
@@ -1464,6 +1549,7 @@ document.addEventListener('transitionend', event => {
 }, true);
 
 usePanes(scheduleInspection, message => (directory ?? codexSplitBar)?.notice(message));
+useWorkspace(createWorkspace());
 window.addEventListener('resize', () => {
   if (directory) directory._lastHeaderKey = null;
   if (codexSplitBar) codexSplitBar._lastHeaderKey = null;

@@ -25,6 +25,8 @@ ELECTRON_ENTRIES = (
     (MAIN_ENTRY, "electron/main.cjs"),
     (PRELOAD_ENTRY, "electron/preload.cjs"),
     (PLACEMENT_ENTRY, "electron/window-placement.cjs"),
+    ("chat-pane-navigator-workspace.cjs", "electron/workspace.cjs"),
+    ("chat-pane-navigator-pane-tree.cjs", "electron/pane-tree.cjs"),
 )
 ACCOUNT_ENTRIES = (
     ("chat-pane-navigator-account-switcher.cjs", "electron/account-switcher.cjs"),
@@ -192,7 +194,7 @@ QUOTA_MENU_PATCH = (
 )
 RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
-    "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js",
+    "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "workspace.js", "directory-list.js",
     "directory-appearance.js", "scroll-intent.js",
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
     "quota-usage.js",
@@ -201,7 +203,7 @@ RENDERER_FILES = (
 )
 ARCHIVES = ("app.asar", "webview.asar")
 ASAR_BLOCK_SIZE = 4 * 1024 * 1024
-NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
+NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py", "pane_drag.py")
 CACHE_ARTIFACTS = (*ARCHIVES, *(f"runtime/{name}" for name in NATIVE_HELPERS))
 CACHE_VERSIONS = 3
 MODE_SWITCH_ASSET = "832345.2c90bbffe3.js"

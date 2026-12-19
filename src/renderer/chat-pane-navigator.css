@@ -14,11 +14,30 @@
 header[data-cpn-header-cramped] [data-cpn-quota-label] {
     display: none !important;
 }
-/* Keep Codex's native message navigation rail visible (>=48px gutter required by mHeg.i),
-   while yielding that gutter back to the composer when squeezed below ~450px. */
-html:is([data-chat-paired], [data-local-chat-child])[data-cpn-pane-kind="codex"] .thread-scroll-container {
-    padding-inline-start: clamp(0px, calc(100% - 400px), 52px) !important;
+/* The native Codex rail needs at least 48px of physical left gutter to mount. */
+html:is([data-chat-paired], [data-local-chat-child], [data-cpn-workspace])[data-cpn-pane-kind="codex"] .thread-scroll-container {
+    padding-left: 52px !important;
     box-sizing: border-box !important;
+}
+html[data-cpn-pane-kind="codex"] [data-thread-user-message-navigation-rail-list] {
+    max-height: min(70vh, 40rem, var(--cpn-native-rail-height, 70vh)) !important;
+}
+html[data-cpn-pane-font]:not([data-cpn-pane-font="100"]) {
+    font-size: var(--cpn-pane-font-size) !important;
+}
+html[data-cpn-pane-font]:not([data-cpn-pane-font="100"]) :is(
+    .text-size-chat, [data-codex-composer], [data-markdown-text-style], [data-thread-user-message-navigation-content]
+) {
+    --codex-chat-font-size: calc(var(--codex-chat-font-size-override, 14px) * var(--cpn-pane-font-factor)) !important;
+    --codex-chat-code-font-size: calc(var(--codex-chat-code-font-size-override, 12px) * var(--cpn-pane-font-factor)) !important;
+}
+html[data-cpn-compact-composer][data-cpn-pane-kind="codex"] [class*="ComposerLayoutRoot-"] {
+    zoom: var(--cpn-pane-font-factor);
+}
+/* The composer zoom already scales this text, so use its original font token. */
+html[data-cpn-compact-composer][data-cpn-pane-kind="codex"] [class*="ComposerLayoutRoot-"] :is(.text-size-chat, [data-codex-composer]) {
+    --codex-chat-font-size: var(--codex-chat-font-size-override, 14px) !important;
+    --codex-chat-code-font-size: var(--codex-chat-code-font-size-override, 12px) !important;
 }
 [data-local-chat-stage] {
     --chat-gutter: 0px;
@@ -31,14 +50,14 @@ html:is([data-chat-paired], [data-local-chat-child])[data-cpn-pane-kind="codex"]
 html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-container {
     will-change: scroll-position;
 }
-[data-local-chat-stage][data-chat-wide] .thread-scroll-container {
+:is([data-local-chat-stage][data-chat-wide], [data-cpn-codex-wide]) .thread-scroll-container {
     --thread-content-responsive-max-width: 100% !important;
     --thread-body-max-width: 100% !important;
     --thread-content-max-width: 100% !important;
 }
-[data-local-chat-stage][data-chat-wide] [data-thread-user-message-navigation-content],
-[data-local-chat-stage][data-chat-wide] [class*="transcriptContent-"],
-[data-local-chat-stage][data-chat-wide] [class*="--thread-body-max-width"] {
+:is([data-local-chat-stage][data-chat-wide], [data-cpn-codex-wide]) :is(
+    [data-thread-user-message-navigation-content], [class*="transcriptContent-"], [class*="--thread-body-max-width"]
+) {
     --thread-content-responsive-max-width: 100% !important;
     --thread-body-max-width: 100% !important;
     --thread-content-max-width: 100% !important;
@@ -53,7 +72,7 @@ html:not([data-local-pane-folded]) [data-local-chat-stage] > .thread-scroll-cont
     max-inline-size: 100%;
     overflow-x: auto;
 }
-[data-local-chat-stage][data-chat-wide] .thread-scroll-container [data-thread-composer-backdrop] {
+:is([data-local-chat-stage][data-chat-wide], [data-cpn-codex-wide]) [data-thread-composer-backdrop] {
     --thread-content-responsive-max-width: 100% !important;
     --thread-content-max-width: 100% !important;
 }
@@ -169,6 +188,20 @@ html[data-chat-paired] #secondary-chat-tools[data-codex-split] #secondary-chat-s
     display: none !important;
 }
 #secondary-chat-tools button { height: 28px; min-width: 29px; padding: 0 7px; color: var(--nav-muted); }
+.cpn-conversation-badge {
+    flex: none;
+    padding: 1px 5px;
+    border: 1px solid color-mix(in srgb, currentColor 34%, transparent);
+    border-radius: 5px;
+    font-size: 11px;
+    line-height: 1.4;
+    font-weight: 550;
+    white-space: nowrap;
+    user-select: none;
+}
+.cpn-conversation-badge[data-cpn-conversation-type="chatgpt"] { color: var(--nav-active); }
+.cpn-conversation-badge[data-cpn-conversation-type="codex"] { color: light-dark(#6840a5, #c8a6fb); }
+#secondary-chat-tools[data-tiny] .cpn-conversation-badge { font-size: 10px; padding-inline: 4px; }
 #secondary-chat-tools button[aria-pressed="true"] { color: var(--nav-fg); background: var(--nav-hover); }
 #secondary-chat-tools[data-small] .nav-caption { display: none; }
 #secondary-chat-tools[data-small] button { padding-inline: 5px; }
@@ -514,6 +547,10 @@ html[data-local-chat-child][data-local-pick-chat] :is(
 html[data-local-chat-child] [data-app-shell-frame][data-app-shell-page-surface="true"] [data-app-shell-surface-backing] {
     inset-inline-start: 0 !important;
 }
+/* In split mode the workspace divider supplies the seam between native surfaces. */
+html[data-cpn-workspace][data-cpn-active-pane] [data-app-shell-frame][data-app-shell-page-surface="true"] [data-app-shell-surface-backing]::after {
+    box-shadow: none !important;
+}
 html[data-local-choosing] #app-shell-sidebar :is(
     .sidebar-item,
     [role="listitem"] [data-sidebar-cycle-item],
@@ -618,7 +655,7 @@ html:is([data-chat-paired], [data-local-chat-child]) header.shell-header-control
     -webkit-app-region: no-drag;
     pointer-events: auto;
 }
-html:is([data-chat-paired], [data-local-chat-child])[data-cpn-active-pane="true"] header.shell-header-controls {
+html[data-cpn-active-pane="true"] header.shell-header-controls {
     box-shadow: inset 0 -2px 0 light-dark(#087454, #77ddbb) !important;
 }
 html[data-cpn-moving] :is(header.shell-header-controls, .cpn-pane-move, [data-local-chat-caption]) {
@@ -744,6 +781,155 @@ body[style*="pointer-events: none"]:has(> [data-radix-popper-content-wrapper] [r
 html[data-local-chat-child] #secondary-chat-split { display: none; }
 html[data-local-chat-child] #secondary-chat-tools .nav-caption { display: none; }
 html[data-local-chat-child] #secondary-chat-tools button { min-width: 24px; padding-inline: 3px; }
+html[data-cpn-workspace] :is(header.shell-header-controls, [data-cpn-pane-title]) {
+    -webkit-app-region: no-drag !important;
+    cursor: grab;
+}
+html[data-cpn-workspace] header.shell-header-controls { pointer-events: auto !important; }
+html[data-cpn-workspace] #secondary-chat-tools :is(.cpn-pane-move, .cpn-pane-close) .nav-caption { display: none; }
+html[data-cpn-workspace] #secondary-chat-tools .cpn-pane-move::before { content: '⠿'; font-size: 15px; }
+html[data-cpn-workspace] #secondary-chat-tools .cpn-pane-close::before { content: '×'; }
+html[data-cpn-workspace] [data-app-shell-frame][data-app-shell-application-menu-bar] [role="menubar"] {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+}
+html[data-cpn-workspace] [data-app-shell-frame][data-app-shell-application-menu-bar] [role="menubar"] [role="menuitem"] {
+    flex: none;
+    white-space: nowrap !important;
+    padding-inline: clamp(4px, 1.2vw, 12px);
+    font-size: clamp(11px, 2.6vw, 1rem);
+}
+html[data-cpn-workspace][data-local-chat-child] #secondary-chat-split { display: inline-flex; }
+html[data-cpn-workspace] #secondary-pane-actions > :not(:first-child) { display: none; }
+html[data-cpn-workspace] :is(main, header.shell-header-controls)[data-cpn-workspace-primary] {
+    position: fixed !important;
+    inset: auto !important;
+    left: var(--cpn-workspace-x) !important;
+    top: var(--cpn-workspace-y) !important;
+    width: var(--cpn-workspace-width) !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    margin: 0 !important;
+}
+main[data-cpn-workspace-primary] {
+    height: var(--cpn-workspace-height) !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: clip;
+}
+/* The native tab panel's saved width can be wider than the new pane after docking. */
+html[data-cpn-workspace][data-cpn-active-pane] :is(
+    header.shell-header-controls [data-app-shell-focus-area="right-panel"].absolute,
+    aside[data-app-shell-focus-area="right-panel"],
+    aside[data-app-shell-focus-area="right-panel"] > div > div.overflow-hidden > div.absolute
+) {
+    max-inline-size: 100% !important;
+}
+.cpn-workspace-divider {
+    position: fixed;
+    left: var(--cpn-workspace-x);
+    top: var(--cpn-workspace-y);
+    width: var(--cpn-workspace-width);
+    height: var(--cpn-workspace-height);
+    -webkit-app-region: no-drag;
+}
+.cpn-workspace-divider {
+    z-index: 40;
+    touch-action: none;
+    user-select: none;
+    cursor: row-resize;
+    background: var(--nav-base);
+}
+.cpn-workspace-divider[aria-orientation="vertical"] { cursor: col-resize; }
+.cpn-workspace-divider::before, .cpn-workspace-divider::after {
+    position: absolute;
+    content: '';
+    pointer-events: none;
+}
+.cpn-workspace-divider::before {
+    inset-inline: 0;
+    top: calc(50% - .5px);
+    height: 1px;
+    background: color-mix(in srgb, var(--nav-fg) 25%, transparent);
+}
+.cpn-workspace-divider::after {
+    width: 27px;
+    height: 3px;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--nav-fg) 54%, transparent);
+}
+.cpn-workspace-divider[aria-orientation="vertical"]::before {
+    inset-block: 0;
+    left: calc(50% - .5px);
+    width: 1px;
+    height: auto;
+}
+.cpn-workspace-divider[aria-orientation="vertical"]::after { width: 3px; height: 27px; }
+.cpn-workspace-divider:focus-visible::after { background: var(--nav-active); }
+.cpn-window-grip {
+    --cpn-grip: 7px;
+    position: fixed;
+    z-index: 60;
+    touch-action: none;
+    -webkit-app-region: no-drag;
+}
+.cpn-window-grip:is([data-edge="top"], [data-edge="bottom"]) {
+    left: var(--cpn-grip);
+    right: var(--cpn-grip);
+    height: var(--cpn-grip);
+    cursor: ns-resize;
+}
+.cpn-window-grip:is([data-edge="left"], [data-edge="right"]) {
+    top: var(--cpn-grip);
+    bottom: var(--cpn-grip);
+    width: var(--cpn-grip);
+    cursor: ew-resize;
+}
+.cpn-window-grip[data-edge^="top"] { top: 0; }
+.cpn-window-grip[data-edge^="bottom"] { bottom: 0; }
+.cpn-window-grip[data-edge$="left"] { left: 0; }
+.cpn-window-grip[data-edge$="right"] { right: 0; }
+.cpn-window-grip[data-edge^="top"][data-edge$="left"], .cpn-window-grip[data-edge^="bottom"][data-edge$="right"] {
+    width: var(--cpn-grip);
+    height: var(--cpn-grip);
+    cursor: nwse-resize;
+}
+.cpn-window-grip[data-edge^="top"][data-edge$="right"], .cpn-window-grip[data-edge^="bottom"][data-edge$="left"] {
+    width: var(--cpn-grip);
+    height: var(--cpn-grip);
+    cursor: nesw-resize;
+}
+#secondary-split-menu .cpn-pane-font-options {
+    padding: 6px 4px;
+    border-block-start: 1px solid var(--nav-line);
+}
+#secondary-split-menu .cpn-pane-font-label {
+    display: block;
+    color: var(--nav-muted);
+    padding: 0 4px 4px;
+}
+#secondary-split-menu .cpn-pane-font-buttons {
+    display: flex;
+    gap: 2px;
+}
+#secondary-split-menu .cpn-pane-font-choice {
+    justify-content: center;
+    flex: 1;
+    width: auto;
+    font-size: 11px;
+    padding-inline: 3px;
+    min-width: 0;
+}
+#secondary-split-menu .cpn-pane-font-choice[aria-checked="true"] {
+    color: var(--nav-active);
+    background: var(--nav-hover);
+}
+#secondary-split-menu .cpn-pane-font-choice[aria-checked="true"]::after {
+    content: none;
+}
 @media (max-width: 550px) {
     html[data-local-chat-child] #secondary-pane-actions { right: 85px; }
     html[data-local-chat-child] #secondary-pane-actions button:first-child { font-size: 11px; }
