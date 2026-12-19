@@ -44,7 +44,7 @@ test('nested divider resizing preserves sibling dimensions and fits narrow windo
   assert.equal(narrow.panes[2].left + narrow.panes[2].width, 500);
 });
 
-function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () => {}, linkReady } = {}) {
+function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () => {}, linkReady, library, fitBounds } = {}) {
   const session = {};
   const openRequests = [];
   const attachments = new Set();
@@ -58,6 +58,7 @@ function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () =
       getDisplayNearestPoint: ({ x }) => x >= 1400 ? { id: 2, workArea: { x: 1400, y: -80, width: 1400, height: 980 } }
         : { id: 1, workArea: { x: 0, y: 0, width: 1400, height: 1000 } } },
     treeModel: tree,
+    library, fitBounds,
     available: state => !state.win.isDestroyed(),
     preview: value => previews.push(value),
     activatePane(host, child) { activations.push([host, child]); },
@@ -132,6 +133,109 @@ test('conflicting actions wait for native embedding and can continue after its a
   controller.command(child, 'drag', 'end');
   await new Promise(resolve => setImmediate(resolve));
   assert.notEqual(child.workspace.group, host.workspace.group);
+});
+
+test('display removal cancels an active drag and brings the host into the remaining work area', () => {
+  const { controller, state, measure, split, cursor, previews } = fixture({
+    fitBounds: bounds => ({ ...bounds, x: 0, y: Math.max(0, bounds.y) }),
+  });
+  const host = state('host', undefined, { x: 1650, y: -60, width: 1000, height: 800 });
+  measure(host);
+  const child = split(host, 'child', 'right');
+  const original = host.workspace.group.tree;
+  cursor(2320, 75);
+  controller.command(child, 'drag', 'move');
+  controller.displaysChanged(true);
+  assert.equal(previews.at(-1), null);
+  assert.deepEqual(host.win.getBounds(), { x: 0, y: 0, width: 1000, height: 800 });
+  assert.equal(host.workspace.group.tree, original);
+});
+
+test('restoring into a new host opens only the selected conversation until another slot is clicked', async () => {
+  const calls = [];
+  const first = { kind: 'chat', id: '114ebe69-5738-4df1-bae9-782e865f0d47' };
+  const second = { kind: 'codex', id: '214ebe69-5738-4df1-bae9-782e865f0d47' };
+  const snapshot = { tree: { axis: 'columns', ratio: .7, first: 'left', second: 'right' }, active: 'right',
+    panes: [{ key: 'left', ref: first }, { key: 'right', ref: second }], font: 115 };
+  const { controller, state, measure, split, openRequests } = fixture({ library: {
+    scope: async () => 'account-a', newId: () => 'placeholder', store: { get: () => snapshot },
+    referenceOf: value => value, async navigate(pane, ref, allowed) {
+      if (await allowed()) calls.push([pane, ref]);
+    },
+  } });
+  const original = state('original');
+  measure(original);
+  split(original, 'current-child', 'right');
+  controller.command(original, 'library', { action: 'restore', id: 'saved' });
+  await new Promise(resolve => setImmediate(resolve));
+  const reopened = state('restored', openRequests.shift());
+  measure(reopened);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(tree.leaves(original.workspace.group.tree), ['original', 'current-child']);
+  assert.deepEqual(calls, [[reopened, second]]);
+  assert.equal(reopened.workspace.group.font, 115);
+  assert.deepEqual(tree.leaves(reopened.workspace.group.tree), ['placeholder', 'restored']);
+  controller.command(reopened, 'load-slot', 'placeholder');
+  const extra = state('lazy', openRequests.shift());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [[reopened, second], [extra, first]]);
+  assert.deepEqual(tree.leaves(reopened.workspace.group.tree), ['lazy', 'restored']);
+  controller.forget(extra);
+  controller.forget(reopened);
+});
+
+test('the renderer gets an acknowledgement for the current conversation reference', () => {
+  const { controller, state } = fixture({ library: { referenceOf: ref => ref } });
+  const window = state('host');
+  const ref = { kind: 'chat', id: '114ebe69-5738-4df1-bae9-782e865f0d47' };
+  controller.command(window, 'reference', ref);
+  assert.deepEqual(window.messages.at(-1), ['cpn-workspace', 'reference-ready', ref]);
+  controller.command(window, 'reference', null);
+  assert.deepEqual(window.messages.at(-1), ['cpn-workspace', 'reference-ready', null]);
+});
+
+test('a child can take the content area without rebuilding the layout and restore the prior focus', () => {
+  const { controller, state, measure, split, attachments } = fixture();
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  controller.command(host, 'focus');
+  const original = host.workspace.group.tree;
+  controller.command(child, 'solo');
+  const message = host.messages.findLast(([, action]) => action === 'layout')[2];
+  assert.equal(message.hidePrimary, true);
+  assert.equal(message.active, 'child');
+  assert.equal(host.workspace.group.tree, original);
+  assert.equal(attachments.size, 1);
+  controller.command(child, 'solo');
+  assert.equal(host.workspace.group.active, 'host');
+  assert.equal(host.workspace.group.tree, original);
+});
+
+test('undo reverses a cross-window detach with its original live views', async () => {
+  const { controller, state, measure, split, drag } = fixture();
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  const original = host.workspace.group.tree;
+  await drag(child, 1600, 270);
+  assert.notEqual(host.workspace.group, child.workspace.group);
+  controller.command(child, 'undo');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.workspace.group, child.workspace.group);
+  assert.equal(host.workspace.group.tree, original);
+});
+
+test('undoing a split uses the existing draft and task close guard', () => {
+  const { controller, state, measure, split } = fixture();
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  controller.command(host, 'undo');
+  assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'check-close', undefined]);
+  controller.command(child, 'close-answer', false);
+  assert.deepEqual(tree.leaves(host.workspace.group.tree), ['host', 'child']);
+  assert.match(child.messages.at(-1)[2], /草稿/);
 });
 
 test('detaching and merging panes retain their existing native window and selection', async () => {
@@ -252,6 +356,25 @@ test('drag release uses the X11 sample even if Electron and renderer report stal
   controller.command(child, 'drag', 'end');
   assert.equal(child.workspace.group, host.workspace.group);
   sample(true, { x: 3280, y: 600 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.notEqual(child.workspace.group, host.workspace.group);
+  assert.ok(child.win.getBounds().x >= 1400);
+});
+
+test('the drag handle can track a rapid cross-screen release without moving on a click', async () => {
+  const { controller, state, measure, split, cursor, sample } = fixture({
+    globalPointer: true, screenToDipPoint: point => point,
+  });
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  cursor(760, 70);
+  controller.command(child, 'arm-drag', { x: 760, y: 70 });
+  sample(true, { x: 762, y: 70 });
+  assert.equal(child.workspace.group, host.workspace.group);
+
+  controller.command(child, 'arm-drag', { x: 760, y: 70 });
+  sample(true, { x: 1650, y: 300 });
   await new Promise(resolve => setImmediate(resolve));
   assert.notEqual(child.workspace.group, host.workspace.group);
   assert.ok(child.win.getBounds().x >= 1400);

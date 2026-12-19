@@ -5,7 +5,7 @@ require('./.vite/build/early-bootstrap.js');
 
 const { app, dialog, Menu, screen } = require('electron');
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
@@ -435,8 +435,23 @@ function wireWindows() {
     }
 
     const treeModel = require('./chat-pane-navigator-pane-tree.cjs');
+    let library;
+    if (handoff && process.env.CHAT_PANE_NAVIGATOR_CLI_PROJECT) {
+      const { createLibrary, referenceOf, readingOf } = require('./chat-pane-navigator-workspace-library.cjs');
+      library = {
+        store: createLibrary(profile), referenceOf, readingOf, newId: randomUUID,
+        async scope() {
+          const account = await handoff.workspacePrincipal();
+          return account ? createHash('sha256').update(JSON.stringify([
+            account.accountId, account.userId, process.env.CHAT_PANE_NAVIGATOR_CLI_PROJECT,
+          ])).digest('hex') : null;
+        },
+        navigate: (state, ref, valid) => quota.openWorkspaceReference(state.wc, ref, valid),
+        visible: ref => ref.kind === 'codex' && handoff.countViews(ref.id) > 0,
+      };
+    }
     const controller = createWorkspaces({ screen, available, treeModel, watchPointer,
-      fitBounds: bounds => restoreBounds(bounds, screen.getDisplayMatching(bounds).workArea),
+      library, fitBounds: bounds => restoreBounds(bounds, screen.getDisplayMatching(bounds).workArea),
       activatePane(host, pane) {
         if (host.win.isMinimized() || !host.win.isVisible()) return;
         if (!host.win.isFocused()) host.win.focus();

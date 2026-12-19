@@ -27,6 +27,7 @@ ELECTRON_ENTRIES = (
     (PLACEMENT_ENTRY, "electron/window-placement.cjs"),
     ("chat-pane-navigator-workspace.cjs", "electron/workspace.cjs"),
     ("chat-pane-navigator-pane-tree.cjs", "electron/pane-tree.cjs"),
+    ("chat-pane-navigator-workspace-library.cjs", "electron/workspace-library.cjs"),
 )
 ACCOUNT_ENTRIES = (
     ("chat-pane-navigator-account-switcher.cjs", "electron/account-switcher.cjs"),
@@ -43,9 +44,9 @@ HANDOFF_VIEW_ASSET = "318182.266fcaf111.js"
 HANDOFF_VIEW_DIGEST = "bcefb63edf4fff38f6b0140ba6ebe99b4e7f96a33f1db3e7608cee0a584ceac8"
 PANE_VIEW_PATCH = (
     (b'"data-app-shell-shared-local-frame":!0,"data-app-shell-active-page":f,',
-     b'"data-cpn-route-kind":c?u.route.routeKind:void 0,'),
+     b'"data-cpn-route-kind":c?u.route.routeKind:void 0,"data-cpn-conversation-id":c?u.route.conversationId:void 0,'),
     (b'{ref:L,className:P,"data-app-shell-active-page":I,',
-     b'"data-cpn-route-kind":I?x.route.routeKind:void 0,'),
+     b'"data-cpn-route-kind":I?x.route.routeKind:void 0,"data-cpn-conversation-id":I?x.route.conversationId:void 0,'),
 )
 HANDOFF_VIEW_PATCH = (
     (
@@ -163,9 +164,10 @@ QUOTA_MAIN_PATCH = (
         b'client.registerWebviewWindow(view)}'
         b'await client.connect();for(let retry=0;retry<20;retry++){await this.hostAppServerManagers.refresh();'
         b'if(this.hostAppServerManagers.getCurrent(id))return client;await new Promise(resolve=>setTimeout(resolve,200))}'
-        b'throw Error("CLI conversation manager unavailable")},navigate:(wc,id,hostId)=>'
+        b'throw Error("CLI conversation manager unavailable")},readLocal:id=>registry.getConnection("local").sendAppServerRequest('
+        b'"thread/read",{threadId:id,includeTurns:false},void 0,{timeoutMs:8000}),navigate:(wc,id,hostId,kind)=>'
         b'this.options.windowManager.sendMessageToWebContents(wc,dl("navigate",'
-        b'{path:id==null?"/":tI.cb(id)+(hostId==="local"?"":"?hostId="+hostId)}))});return new bE(e,',
+        b'{path:id==null?"/":kind==="chat"?"/c/"+id:tI.cb(id)+(hostId==="local"?"":"?hostId="+hostId)}))});return new bE(e,',
     ),
 )
 QUOTA_MENU_PATCH = (
@@ -195,6 +197,7 @@ QUOTA_MENU_PATCH = (
 RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "workspace.js", "directory-list.js",
+    "workspace-library-ui.js", "conversation-reading.js",
     "directory-appearance.js", "scroll-intent.js",
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
     "quota-usage.js",
@@ -1189,6 +1192,19 @@ def build(source, destination, archive, assets, account_patch=None):
             )
             imported = b'import { scheduleReadingAnchor } from "../chat-pane-navigator/reading-anchor.js";\n'
             register(modules, READING_ANCHOR_ASSET, imported + reading.replace(READING_ANCHOR_UPDATE, update, 1))
+
+        # Tag only a completed, successful tool result on this verified build.
+        # Approval reviews and error branches retain their native presentation.
+        completed_output_asset = "835890.d10f7bbe37.js"
+        completed_output = recognized_module(
+            completed_output_asset, "43ffea61c424d6ac6e4993271aa8902b73dca12d68e9f4b4f944a6a6d504e1b2")
+        completed_anchor = b"review:e},e.id)),t]})},lJ=lM?null:"
+        if completed_output.count(completed_anchor) == 1:
+            tagged = (
+                b'review:e},e.id)),tY.completed&&tY.result?.type==="success"&&!tY.automaticApprovalReviews?.length?'
+                b'(0,l.jsx)("div",{"data-cpn-successful-output":!0,children:t}):t]})},lJ=lM?null:'
+            )
+            register(modules, completed_output_asset, completed_output.replace(completed_anchor, tagged, 1))
 
         base = f"/assets/{RENDERER_DIR}"
         include = (

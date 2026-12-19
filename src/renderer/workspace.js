@@ -1,6 +1,15 @@
+import { createLibraryUi } from './workspace-library-ui.js';
+
 const headerSelector = 'header.shell-header-controls';
 const controls = 'button, a, input, select, textarea, [role="button"], [role="menu"], [contenteditable]';
 const edgeKeys = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom' };
+
+export function conversationReference(view) {
+  const kind = view?.getAttribute('data-cpn-route-kind');
+  const id = view?.getAttribute('data-cpn-conversation-id');
+  if (!id || !['chatgpt-thread', 'local-thread'].includes(kind)) return null;
+  return { kind: kind === 'chatgpt-thread' ? 'chat' : 'codex', id };
+}
 
 function command(action, value) {
   window.dispatchEvent(new CustomEvent('cpn-workspace-command', { detail: { action, value } }));
@@ -42,7 +51,24 @@ export function createWorkspace() {
   let suppressClick = false;
   let resizeObserver;
   let sidebar;
+  let lastReference;
+  let referenceValue;
+  let referenceTimer;
+  let referenceAttempts = 0;
+  let waitingPanel;
   const dividers = new Map();
+  const placeholders = new Map();
+  const libraryUi = createLibraryUi(command, anchor => callbacks.jumpToBookmark?.(anchor));
+
+  function referenceKey(value) { return value ? value.kind + ':' + value.id.toLowerCase() : ''; }
+
+  function publishReference() {
+    clearTimeout(referenceTimer);
+    command('reference', referenceValue ?? null);
+    // The desktop can ignore IPC during navigation. Retry until it confirms
+    // the active view instead of keeping an unregistered conversation key.
+    if (referenceAttempts++ < 16) referenceTimer = setTimeout(publishReference, 200);
+  }
 
   function isHost() { return state?.host === id; }
   function isEmbedded() { return !!state && !isHost(); }
@@ -65,7 +91,10 @@ export function createWorkspace() {
     root.toggleAttribute('data-cpn-workspace-pending', next.pending === true);
     if (!before || before.font !== next.font) applyFont(next.font);
     renderFrameGrips(next.resizable);
-    root.toggleAttribute('data-local-pane-folded', isEmbedded() && next.folded);
+    root.toggleAttribute('data-local-pane-folded', isEmbedded() && (next.hidden ?? next.folded));
+    root.toggleAttribute('data-cpn-hide-primary', next.hidePrimary === true);
+    root.toggleAttribute('data-cpn-slot-waiting', !!next.waiting);
+    main?.toggleAttribute('data-cpn-slot-inert', !!next.waiting);
     if (isEmbedded()) root.dataset.localChatChild = next.host;
     else root.removeAttribute('data-local-chat-child');
     if (isSplit()) root.dataset.cpnActivePane = String(state.active === id);
@@ -82,7 +111,69 @@ export function createWorkspace() {
     }
     if (isEmbedded() && next.folded) callbacks.fold?.();
     if (!next.primary) restore();
+    updatePlaceholders(next.slots ?? []);
+    updateWaiting();
     callbacks.layout();
+  }
+
+  function updatePlaceholders(items) {
+    const keep = new Set(items.map(item => item.id));
+    for (const [key, control] of placeholders) {
+      if (!keep.has(key)) {
+        control.remove();
+        placeholders.delete(key);
+      }
+    }
+    for (const item of items) {
+      let control = placeholders.get(item.id);
+      if (!control) {
+        control = document.createElement('button');
+        control.type = 'button';
+        control.className = 'cpn-restored-slot local-chat-ui';
+        control.addEventListener('click', () => command(item.empty ? 'remove-empty-slot' : 'load-slot', item.id));
+        document.body.append(control);
+        placeholders.set(item.id, control);
+      }
+      control.textContent = item.empty ? '移除此空窗格' : state.paused ? '继续恢复会话' : '加载会话';
+      control.disabled = !!state.pending || !!state.opening;
+      place(control, item);
+    }
+  }
+
+  function updateWaiting() {
+    if (!state.waiting) {
+      waitingPanel?.remove();
+      waitingPanel = null;
+      return;
+    }
+    if (!waitingPanel) {
+      waitingPanel = document.createElement('section');
+      waitingPanel.className = 'cpn-waiting-slot local-chat-ui';
+      waitingPanel.setAttribute('role', 'status');
+      document.body.append(waitingPanel);
+    }
+    const text = state.waiting === 'loading' ? '正在恢复会话' : state.waiting;
+    const label = state.duplicate ? '定位已有窗格' : '重试';
+    if (waitingPanel.dataset.state !== text || waitingPanel.dataset.action !== label) {
+      waitingPanel.dataset.state = text;
+      waitingPanel.dataset.action = label;
+      const message = document.createElement('span');
+      message.textContent = text;
+      waitingPanel.replaceChildren(message);
+      if (state.waiting !== 'loading' && state.waiting !== '未保存会话，请从侧栏选择') {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = label;
+        retry.addEventListener('click', () => command(state.duplicate ? 'locate-existing' : 'retry-slot'));
+        waitingPanel.append(retry);
+      }
+    }
+    if (state.primary) place(waitingPanel, state.primary);
+    else {
+      pixels(waitingPanel, '--cpn-workspace-x', 0);
+      pixels(waitingPanel, '--cpn-workspace-y', state.inset);
+      pixels(waitingPanel, '--cpn-workspace-width', window.innerWidth);
+    }
   }
 
   function restore() {
@@ -100,10 +191,12 @@ export function createWorkspace() {
       restore();
       if (header) resizeObserver?.unobserve(header);
       header = nextHeader;
+      main?.removeAttribute('data-cpn-slot-inert');
       main = nextMain;
       resizeObserver?.observe(header);
       heading = null;
     }
+    main?.toggleAttribute('data-cpn-slot-inert', !!state.waiting);
     const unplaced = !header.hasAttribute('data-cpn-workspace-primary');
     if (unplaced || !heading) heading = { top: Math.max(0, header.getBoundingClientRect().top) };
     const scaleFactor = window.devicePixelRatio || 1;
@@ -228,7 +321,7 @@ export function createWorkspace() {
     pointer = null;
     if (dragFrame) cancelAnimationFrame(dragFrame);
     dragFrame = 0;
-    if (!previous?.moving) return;
+    if (!previous?.moving && !previous?.armed) return;
     document.documentElement.removeAttribute('data-cpn-moving');
     if (action === 'commit') command('drag', 'end');
     else if (action === 'cancel') command('cancel-drag');
@@ -257,10 +350,14 @@ export function createWorkspace() {
         (button.textContent.trim() && button.getBoundingClientRect().left < bar.getBoundingClientRect().left + 110));
       if (!handle && (!bar || (target.closest(controls) && !title))) return;
       const capture = handle ?? (title ? button : bar);
-      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, moving: false };
+      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, moving: false, armed: !!handle };
       capture.setPointerCapture(event.pointerId);
       // X11 keeps tracking the physical gesture when Chromium loses capture.
-      capture.addEventListener('lostpointercapture', () => stopDrag(), { once: true });
+      const captured = pointer;
+      capture.addEventListener('lostpointercapture', () => {
+        if (pointer === captured) stopDrag();
+      }, { once: true });
+      if (handle) command('arm-drag', { x: event.screenX, y: event.screenY });
     }, true);
     window.addEventListener('pointermove', event => {
       if (resizePointer?.id === event.pointerId) {
@@ -331,6 +428,9 @@ export function createWorkspace() {
           callbacks.layout();
         }
         else if (action === 'notice') callbacks.notice(value);
+        else if (action === 'library') libraryUi.receive(value);
+        else if (action === 'reading') window.dispatchEvent(new CustomEvent('cpn-reading-restore', { detail: value }));
+        else if (action === 'reference-ready' && referenceKey(value) === lastReference) clearTimeout(referenceTimer);
       });
       command('ready', id);
     },
@@ -340,6 +440,29 @@ export function createWorkspace() {
     get axis() { return isSplit() ? state.axis : null; },
     get inset() { return state?.inset ?? 0; },
     get font() { return state?.font ?? 100; },
+    get library() { return !!state?.library; },
+    get solo() { return !!state?.solo; },
+    get restoring() { return !!state?.restoring; },
+    openLibrary(kind) {
+      publishReference();
+      libraryUi.show(kind);
+    },
+    reportReference(value) {
+      const signature = referenceKey(value);
+      if (signature !== lastReference && state?.library) {
+        lastReference = signature;
+        referenceValue = value;
+        referenceAttempts = 0;
+        libraryUi.closeBookmarks();
+        publishReference();
+        window.dispatchEvent(new Event('cpn-reading-reference'));
+      }
+    },
+    bookmark(mark) {
+      publishReference();
+      command('library', { action: 'bookmark', mark });
+    },
+    layoutAction(action) { command(action); },
     setFont(value) { command('font', value); },
     get isPicking() { return !!state?.picker; },
     get otherSelected() { return isHost() && state.active !== id; },

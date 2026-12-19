@@ -9,13 +9,14 @@ const dockLabels = { left: '合并到左侧', right: '合并到右侧', top: '�
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
 function createWorkspaces({ screen, available, preventRestore, track, attach, detach, openWindow, treeModel,
-  preview = () => {}, watchPointer, activatePane = () => {}, fitBounds }) {
+  preview = () => {}, watchPointer, activatePane = () => {}, fitBounds, library }) {
   const { contains, dropEdge, exchange, insert, layout, leaves, replace, resize } = treeModel;
   const windows = new Map();
   const groups = new Set();
   let drag;
   let busy = false;
   let order = 0;
+  let undoEntry;
 
   function send(member, action, value) {
     if (available(member.state)) member.state.wc.send('cpn-workspace', action, value);
@@ -51,7 +52,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   function publish(group) {
     if (group.transition || !groups.has(group) || !connected(group.host)) return;
     const data = group.metrics;
-    const grid = data && layout(group.folded ? group.host.id : group.tree, layoutArea(group, data));
+    const grid = data && layout(group.folded ? group.host.id : group.solo ?? group.tree, layoutArea(group, data));
     group.grid = grid;
     const axis = typeof group.tree === 'object' ? group.tree.axis : null;
     const count = leaves(group.tree).length;
@@ -77,11 +78,22 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       const box = grid?.panes.find(pane => pane.id === member.id);
       const host = group.host === member;
       const inset = member.chrome?.top ?? data?.top ?? 0;
+      const hidden = !host && !!(group.folded || (group.solo && group.solo !== member.id));
       send(member, 'layout', { host: group.host.id, active: group.active, picker: group.picker,
-        axis, count, folded: !!group.folded, modal: !host && modal, inset, font: group.font,
+        axis, count, folded: !!group.folded, hidden, solo: !!group.solo,
+        hidePrimary: host && !!group.solo && group.solo !== member.id,
+        modal: !host && modal, inset, font: group.font,
         resizable: host && !modal && canResize(member.state.win),
         primary: host && count > 1 && !group.folded && box ? box : null,
-        dividers: host && count > 1 ? grid?.dividers ?? [] : [], opening: !!group.opening, pending });
+        dividers: host && count > 1 ? grid?.dividers ?? [] : [], opening: !!group.opening, pending,
+        library: !!library,
+        slots: host && group.slots ? (grid?.panes ?? []).filter(pane => group.slots.has(pane.id))
+          .map(pane => ({ ...pane, empty: !group.slots.get(pane.id).ref })) : [],
+        waiting: member.slot?.status ?? null,
+        duplicate: !!member.slot?.duplicate,
+        restoring: !!group.slots?.size,
+        paused: !!group.paused,
+      });
     }
   }
 
@@ -113,10 +125,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
 
   function removeLeaf(group, member) {
     group.tree = replace(group.tree, member.id, null);
-    if (group.active === member.id) group.active = leaves(group.tree)[0];
+    if (group.active === member.id) group.active = members(group)[0]?.id;
+    if (group.solo === member.id) group.solo = null;
     if (group.picker === member.id) group.picker = null;
     if (leaves(group.tree).length <= 1) group.folded = false;
-    if (group.tree === null) groups.delete(group);
+    if (!members(group).length) groups.delete(group);
   }
 
   function removeFromGroup(member) {
@@ -184,21 +197,199 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     const member = { state, id, nativeBounds: state.win.getContentBounds() };
     windows.set(id, member);
     state.workspace = member;
+    if (request?.restore) {
+      makeRestoredGroup(member, request.restore);
+      return;
+    }
     const group = request?.group;
     const pending = group && group.opening === request;
     if (pending) group.opening = null;
     if (pending && groups.has(group) && !group.transition && connected(group.host) &&
         leaves(group.tree).includes(request.target)) {
-      group.tree = insert(group.tree, request.target, id, request.edge);
+      const before = request.slot ? null : snapshot(group);
+      if (request.slot) {
+        group.tree = replace(group.tree, request.target, id);
+        group.slots.delete(request.target);
+        member.slot = request.slot;
+      } else group.tree = insert(group.tree, request.target, id, request.edge);
       group.active = id;
       group.folded = false;
       member.group = group;
       preventRestore(state);
+      if (before) rememberUndo([before], [group], member);
       publish(group);
       if (request.selection) send(member, 'choose', request.selection);
+      if (member.slot) openReference(member);
     } else {
       publish(groupFor(member));
       if (pending) publish(group);
+    }
+  }
+
+  function sameReference(a, b) {
+    return !!a && !!b && a.kind === b.kind && a.id === b.id;
+  }
+
+  function otherView(member, ref) {
+    return [...windows.values()].find(peer => peer !== member && connected(peer) &&
+      peer.state.session === member.state.session &&
+      (sameReference(peer.ref, ref) || (peer.slot?.status === 'loading' && sameReference(peer.slot.ref, ref))));
+  }
+
+  function makeRestoredGroup(member, { scope, snapshot }) {
+    const group = groupFor(member);
+    group.owner = scope;
+    group.slots = new Map();
+    group.font = snapshot.font;
+    const ids = new Map();
+    const active = snapshot.panes.find(pane => pane.key === snapshot.active && pane.ref) ??
+      snapshot.panes.find(pane => pane.ref) ?? snapshot.panes.find(pane => pane.key === snapshot.active);
+    for (const pane of snapshot.panes) {
+      const id = pane.key === active.key ? member.id : library.newId();
+      ids.set(pane.key, id);
+      const slot = { ref: pane.ref, reading: pane.reading };
+      if (id === member.id) member.slot = slot;
+      else group.slots.set(id, slot);
+    }
+    function restoreTree(node) {
+      return typeof node === 'string' ? ids.get(node) :
+        { ...node, first: restoreTree(node.first), second: restoreTree(node.second) };
+    }
+    group.tree = restoreTree(snapshot.tree);
+    const win = member.state.win;
+    const bounds = snapshot.bounds && fitBounds?.(snapshot.bounds);
+    if (bounds) win.setBounds(bounds);
+    if (snapshot.maximized) win.maximize();
+    track(member.state);
+    publish(group);
+    openReference(member);
+  }
+
+  async function openReference(member) {
+    const slot = member.slot;
+    if (!slot || slot.status === 'loading') return;
+    const group = member.group;
+    if (!slot.ref) {
+      slot.status = '未保存会话，请从侧栏选择';
+      publish(group);
+      return;
+    }
+    const ref = slot.ref;
+    if (sameReference(member.ref, ref)) {
+      reportReference(member, ref);
+      return;
+    }
+    const duplicate = otherView(member, ref);
+    slot.duplicate = duplicate?.id;
+    if (duplicate || library.visible?.(ref)) {
+      slot.status = duplicate ? '会话已在其他窗格打开' : '共享会话已在其他视图打开';
+      publish(group);
+      return;
+    }
+    slot.status = 'loading';
+    publish(group);
+    const valid = async () => connected(member) && member.group === group && member.slot === slot &&
+      await library.scope() === group.owner && !otherView(member, ref);
+    try {
+      if (!await valid()) throw new Error('桌面账号或窗格状态已变化');
+      await library.navigate(member.state, ref, valid);
+      if (member.slot === slot) {
+        slot.timer = setTimeout(() => {
+          if (member.slot !== slot || !connected(member)) return;
+          slot.status = '会话暂未就绪，可重试';
+          publish(member.group);
+        }, 20000);
+        slot.timer.unref();
+      }
+    } catch (error) {
+      if (member.slot !== slot || !connected(member)) return;
+      slot.status = error.message || '无法恢复会话，可重试';
+      publish(member.group);
+    }
+  }
+
+  function reportReference(member, ref) {
+    member.ref = library.referenceOf(ref);
+    send(member, 'reference-ready', member.ref);
+    if (member.slot && !member.slot.ref && member.ref) {
+      const slot = member.slot;
+      member.slot = null;
+      send(member, 'reading', slot.reading);
+      publish(member.group);
+      return;
+    }
+    if (member.slot?.ref && sameReference(member.ref, member.slot.ref)) {
+      const slot = member.slot;
+      clearTimeout(slot.timer);
+      member.slot = null;
+      send(member, 'reading', slot.reading);
+      publish(member.group);
+    }
+  }
+
+  function loadSlot(member, id) {
+    const group = member.group;
+    const slot = group.slots?.get(id);
+    if (member !== group.host || !slot?.ref || group.opening || settling(group)) return;
+    const request = { group, target: id, slot };
+    group.paused = false;
+    group.opening = request;
+    publish(group);
+    openWindow(member.state, request, () => {
+      if (group.opening !== request) return;
+      group.opening = null;
+      publish(group);
+      send(member, 'notice', '窗格未能打开，请重试');
+    });
+  }
+
+  function removeEmptySlot(member, id) {
+    const group = member.group;
+    if (member !== group.host || !group.slots?.has(id) || group.slots.get(id).ref || settling(group)) return;
+    group.slots.delete(id);
+    group.tree = replace(group.tree, id, null);
+    publish(group);
+  }
+
+  async function libraryAction(member, request) {
+    const group = member.group;
+    const ref = member.ref;
+    const sendResult = value => send(member, 'library', value);
+    try {
+      const scope = await library.scope();
+      if (!connected(member) || member.group !== group) return;
+      if (!scope || (group.owner && group.owner !== scope)) throw new Error('当前桌面账号尚未就绪');
+      const { action, id, name, mark } = request ?? {};
+      if (action === 'restore') {
+        if (busy || drag || group.transition) throw new Error('请等当前窗格操作完成后再恢复');
+        const snapshot = library.store.get(scope, id);
+        openWindow(group.host.state, { restore: { scope, snapshot } },
+          () => send(member, 'notice', '工作区窗口未能打开，请重试'));
+        return;
+      }
+      if (action === 'save') {
+        if (busy || drag || settling(group)) throw new Error('请等窗格连接完成后再保存');
+        library.store.save(scope, name, {
+          tree: group.tree, active: group.active, font: group.font,
+          bounds: group.host.state.win.getNormalBounds(), maximized: group.host.state.win.isMaximized(),
+          panes: leaves(group.tree).map(key => {
+            const pane = windows.get(key);
+            return { key, ref: pane?.ref ?? pane?.slot?.ref ?? group.slots?.get(key)?.ref,
+              reading: pane?.reading ?? pane?.slot?.reading ?? group.slots?.get(key)?.reading };
+          }),
+        });
+      } else if (action === 'rename') library.store.rename(scope, id, name);
+      else if (action === 'remove') library.store.remove(scope, id);
+      if (['bookmarks', 'bookmark', 'remove-bookmark'].includes(action)) {
+        if (!sameReference(ref, member.ref)) throw new Error('当前会话尚未就绪');
+        if (action !== 'bookmarks') library.store.bookmark(scope, ref, mark, action === 'remove-bookmark');
+        sendResult({ kind: 'bookmarks', entries: library.store.bookmarks(scope, ref) });
+      } else sendResult({ kind: 'workspaces', entries: library.store.list(scope) });
+    } catch (error) {
+      const message = error.code ? '无法读写本机工作区存储' :
+        String(error.message || '工作区操作失败').slice(0, 160);
+      if (['bookmark', 'restore'].includes(request?.action)) send(member, 'notice', message);
+      sendResult({ kind: 'error', message });
     }
   }
 
@@ -272,7 +463,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
           distance = offset;
         }
       }
-      if (!box || box.id === source.id || group.opening || settling(group) || group.folded ||
+      if (!box || box.id === source.id || group.opening || settling(group) || group.folded || group.solo ||
           (group !== source.group && leaves(group.tree).length >= maxPanes)) return { group };
       const edge = dropEdge(box, left, top);
       return { group, box, edge: group !== source.group && edge === 'center' ? 'right' : edge };
@@ -342,6 +533,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (!drag || !connected(drag.source)) return;
     if (drag.resize) return updateResize(released);
     const point = pointerPosition(drag);
+    if (drag.origin && Math.hypot(point.x - drag.origin.x, point.y - drag.origin.y) < 7) {
+      if (released) stopDrag();
+      return;
+    }
+    drag.origin = null;
     const target = hit(point, drag.source);
     drag.target = target;
     if (!released) return indicate(target, point);
@@ -353,13 +549,16 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       .finally(() => { busy = false; });
   }
 
-  function beginDrag(member, native = false) {
+  function beginDrag(member, native = false, press) {
     const current = geometry(member.group);
     const box = current.grid.panes.find(pane => pane.id === member.id);
     const frame = box ? screenBox(box, current) : current.content;
     const pointer = screen.getCursorScreenPoint();
+    const origin = press && Number.isFinite(press.x) && Number.isFinite(press.y) &&
+      contains({ left: frame.x, top: frame.y - 44, width: frame.width, height: frame.height + 44 }, press.x, press.y)
+      ? { x: press.x, y: press.y } : press ? pointer : null;
     trackGesture({ source: member, native, held: !native,
-      anchor: clamp((pointer.x - frame.x) / Math.max(1, frame.width), .14, .86) });
+      origin, anchor: clamp(((origin ?? pointer).x - frame.x) / Math.max(1, frame.width), .14, .86) });
   }
 
   function trackGesture(capture) {
@@ -378,7 +577,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         if (capture.rendererReleased) updateDrag(true);
       }
     });
-    if (!capture.native) updateDrag();
+    if (!capture.native && (capture.resize || !capture.origin)) updateDrag();
   }
 
   function updateFromRenderer(value) {
@@ -420,8 +619,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       if (released) {
         stopDrag();
         if (position !== divider.position) {
-          source.group.tree = resize(source.group.tree, divider.path, position / divider.available);
-          publish(source.group);
+          resizeLayout(source.group, divider.path, position / divider.available);
         }
       } else if (physical && position !== capture.position) {
         capture.position = position;
@@ -469,15 +667,18 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
 
   async function move(source, target, bounds) {
     const previous = source.group;
+    const before = [snapshot(previous)];
     const planned = target?.box ? nextTree(source, target) : null;
     if (target?.box && target.group === previous) {
       if (previous.folded) return;
       previous.tree = planned;
       previous.active = source.id;
+      rememberUndo(before, [previous]);
       publish(previous);
       return;
     }
     if (target && !target.box) return;
+    if (target) before.push(snapshot(target.group));
     if (!await removeFromGroup(source) || !connected(source)) return;
     if (target && groups.has(target.group) && !settling(target.group) && !target.group.folded &&
         connected(target.group.host) && leaves(target.group.tree).length < maxPanes &&
@@ -487,8 +688,79 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       group.active = source.id;
       source.group = group;
       preventRestore(source.state);
+      rememberUndo(before, [previous, group]);
       publish(group);
-    } else showStandalone(source, bounds);
+    } else {
+      showStandalone(source, bounds);
+      rememberUndo(before.slice(0, 1), [previous, source.group]);
+    }
+  }
+
+  function snapshot(group) {
+    const win = group.host.state.win;
+    return { group, tree: group.tree, live: members(group), host: group.host, active: group.active, folded: group.folded,
+      font: group.font, bounds: win.getNormalBounds(), maximized: win.isMaximized() };
+  }
+
+  function rememberUndo(before, groupsAfter, extra) {
+    undoEntry = { before, extra, after: groupsAfter.map(group => ({ group, tree: group.tree })) };
+  }
+
+  function resizeLayout(group, path, ratio) {
+    const before = snapshot(group);
+    group.tree = resize(group.tree, path, ratio);
+    rememberUndo([before], [group]);
+    publish(group);
+  }
+
+  function undo(member) {
+    const entry = undoEntry;
+    if (!entry || !entry.after.some(({ group }) => group === member.group) ||
+        entry.after.some(({ group, tree }) => group.tree !== tree || settling(group) || group.solo) ||
+        entry.before.some(item => item.live.some(pane => !connected(pane)))) {
+      send(member, 'notice', '当前布局没有可撤销的操作');
+      return;
+    }
+    if (entry.extra) {
+      if (entry.extra.closeRequested || !connected(entry.extra)) return;
+      entry.extra.closeRequested = true;
+      entry.extra.undoClose = entry;
+      send(entry.extra, 'check-close');
+      return;
+    }
+    const groupsAfter = entry.after.map(({ group }) => group);
+    const panes = [...new Set(groupsAfter.flatMap(members))];
+    const restore = Promise.resolve().then(async () => {
+      await Promise.all(panes.map(disconnectLink));
+      if (panes.some(pane => !connected(pane)) || entry.after.some(({ group, tree }) => group.tree !== tree)) {
+        throw new Error('窗格在撤销过程中发生变化');
+      }
+      groupsAfter.forEach(group => groups.delete(group));
+      for (const saved of entry.before) {
+        const { group, tree, host, active, folded, font, bounds, maximized } = saved;
+        Object.assign(group, { tree, host, active, folded, font, metrics: null, grid: null, picker: null });
+        groups.add(group);
+        for (const pane of members(group)) {
+          pane.group = group;
+          if (pane !== host) preventRestore(pane.state);
+        }
+        const win = host.state.win;
+        if (win.isMaximized() && !maximized) win.unmaximize();
+        win.setBounds(fitBounds?.(bounds) ?? bounds);
+        if (maximized) win.maximize();
+        win.show();
+        track(host.state);
+      }
+      if (undoEntry === entry) undoEntry = null;
+    });
+    for (const group of groupsAfter) group.transition = restore;
+    busy = true;
+    restore.catch(() => send(member, 'notice', '无法恢复原布局'))
+      .finally(() => {
+        busy = false;
+        for (const group of groupsAfter) if (group.transition === restore) group.transition = null;
+        for (const { group } of entry.before) publish(group);
+      });
   }
 
   function command(state, action, value) {
@@ -496,7 +768,49 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (!member || !connected(member)) return;
     const group = member.group;
     if (!leaves(group.tree).includes(member.id)) return;
-    if (settling(group) && ['close', 'detach', 'place-edge', 'fold', 'drag'].includes(action)) {
+    if (library) {
+      if (action === 'library') { libraryAction(member, value); return; }
+      if (action === 'reference') { reportReference(member, value); return; }
+      if (action === 'reading') { member.reading = library.readingOf(value); return; }
+      if (action === 'load-slot') { loadSlot(member, value); return; }
+      if (action === 'remove-empty-slot') { removeEmptySlot(member, value); return; }
+      if (action === 'retry-slot') { openReference(member); return; }
+      if (action === 'locate-existing') {
+        const peer = otherView(member, member.slot?.ref);
+        if (peer) activatePane(peer.group.host.state, peer.state);
+        else openReference(member);
+        return;
+      }
+      if (action === 'pause-restore' && member === group.host && group.slots?.size) {
+        group.paused = true;
+        publish(group);
+        send(member, 'notice', '已暂停恢复，可点未加载的窗格继续');
+        return;
+      }
+    }
+    if (action === 'undo' && !busy && !drag) {
+      undo(member);
+      return;
+    }
+    if (action === 'solo' && !settling(group) && !group.folded && leaves(group.tree).length > 1) {
+      if (group.solo) {
+        group.solo = null;
+        if (members(group).some(pane => pane.id === group.beforeSolo)) group.active = group.beforeSolo;
+      } else {
+        group.beforeSolo = group.active;
+        group.solo = group.active = member.id;
+      }
+      publish(group);
+      const active = windows.get(group.active);
+      if (active?.group === group) activatePane(group.host.state, active.state);
+      return;
+    }
+    if (group.solo && ['split', 'fold', 'detach', 'place-edge', 'drag', 'arm-drag'].includes(action)) {
+      if (action === 'drag') send(member, 'drag-finished');
+      send(member, 'notice', '请先退出专注视图');
+      return;
+    }
+    if (settling(group) && ['close', 'detach', 'place-edge', 'fold', 'drag', 'arm-drag'].includes(action)) {
       if (action !== 'drag' || value !== 'end') send(member, 'notice', '正在连接窗格，请稍候再试');
       if (action === 'drag') send(member, 'drag-finished');
       return;
@@ -528,7 +842,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       group.active = member.id;
       group.picker = null;
       publish(group);
-    } else if (action === 'focus' && !group.folded && !group.transition && connected(group.host)) {
+    } else if (action === 'focus' && !group.folded && (!group.solo || group.solo === member.id) &&
+        !group.transition && connected(group.host)) {
       activatePane(group.host.state, state);
       focus(group, member);
     } else if (action === 'pick' && member !== group.host && !group.folded) {
@@ -547,8 +862,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     } else if (action === 'resize' && member === group.host && !group.folded) {
       const divider = group.grid?.dividers.find(d => d.path === value?.path);
       if (divider && Number.isFinite(value.ratio)) {
-        group.tree = resize(group.tree, divider.path, value.ratio);
-        publish(group);
+        resizeLayout(group, divider.path, value.ratio);
       }
     } else if (action === 'close') {
       const other = members(group).find(peer => peer !== member && peer.id === group.active) ??
@@ -560,7 +874,17 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       }
     } else if (action === 'close-answer' && member.closeRequested) {
       member.closeRequested = false;
-      if (value === true) member.state.win.close();
+      const undoClose = member.undoClose;
+      member.undoClose = null;
+      if (undoClose && (undoEntry !== undoClose || undoClose.after.some(({ group, tree }) => group.tree !== tree))) {
+        send(member, 'notice', '布局已变化，请重新选择撤销');
+      } else if (value === true) {
+        if (undoClose) {
+          undoEntry = null;
+          member.group.active = undoClose.before[0].active;
+        }
+        member.state.win.close();
+      }
       else send(member, 'notice', '此窗格仍有草稿、附件或正在生成的回复，已保留');
     } else if (action === 'place-edge' && edges.has(value) && !busy && !group.transition && !group.folded) {
       const target = group.grid?.panes.find(pane => pane.id === group.active && pane.id !== member.id) ??
@@ -583,9 +907,14 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       beginResize(member, value);
     } else if (action === 'resize-update' && drag?.source === member && drag.resize) {
       if (value === 'end' || !drag.tracker) updateDrag(value === 'end');
+    } else if (action === 'arm-drag' && watchPointer && !busy && !drag) {
+      beginDrag(member, false, value);
     } else if (action === 'drag' && !busy && !group.transition && (!drag || (drag.source === member && !drag.resize))) {
       if (!drag && value !== 'end') beginDrag(member);
-      else if (drag) updateFromRenderer(value);
+      else if (drag) {
+        if (value === 'move') drag.origin = null;
+        updateFromRenderer(value);
+      }
     } else if (action === 'cancel-drag' && drag?.source === member) {
       cancelDrag();
     }
@@ -594,6 +923,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   function forget(state) {
     const member = state.workspace;
     if (!member) return;
+    if (undoEntry?.before.some(item => item.live.includes(member)) || undoEntry?.extra === member) undoEntry = null;
+    clearTimeout(member.slot?.timer);
     if (drag?.source === member || drag?.target?.group === member.group) stopDrag();
     state.workspace = null;
     windows.delete(member.id);

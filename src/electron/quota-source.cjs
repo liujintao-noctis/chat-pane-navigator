@@ -204,6 +204,28 @@ async function readThread(client, id) {
   return reply?.thread;
 }
 
+async function openWorkspaceReference(wc, ref, mayNavigate) {
+  const context = currentContext;
+  if (!context || !uuid.test(ref?.id ?? '') || !['chat', 'codex'].includes(ref.kind)) {
+    throw new Error('当前客户端无法恢复该会话');
+  }
+  let host = 'local';
+  if (ref.kind === 'codex') {
+    preferences();
+    host = savedSources.get(ref.id) ?? 'local';
+    const remote = host === CLI_HOST ? await prepareVisibleCli() : null;
+    const thread = host === CLI_HOST
+      ? (remote ? await readThread(remote, ref.id) : null)
+      : (await context.readLocal(ref.id))?.thread;
+    if (!thread || thread.cwd !== process.env.CHAT_PANE_NAVIGATOR_CLI_PROJECT) {
+      throw new Error('找不到该项目的会话，或当前后端尚未连接');
+    }
+    if (thread.status?.type === 'active') throw new Error('该会话正在运行，请在原窗口继续');
+  }
+  if (!await mayNavigate()) throw new Error('账号或窗格已经变化，请重新选择');
+  context.navigate(wc, ref.id, host, ref.kind);
+}
+
 async function rememberVisibleCliTopics(threadIds, isStillVisible) {
   const target = await prepareVisibleCli();
   if (!target) return;
@@ -330,4 +352,5 @@ async function switchThread(registry, params, window, views) {
 module.exports = {
   CLI_HOST, allowedRequest, bindQuotaHost, connectCli, controlSocket, guardLocal, matchesTurnSource,
   preferences, prepareVisibleCli, readCliUsage, rememberVisibleCliTopics, switchThread,
+  openWorkspaceReference,
 };

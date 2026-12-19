@@ -1,11 +1,12 @@
 // Local chat display controls. Read only the rendered conversation and keep its index in memory.
 import { boxZoom, closeCurrentPane, detachCurrentPane, hasSecondaryChat, hostTopInset, isRight, isSplit, orientation,
   paneFontSize, paneMoveButton, releaseSecondaryChat, reproportion, setPaneFontSize, setSplit, sidebarTarget,
-  updateRightControls, usePanes, useWorkspace, usesWorkspace } from './panes.js';
-import { createWorkspace } from './workspace.js';
+  updateRightControls, usePanes, useWorkspace, usesWorkspace, workspaceFeatures } from './panes.js';
+import { conversationReference, createWorkspace } from './workspace.js';
 import { DirectoryList } from './directory-list.js';
 import { directoryAppearance } from './directory-appearance.js';
 import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
+import { createReading } from './conversation-reading.js';
 const contentSelector = '[data-thread-user-message-navigation-content], [class*="transcriptContent-"]';
 const promptSelector = '.bg-user-message, [data-message-author-role="user"]';
 const headings = 'h1, h2, h3, h4, h5, h6';
@@ -15,6 +16,15 @@ const turnContent = '[data-virtualized-turn-content], [data-message-id]';
 const turnGap = 145;
 const menuSelector = '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
 const preferences = { docked: true, wide: true, codexWide: true };
+const reading = createReading({
+  changed: value => {
+    workspaceFeatures()?.layoutAction('reading', value);
+    scheduleInspection();
+  },
+  notice: message => (directory ?? codexSplitBar)?.notice(message),
+});
+const wideFor = codex => reading.preferences.width ?
+  reading.preferences.width === 'wide' : codex ? preferences.codexWide : preferences.wide;
 const svgPaths = {
   list: 'M8 6h13M8 12h13M8 18h13M3 6h.3M3 12h.3M3 18h.3',
   expand: 'M3 6v12M21 6v12M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3',
@@ -125,6 +135,38 @@ function showMenu(buttonNode) {
     splitMenu.append(item);
   }
   if (workspace) {
+    const features = workspaceFeatures();
+    const addAction = (label, handler) => {
+      const action = button(label, () => { closeMenu(); handler(); }, null, label);
+      action.setAttribute('role', 'menuitem');
+      splitMenu.append(action);
+    };
+    if (hasSecondaryChat()) {
+      addAction(features.solo ? '恢复原分屏' : '专注当前窗格', () => features.layoutAction('solo'));
+    }
+    addAction('撤销布局操作', () => features.layoutAction('undo'));
+    if (features.library) {
+      addAction('工作区', () => features.openLibrary('workspaces'));
+      if (features.restoring) addAction('暂停恢复剩余会话', () => features.layoutAction('pause-restore'));
+    }
+    if (paneConversationType) {
+      addAction(reading.preferences.wrap ? '代码横向滚动' : '代码换行', () =>
+        reading.apply({ ...reading.preferences, wrap: !reading.preferences.wrap }));
+      addAction('展开当前内容', () => reading.expand());
+      addAction('查找正文', () => reading.find());
+      if (paneConversationType === 'codex') {
+        addAction(reading.preferences.reply ? '完整显示工具输出' : '回复优先', () =>
+          reading.apply({ ...reading.preferences, reply: !reading.preferences.reply }));
+      }
+      if (features.library) {
+        addAction('会话书签', () => features.openLibrary('bookmarks'));
+        addAction('为当前阅读位置加书签', () => {
+          const mark = reading.anchor();
+          if (mark) features.bookmark(mark);
+          else (directory ?? codexSplitBar)?.notice('当前没有已加载的阅读位置');
+        });
+      }
+    }
     const sizes = element('div', 'cpn-pane-font-options');
     sizes.setAttribute('role', 'group');
     sizes.setAttribute('aria-label', '窗口字号');
@@ -154,6 +196,7 @@ function showMenu(buttonNode) {
   const anchor = buttonNode.getBoundingClientRect();
   pixels(splitMenu, 'left', Math.max(4, anchor.right - splitMenu.offsetWidth));
   pixels(splitMenu, 'top', anchor.bottom + 5);
+  pixels(splitMenu, '--cpn-menu-top', anchor.bottom + 5);
 }
 
 function splitToggle() {
@@ -606,7 +649,7 @@ class Directory {
     this.clicked = null;
     this.buildTools();
     this.stage.setAttribute('data-local-chat-stage', '');
-    this.stage.toggleAttribute('data-chat-wide', preferences.wide);
+    this.stage.toggleAttribute('data-chat-wide', wideFor(false));
     if (priorStage && !isSplit() && preferences.docked && priorStage.windowWidth === window.innerWidth) {
       this.stage.style.setProperty('--chat-gutter', priorStage.gutter);
     }
@@ -867,7 +910,8 @@ class Directory {
     }
     this.watchIndex(shown);
     pressed(this.openButton, shown);
-    pressed(this.widthButton, preferences.wide);
+    this.stage.toggleAttribute('data-chat-wide', wideFor(false));
+    pressed(this.widthButton, wideFor(false));
     const sidebarRoom = stage.left >= 232 ? stage.left - 18 : 304;
     const width = this.floating ? Math.max(170, Math.min(304, sidebarRoom, stage.width - 18)) :
       Math.round(Math.max(216, Math.min(300, stage.width * .186)));
@@ -916,8 +960,7 @@ class Directory {
   }
 
   toggleWidth() {
-    preferences.wide = !preferences.wide;
-    this.stage.toggleAttribute('data-chat-wide', preferences.wide);
+    reading.apply({ ...reading.preferences, width: wideFor(false) ? 'standard' : 'wide' });
     this.position();
     this.scheduleIndex();
   }
@@ -1334,7 +1377,7 @@ class CodexSplitBar {
     this.tools.setAttribute('role', 'toolbar');
     this.tools.setAttribute('aria-label', 'Codex 分屏');
     this.widthButton = button('切换全宽与标准宽度', () => {
-      preferences.codexWide = !preferences.codexWide;
+      reading.apply({ ...reading.preferences, width: wideFor(true) ? 'standard' : 'wide' });
       this.position();
     }, 'expand', '全宽');
     this.widthButton.hidden = true;
@@ -1360,6 +1403,23 @@ class CodexSplitBar {
     this.toastTimer = setTimeout(() => { this.toast.hidden = true; }, 3200);
   }
 
+  setReadiness(label) {
+    if (!label) {
+      this.readiness?.remove();
+      this.readiness = null;
+      return;
+    }
+    if (!this.readiness) {
+      this.readiness = element('span', 'cpn-pane-readiness');
+      this.readiness.setAttribute('role', 'status');
+      this.tools.prepend(this.readiness);
+    }
+    if (this.readiness.textContent !== label) {
+      this.readiness.textContent = label;
+      this.position();
+    }
+  }
+
   position() {
     if (!this.header.isConnected) return;
     reproportion(this.header);
@@ -1373,8 +1433,8 @@ class CodexSplitBar {
       this.railScope = railScope;
     }
     this.widthButton.hidden = !railScope || !scroller.querySelector(contentSelector);
-    pressed(this.widthButton, preferences.codexWide);
-    railScope?.toggleAttribute('data-cpn-codex-wide', !this.widthButton.hidden && preferences.codexWide);
+    pressed(this.widthButton, wideFor(true));
+    railScope?.toggleAttribute('data-cpn-codex-wide', !this.widthButton.hidden && wideFor(true));
     if (railScope) {
       const scrollBounds = rect(scroller);
       pixels(railScope, '--cpn-native-rail-height', Math.max(24, scrollBounds.height * .78 / boxZoom(scroller, scrollBounds)));
@@ -1412,6 +1472,7 @@ function sync() {
   }
   const activeView = inspectAgain ? document.querySelector('[data-cpn-route-kind]') : observedView;
   const routeType = inspectAgain ? routeConversationType(activeView) : paneConversationType;
+  workspaceFeatures()?.reportReference(conversationReference(activeView));
   const localThread = inspectAgain && !routeType && isLocalThreadPane();
   const codex = inspectAgain ? (routeType ? routeType === 'codex' : localThread || isCodexMode()) : paneIsCodex;
   paneIsCodex = codex;
@@ -1464,6 +1525,17 @@ function sync() {
     }
   }
   observeShell(chat, codexSplitBar?.header, activeView);
+  reading.watch();
+  const sidebar = document.querySelector('#app-shell-sidebar');
+  const sidebarReady = sidebar?.querySelector('[data-sidebar-mode], [data-sidebar-cycle-item]');
+  const readable = chat || (codex && activeView?.querySelector(contentSelector));
+  document.documentElement.dataset.cpnStartupPhase = readable ? 'conversation' : sidebarReady ? 'sidebar' : 'window';
+  if (codexSplitBar) {
+    const nativeStatus = activeView?.querySelector('[role="alert"], [role="progressbar"]');
+    const label = paneConversationType && !readable && !nativeStatus ?
+      (sidebarReady ? '会话加载中' : '侧栏同步中') : '';
+    codexSplitBar.setReadiness(label);
+  }
 }
 
 function schedule() {
@@ -1556,6 +1628,9 @@ document.addEventListener('transitionend', event => {
 
 usePanes(scheduleInspection, message => (directory ?? codexSplitBar)?.notice(message));
 useWorkspace(createWorkspace());
+window.addEventListener('cpn-bookmark-jump', event => reading.jump(event.detail));
+window.addEventListener('cpn-reading-restore', event => reading.apply(event.detail));
+window.addEventListener('cpn-reading-reference', () => workspaceFeatures()?.layoutAction('reading', reading.preferences));
 window.addEventListener('resize', () => {
   if (directory) directory._lastHeaderKey = null;
   if (codexSplitBar) codexSplitBar._lastHeaderKey = null;

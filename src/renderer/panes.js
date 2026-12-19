@@ -100,6 +100,7 @@ export function useWorkspace(controller) {
     canClose: canReleaseChat,
     choose: chooseConversation,
     notice: message => announce(message),
+    jumpToBookmark: anchor => window.dispatchEvent(new CustomEvent('cpn-bookmark-jump', { detail: anchor })),
     picker(host, child) {
       if (host && !document.getElementById('app-shell-sidebar')?.getBoundingClientRect().width) sidebarToggle(true);
       chooseButton(child);
@@ -114,6 +115,8 @@ export function useWorkspace(controller) {
 export function usesWorkspace() {
   return !!workspace?.enabled;
 }
+
+export function workspaceFeatures() { return workspace; }
 
 export function detachCurrentPane() {
   if (workspace?.enabled) workspace.detach();

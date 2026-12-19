@@ -944,3 +944,123 @@ html[data-cpn-workspace][data-cpn-active-pane] :is(
     html[data-local-chat-child] #secondary-pane-actions { right: 85px; }
     html[data-local-chat-child] #secondary-pane-actions button:first-child { font-size: 11px; }
 }
+#secondary-split-menu {
+    max-height: max(80px, calc(100vh - var(--cpn-menu-top, 56px) - 12px));
+    overflow-y: auto;
+}
+html[data-cpn-workspace-pending] .cpn-pane-move {
+    opacity: .55;
+}
+.cpn-pane-readiness {
+    color: var(--nav-muted);
+    white-space: nowrap;
+    font-size: .86em;
+}
+#secondary-chat-tools[data-tiny] .cpn-pane-readiness {
+    display: none;
+}
+html[data-cpn-hide-primary] :is(main, header.shell-header-controls, #secondary-chat-tools) {
+    visibility: hidden;
+}
+html[data-cpn-slot-waiting] main[data-cpn-slot-inert] {
+    content-visibility: hidden;
+    interactivity: inert;
+}
+.cpn-restored-slot, .cpn-waiting-slot {
+    position: fixed;
+    z-index: 28;
+    left: var(--cpn-workspace-x);
+    top: var(--cpn-workspace-y);
+    width: var(--cpn-workspace-width);
+    box-sizing: border-box;
+    background: var(--nav-base);
+    color: var(--nav-fg);
+}
+.cpn-restored-slot {
+    height: var(--cpn-workspace-height);
+    border: 1px dashed var(--nav-line);
+    cursor: pointer;
+}
+.cpn-restored-slot:focus-visible {
+    outline: 2px solid var(--nav-active);
+    outline-offset: -4px;
+}
+.cpn-waiting-slot {
+    padding: 12px;
+    border-bottom: 1px solid var(--nav-line);
+    text-align: center;
+}
+.cpn-waiting-slot button {
+    margin-inline-start: 8px;
+}
+dialog.cpn-library, dialog.cpn-reading-dialog {
+    inset: 0;
+    margin: auto;
+    width: min(650px, calc(100vw - 24px));
+    max-height: calc(100vh - 30px);
+    overflow: auto;
+    padding: 14px;
+    border: 1px solid var(--nav-line);
+    border-radius: 12px;
+    background: var(--nav-base);
+    color: var(--nav-fg);
+}
+.cpn-library::backdrop, .cpn-reading-dialog::backdrop {
+    background: rgb(0 0 0 / .45);
+}
+.cpn-library-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--nav-line);
+}
+.cpn-library-row > span {
+    flex: 1 1 100px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.cpn-library :is(button, input), .cpn-reading-dialog :is(button, input) {
+    border: 1px solid var(--nav-line);
+    border-radius: 6px;
+    padding: 4px 8px;
+    max-width: 100%;
+}
+.cpn-reading-dialog input {
+    display: block;
+    width: 100%;
+    margin-top: 8px;
+}
+.cpn-reading-dialog button {
+    white-space: normal;
+}
+.cpn-reading-preview {
+    overflow: auto;
+    max-height: calc(100vh - 130px);
+}
+.cpn-reading-preview svg {
+    max-inline-size: 100%;
+    block-size: auto;
+}
+.cpn-reading-preview[data-cpn-preview-wrap] :is(pre, pre code) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+html[data-cpn-wrap-code] main .thread-scroll-container :is(.markdown, [data-code-block]) pre,
+html[data-cpn-wrap-code] main .thread-scroll-container pre[data-code-block] {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-inline-size: 100%;
+}
+main .thread-scroll-container [data-wide-markdown-block] {
+    max-inline-size: 100%;
+}
+[data-cpn-output-folded] {
+    display: none !important;
+}
+.cpn-reveal-output {
+    position: static !important;
+    margin-block: 3px;
+    color: var(--nav-muted);
+}
