@@ -134,7 +134,8 @@ function controlSocket(home = process.env.CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME) 
 // A desktop window can use the CLI's Codex backend, but account and
 // configuration mutations belong to the CLI itself.
 function allowedRequest(request) {
-  if (typeof request.method !== 'string') return Object.hasOwn(request, 'id');
+  if (!Object.hasOwn(request, 'method') || request.method === undefined) return Object.hasOwn(request, 'id');
+  if (typeof request.method !== 'string') return false;
   if (request.method === 'getAuthStatus') {
     return request.params?.includeToken !== true && request.params?.refreshToken !== true;
   }
@@ -217,6 +218,8 @@ async function rememberVisibleCliTopics(threadIds, isStillVisible) {
         rememberSource(threadId, CLI_HOST);
         publishPreferences();
       }
+    } catch {
+      // One unreadable thread must not prevent adopting the remaining visible CLI topics.
     } finally {
       adopting.delete(threadId);
     }

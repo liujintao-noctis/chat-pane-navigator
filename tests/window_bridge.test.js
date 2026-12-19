@@ -214,6 +214,31 @@ test('retiring a split for an account change stops the helper without showing th
   assert.equal(child.isDestroyed(), true);
 });
 
+test('retiring a split between helper exit and close waits for close and forwards SIGUSR1 if stopping', async () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  const helper = bridge.helpers[0];
+  helper.worker.emit('exit');
+  const retired = bridge.splitChildren.get(child)();
+  assert.equal(child.isDestroyed(), false);
+  helper.worker.emit('close');
+  assert.equal(await retired, null);
+  assert.equal(child.isDestroyed(), true);
+
+  const second = paired(bridge, bridge.window(56), secondId, 78);
+  const secondHelper = bridge.helpers[1];
+  second.host.send('release-request', 'current', secondId);
+  const token = second.host.notifications.at(-1)[3];
+  second.host.send('release-result', { token, allowed: true }, secondId);
+  assert.equal(secondHelper.ended, true);
+  assert.deepEqual(secondHelper.signals, []);
+  const secondRetired = bridge.splitChildren.get(second.child)();
+  assert.deepEqual(secondHelper.signals, ['SIGUSR1']);
+  secondHelper.worker.emit('close');
+  assert.equal(await secondRetired, null);
+  assert.equal(second.child.isDestroyed(), true);
+});
+
 test('the native helper starts only after both windows confirm the same request', () => {
   const { sessions, helpers, window, splitChildren } = loadBridge();
   const host = window(12);
@@ -751,6 +776,8 @@ test('the isolated renderer can read current preferences and refresh only CLI us
   assert.deepEqual(await exposed.cpnQuotaSource.readCliUsage(pairId), ['cpn-read-cli-usage', pairId]);
   ipc.emit('cpn-quota-preferences', {}, [[pairId, 'local'], [secondId, 'cpn-cli-quota']]);
   assert.equal(exposed.cpnQuotaSource.hostFor(pairId), 'local');
+  assert.equal(exposed.cpnQuotaSource.hostFor(secondId), 'cpn-cli-quota');
+  ipc.emit('cpn-quota-preferences', {}, null);
   assert.equal(exposed.cpnQuotaSource.hostFor(secondId), 'cpn-cli-quota');
   assert.equal(loadPreload().exposed.cpnQuotaSource, undefined);
 });

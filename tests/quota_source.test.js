@@ -23,7 +23,8 @@ test('CLI-backed turns and limit reads cannot change or export the CLI login', (
     { method: 'account/login/cancel' },
     { method: 'config/value/write' },
     { method: 'config/batchWrite' },
-  ]) assert.equal(quota.allowedRequest(request), false, request.method);
+    { id: 4, method: 123 },
+  ]) assert.equal(quota.allowedRequest(request), false, String(request.method));
 });
 
 test('a saved per-thread source rejects a stale desktop submission', t => {
@@ -132,4 +133,45 @@ test('an explicit switch back to desktop succeeds when the CLI daemon is disconn
   await module.exports.switchThread(registry, params, { browserWindow: owner }, views);
   assert.deepEqual(events, ['thread/read', 'cpn-quota-preferences', 'local']);
   assert.deepEqual(JSON.parse(readFileSync(preferencesFile, 'utf8')), [[threadId, 'local']]);
+});
+
+test('rememberVisibleCliTopics continues after a single thread read failure', async t => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'cpn-quota-batch-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const firstId = '01234567-89ab-cdef-0123-456789abcdef';
+  const secondId = 'fedcba98-7654-3210-fedc-ba9876543210';
+  const preferencesFile = path.join(directory, 'codex-quota-sources.json');
+  const controlDir = path.join(directory, 'main', 'app-server-control');
+  const { chmodSync, mkdirSync } = await import('node:fs');
+  const net = await import('node:net');
+  mkdirSync(controlDir, { recursive: true, mode: 0o700 });
+  const sockPath = path.join(controlDir, 'app-server-control.sock');
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(sockPath, resolve));
+  chmodSync(sockPath, 0o600);
+  t.after(() => server.close());
+  const native = createRequire(import.meta.url);
+  const module = { exports: {} };
+  runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
+    module,
+    require: name => name === 'electron' ? {
+      BrowserWindow: { getAllWindows: () => [] },
+    } : native(name),
+    process: { getuid: process.getuid,
+      env: { CODEX_HOME: path.join(directory, 'codex'), CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT: directory,
+        CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME: path.join(directory, 'main'),
+        CODEX_SQLITE_HOME: path.join(directory, 'main'),
+        CHAT_PANE_NAVIGATOR_CLI_PROJECT: '/fixture/project' } },
+    queueMicrotask,
+  });
+  const cli = {
+    async sendAppServerRequest(method, { threadId }) {
+      assert.equal(method, 'thread/read');
+      if (threadId === firstId) throw new Error('transient timeout');
+      return { thread: { cwd: '/fixture/project' } };
+    },
+  };
+  module.exports.bindQuotaHost({}, { ensureCli: async () => cli, navigate() {} });
+  await module.exports.rememberVisibleCliTopics([firstId, secondId], () => true);
+  assert.deepEqual(JSON.parse(readFileSync(preferencesFile, 'utf8')), [[secondId, 'cpn-cli-quota']]);
 });

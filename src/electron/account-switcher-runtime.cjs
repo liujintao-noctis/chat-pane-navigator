@@ -221,7 +221,8 @@ function createAccountSwitcher({ electron, clients, home, runSecretTool, getShar
       }
     }
     for (const client of clients()) {
-      if (client.hostConfig.id === "durable" && client.getConnectionState() === "disconnected") continue;
+      if ((client.hostConfig.id === "durable" || client.hostConfig.id === "cpn-cli-quota") &&
+          client.getConnectionState?.() === "disconnected") continue;
       const sharedTopics = getSharedTopics(client.hostConfig.id);
       if (sharedTopics?.length === 0) continue;
       if (await client.getPendingRequestCount() !== 0) throw new SwitcherError("Wait for pending requests and active tasks to finish before switching accounts.");

@@ -7,7 +7,9 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
   const savedQuotaSources = ipcRenderer.sendSync('cpn-read-quota-preferences');
   if (Array.isArray(savedQuotaSources)) {
     let sources = new Map(savedQuotaSources);
-    ipcRenderer.on('cpn-quota-preferences', (_event, entries) => { sources = new Map(entries); });
+    ipcRenderer.on('cpn-quota-preferences', (_event, entries) => {
+      if (Array.isArray(entries)) sources = new Map(entries);
+    });
     contextBridge.exposeInMainWorld('cpnQuotaSource', {
       hostFor: threadId => sources.get(threadId) ?? null,
       hasCliPreference: () => [...sources.values()].includes('cpn-cli-quota'),
@@ -23,6 +25,7 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     const publish = () => {
       frame = 0;
       const ids = [...new Set([...document.querySelectorAll(marker)]
+        .filter(element => element.dataset.cpnActiveTopic)
         .map(element => (element.dataset.cpnQuotaHost === 'cpn-cli-quota' ? 'cpn-cli-quota:' : '') +
           element.dataset.cpnActiveTopic))].sort();
       const key = ids.join(',');

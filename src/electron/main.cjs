@@ -86,7 +86,13 @@ function holdPaneVisibilityDuringResize(pair, window) {
 }
 
 function stopWorker(worker, keepPeerHidden = false) {
-  if (!worker || worker.exited || worker.stopping) return;
+  if (!worker || worker.exited) return;
+  if (worker.stopping) {
+    if (keepPeerHidden) {
+      try { worker.process.kill('SIGUSR1'); } catch {}
+    }
+    return;
+  }
   worker.stopping = true;
   worker.pending = null;
   // A stream error can also surface when the pipe is ended.
@@ -158,7 +164,7 @@ function wireWindows() {
 
   async function retireSplitChild(pair, child) {
     const worker = pair.worker;
-    if (worker && !worker.exited) {
+    if (worker && !worker.closed) {
       await new Promise(resolve => {
         worker.process.once('close', resolve);
         stopWorker(worker, true);

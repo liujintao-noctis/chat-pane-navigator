@@ -180,3 +180,52 @@ test('a new login can still forget a saved account when the vault is full', asyn
   assert.equal(JSON.parse(readFileSync(vault)).accounts.length, 19);
   assert.equal(readFileSync(auth, 'utf8'), fakeAuth('other'));
 });
+
+test('switching desktop accounts proceeds when the CLI backend is disconnected', async t => {
+  const { codex } = profile(t);
+  const auth = path.join(codex, 'auth.json');
+  writeFileSync(auth, fakeAuth('first'), { mode: 0o600 });
+  let active = 'first';
+  let choice = 'second';
+  const errors = [];
+  const client = {
+    hostConfig: { id: 'local' },
+    getPendingRequestCount: async () => 0,
+    getAuthenticatedPrincipal: async () => ({ accountId: `account-${active}`, userId: `user-${active}` }),
+    registerInternalNotificationHandler: () => () => {},
+    restart: async () => { active = JSON.parse(readFileSync(auth)).tokens.account_id.slice(8); },
+    sendAppServerRequest: async method => {
+      if (method === 'thread/loaded/list') return { data: [], nextCursor: null };
+      if (method === 'account/read') return {};
+      assert.fail(method);
+    },
+  };
+  const disconnectedCli = {
+    hostConfig: { id: 'cpn-cli-quota' },
+    getConnectionState: () => 'disconnected',
+    getPendingRequestCount: async () => assert.fail('disconnected CLI should not be polled'),
+    sendAppServerRequest: async () => assert.fail('disconnected CLI should not receive RPC'),
+  };
+  const key = randomBytes(32).toString('hex');
+  const switcher = runtime.createAccountSwitcher({
+    home: codex,
+    clients: () => [client, disconnectedCli],
+    getSharedTopics: host => host === 'cpn-cli-quota' ? ['visible-cli-thread'] : null,
+    runSecretTool: async () => ({ code: 0, stdout: key }),
+    electron: {
+      Menu: { buildFromTemplate: entries => ({ popup: ({ callback }) => {
+        const entry = entries.find(item => item.label?.startsWith(`${choice}@`));
+        if (entry) entry.click();
+        callback();
+      } }) },
+      dialog: { async showMessageBox(settings) { errors.push(settings.detail); return { response: 0 }; } },
+    },
+  });
+  await switcher.open(client);
+  writeFileSync(auth, fakeAuth('second'), { mode: 0o600 });
+  active = 'second';
+  choice = 'first';
+  await switcher.open(client);
+  assert.equal(active, 'first');
+  assert.deepEqual(errors, []);
+});
