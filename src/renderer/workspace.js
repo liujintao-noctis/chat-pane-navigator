@@ -35,6 +35,9 @@ export function createWorkspace() {
   let pointer;
   let dragFrame;
   let resizedDivider;
+  let resizePointer;
+  let frameGrips;
+  let lastFontWheel = -Infinity;
   let suppressClick = false;
   let resizeObserver;
   let sidebar;
@@ -58,6 +61,7 @@ export function createWorkspace() {
     const root = document.documentElement;
     root.setAttribute('data-cpn-workspace', '');
     if (!before || before.font !== next.font) applyFont(next.font);
+    renderFrameGrips(next.resizable);
     root.toggleAttribute('data-local-pane-folded', isEmbedded() && next.folded);
     if (isEmbedded()) root.dataset.localChatChild = next.host;
     else root.removeAttribute('data-local-chat-child');
@@ -78,7 +82,7 @@ export function createWorkspace() {
     unplace(main);
     for (const divider of dividers.values()) divider.remove();
     dividers.clear();
-    resizedDivider = null;
+    if (resizedDivider) clearResize();
   }
 
   function update(nextHeader, stage) {
@@ -121,6 +125,46 @@ export function createWorkspace() {
     if (info.available > 0) command('resize', { path: info.path, ratio: position / info.available });
   }
 
+  function clearResize() {
+    resizedDivider?.classList.remove('dragging');
+    resizedDivider = null;
+    resizePointer = null;
+    if (!pointer?.moving) document.documentElement.removeAttribute('data-cpn-moving');
+  }
+
+  function startResize(event, node, value) {
+    if (event.button !== 0 || !event.isPrimary || resizePointer) return;
+    event.preventDefault();
+    node.setPointerCapture(event.pointerId);
+    resizePointer = { id: event.pointerId, node };
+    node.addEventListener('lostpointercapture', () => {
+      if (resizePointer?.node === node) resizePointer = null;
+    }, { once: true });
+    if (value.kind === 'divider') {
+      resizedDivider = node;
+      node.classList.add('dragging');
+    }
+    document.documentElement.setAttribute('data-cpn-moving', '');
+    command('resize-start', value);
+  }
+
+  function renderFrameGrips(visible) {
+    if (visible && !frameGrips) {
+      frameGrips = document.createElement('div');
+      frameGrips.className = 'local-chat-ui cpn-window-grips';
+      frameGrips.setAttribute('aria-hidden', 'true');
+      for (const edge of ['top', 'bottom', 'left', 'right', 'topleft', 'topright', 'bottomleft', 'bottomright']) {
+        const handle = document.createElement('div');
+        handle.className = 'cpn-window-grip';
+        handle.dataset.edge = edge;
+        handle.addEventListener('pointerdown', event => startResize(event, handle, { kind: 'frame', edge }));
+        frameGrips.append(handle);
+      }
+      document.body.append(frameGrips);
+    }
+    if (frameGrips) frameGrips.hidden = !visible;
+  }
+
   function renderDividers(items) {
     const keep = new Set(items.map(info => info.path));
     for (const [path, node] of dividers) {
@@ -135,37 +179,8 @@ export function createWorkspace() {
         node.className = 'local-chat-ui cpn-workspace-divider';
         node.tabIndex = 0;
         node.setAttribute('role', 'separator');
-        let start;
-        let position;
-        const coordinates = event => node.cpnDivider.axis === 'columns' ? event.clientX : event.clientY;
-        const cleanup = () => {
-          start = null;
-          resizedDivider = null;
-          node.classList.remove('dragging');
-          node.style.removeProperty('translate');
-        };
-        node.addEventListener('pointerdown', event => {
-          if (event.button !== 0 || start) return;
-          event.preventDefault();
-          start = { id: event.pointerId, point: coordinates(event), info: node.cpnDivider };
-          position = start.info.position;
-          node.setPointerCapture(event.pointerId);
-          node.classList.add('dragging');
-          resizedDivider = cleanup;
-        });
-        node.addEventListener('pointermove', event => {
-          if (start?.id !== event.pointerId) return;
-          const { info, point } = start;
-          position = Math.min(info.high, Math.max(info.low, info.position + coordinates(event) - point));
-          const delta = position - info.position;
-          node.style.translate = info.axis === 'columns' ? `${delta}px 0` : `0 ${delta}px`;
-        });
-        node.addEventListener('pointerup', event => {
-          if (start?.id !== event.pointerId) return;
-          commitDivider(start.info, position);
-          cleanup();
-        });
-        node.addEventListener('lostpointercapture', cleanup);
+        node.addEventListener('pointerdown', event =>
+          startResize(event, node, { kind: 'divider', path: node.cpnDivider.path }));
         node.addEventListener('dblclick', () => commitDivider(node.cpnDivider, node.cpnDivider.available / 2));
         node.addEventListener('keydown', event => {
           const divider = node.cpnDivider;
@@ -200,6 +215,17 @@ export function createWorkspace() {
   }
 
   function listen() {
+    let wheelTime = -Infinity;
+    window.addEventListener('wheel', event => {
+      if (!event.ctrlKey || !event.deltaY) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const now = performance.now();
+      if (now - wheelTime < 48) return;
+      wheelTime = now;
+      command('focus');
+      command('font-wheel', event.deltaY < 0 ? 1 : -1);
+    }, { capture: true, passive: false });
     document.addEventListener('pointerdown', event => {
       if (!state || event.button !== 0 || !event.isPrimary || event.pointerType !== 'mouse') return;
       suppressClick = false;
@@ -207,7 +233,7 @@ export function createWorkspace() {
       const bar = target.closest?.(headerSelector);
       const handle = target.closest?.('.cpn-pane-move');
       const button = target.closest?.('button');
-      const title = bar && button && (button.closest('[data-local-chat-caption]') ||
+      const title = bar && button && (button.closest('[data-local-chat-caption], [data-cpn-pane-title]') ||
         (button.textContent.trim() && button.getBoundingClientRect().left < bar.getBoundingClientRect().left + 110));
       if (!handle && (!bar || (target.closest(controls) && !title))) return;
       const capture = handle ?? (title ? button : bar);
@@ -217,6 +243,10 @@ export function createWorkspace() {
       capture.addEventListener('lostpointercapture', () => stopDrag(), { once: true });
     }, true);
     window.addEventListener('pointermove', event => {
+      if (resizePointer?.id === event.pointerId) {
+        command('resize-update', 'move');
+        return;
+      }
       if (pointer?.id !== event.pointerId || !(event.buttons & 1)) return;
       if (!pointer.moving) {
         if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 7) return;
@@ -231,6 +261,10 @@ export function createWorkspace() {
       });
     }, true);
     window.addEventListener('pointerup', event => {
+      if (resizePointer?.id === event.pointerId) {
+        command('resize-update', 'end');
+        clearResize();
+      }
       if (pointer?.id === event.pointerId) stopDrag('commit');
     }, true);
     window.addEventListener('pointercancel', event => {
@@ -244,15 +278,12 @@ export function createWorkspace() {
       }
     }, true);
     window.addEventListener('secondary-chat-cancel', () => {
-      resizedDivider?.();
+      if (resizePointer || resizedDivider) {
+        command('cancel-drag');
+        clearResize();
+      }
       stopDrag('cancel');
     });
-    window.addEventListener('keydown', event => {
-      if (!resizedDivider || event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      resizedDivider();
-    }, true);
     window.addEventListener('resize', () => callbacks.layout());
   }
 
@@ -270,7 +301,10 @@ export function createWorkspace() {
           setState(value);
         } else if (action === 'choose') callbacks.choose(value);
         else if (action === 'check-close') command('close-answer', callbacks.canClose());
-        else if (action === 'drag-finished') stopDrag();
+        else if (action === 'drag-finished') {
+          clearResize();
+          stopDrag();
+        }
         else if (action === 'font' && state) {
           state.font = value;
           applyFont(value);

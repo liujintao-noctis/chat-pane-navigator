@@ -428,6 +428,11 @@ function wireWindows() {
 
     const treeModel = require('./chat-pane-navigator-pane-tree.cjs');
     return createWorkspaces({ screen, available, treeModel, watchPointer,
+      activatePane(host, pane) {
+        if (host.win.isMinimized() || !host.win.isVisible()) return;
+        if (!host.win.isFocused()) host.win.focus();
+        if (!pane.wc.isDestroyed() && !pane.wc.isFocused()) pane.wc.focus();
+      },
       track(state) {
         splitChildren.delete(state.win);
         trackMain(state);
@@ -538,6 +543,9 @@ function wireWindows() {
       if (!quitting && workspaces?.prepareClose(state, () => win.close())) event.preventDefault();
     });
     win.on('focus', () => workspaces?.activated(state));
+    for (const event of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) {
+      win.on(event, () => workspaces?.frameChanged(state));
+    }
     win.on('move', () => workspaces?.nativeMove(state));
     win.once('closed', () => leave('closed'));
     win.on('resize', () => {

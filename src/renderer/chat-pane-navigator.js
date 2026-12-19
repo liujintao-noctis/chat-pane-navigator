@@ -127,12 +127,12 @@ function showMenu(buttonNode) {
   if (workspace) {
     const sizes = element('div', 'cpn-pane-font-options');
     sizes.setAttribute('role', 'group');
-    sizes.setAttribute('aria-label', '窗格字号');
-    sizes.append(element('span', 'cpn-pane-font-label', '窗格字号'));
+    sizes.setAttribute('aria-label', '窗口字号');
+    sizes.append(element('span', 'cpn-pane-font-label', `窗口字号 ${paneFontSize()}%`));
     const choices = element('div', 'cpn-pane-font-buttons');
     for (const size of [85, 100, 115, 130, 150]) {
       const label = `${size}%`;
-      const item = button(`窗格字号 ${label}`, () => {
+      const item = button(`窗口字号 ${label}`, () => {
         closeMenu();
         setPaneFontSize(size);
       }, null, label, 'cpn-pane-font-choice');
@@ -363,7 +363,7 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   const chooser = isRight() ? document.getElementById('secondary-pane-actions') : null;
   const inset = isRight() ? hostTopInset() : 0;
   const titleCandidate = nativeButtons.find(({ node, area }) => area.left < headerRect.left + 110 &&
-    area.width > 36 && (area.width > 68 || node === owner.titleArea || node.textContent?.trim()));
+    area.width > 18 && (area.width > 68 || node === owner.titleArea || node.textContent?.trim()));
   const headerKey = [
     Math.round(headerRect.left), Math.round(headerRect.top), Math.round(headerRect.width), Math.round(headerRect.height),
     Math.round(paneRight), hasThread ? 1 : 0, isRight() ? 1 : 0, isSplit() ? 1 : 0, hasSecondaryChat() ? 1 : 0,
@@ -379,9 +379,11 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
     return { usable };
   }
   if (owner._lastHeader !== headerEl) owner._lastHeader?.removeAttribute('data-cpn-header-cramped');
+  if (owner._lastTitleButton !== titleCandidate?.node) owner._lastTitleButton?.removeAttribute('data-cpn-pane-title');
   owner._lastHeaderKey = headerKey;
   owner._lastHeader = headerEl;
   owner._lastTitleButton = titleCandidate?.node;
+  titleCandidate?.node.setAttribute('data-cpn-pane-title', '');
   owner._lastQuotaLabel = quotaLabel;
   let right = rightControlsEdge(nativeButtons.filter(({ node }) => node !== titleCandidate?.node), headerRect.left, paneRight);
   const paneControls = !!orientation() && hasSecondaryChat();
@@ -735,6 +737,7 @@ class Directory {
     this.header?.removeAttribute('data-cpn-header-cramped');
     this.titleArea?.style.removeProperty('--local-chat-toolbar-space');
     this.titleArea?.removeAttribute('data-local-chat-caption');
+    this._lastTitleButton?.removeAttribute('data-cpn-pane-title');
   }
 
   buildTools() {
@@ -1363,6 +1366,7 @@ class CodexSplitBar {
     this.header?.removeAttribute('data-cpn-header-cramped');
     this.titleArea?.style.removeProperty('--local-chat-toolbar-space');
     this.titleArea?.removeAttribute('data-local-chat-caption');
+    this._lastTitleButton?.removeAttribute('data-cpn-pane-title');
   }
 }
 

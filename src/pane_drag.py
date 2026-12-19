@@ -36,6 +36,7 @@ class Preview:
         self.timer = None
         self.label = ""
         self.floating = False
+        self.guide = False
 
     def set_target(self, model):
         if model is None:
@@ -47,10 +48,11 @@ class Preview:
             return
         self.label = model["label"]
         self.floating = model["floating"]
+        self.guide = model.get("guide", False)
         self.start = self.current
         self.target = target
         self.started = monotonic()
-        if self.start is None or self.floating or abs(self.start[0] - target[0]) > 900:
+        if self.start is None or self.floating or self.guide or abs(self.start[0] - target[0]) > 900:
             self.start = target
             self.place(target)
         if not self.timer:
@@ -83,6 +85,11 @@ class Preview:
         context.set_source_rgba(0, 0, 0, 0)
         context.paint()
         context.set_operator(cairo.OPERATOR_OVER)
+        if self.guide:
+            context.set_source_rgba(.38, .76, 1, .95)
+            context.rectangle(0, 0, width, height)
+            context.fill()
+            return False
         context.rectangle(1, 1, max(0, width - 2), max(0, height - 2))
         context.set_source_rgba(.22, .53, .93, .19 if self.floating else .29)
         context.fill_preserve()

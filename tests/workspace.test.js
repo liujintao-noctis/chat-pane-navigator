@@ -77,7 +77,8 @@ function fixture({ globalPointer = false } = {}) {
     const messages = [];
     const win = {
       isDestroyed: () => false, isMaximized: () => false, isMinimized: () => false, isVisible: () => true,
-      getContentBounds: () => bounds, getNormalBounds: () => bounds,
+      getContentBounds: () => bounds, getNormalBounds: () => bounds, getBounds: () => bounds,
+      getMinimumSize: () => [270, 230],
       setBounds(value) { bounds = value; }, show() {}, focus() {}, close() {},
     };
     const pane = { win, session, wc: { send: (...args) => messages.push(args) }, messages };
@@ -98,7 +99,7 @@ function fixture({ globalPointer = false } = {}) {
     await new Promise(resolve => setImmediate(resolve));
   }
   return { controller, state, measure, split, drag, attachments, previews,
-    cursor(x, y) { point = { x, y }; }, sample(released) { pointerSample(released); } };
+    cursor(x, y) { point = { x, y }; }, sample(released) { pointerSample(released, point); } };
 }
 
 test('detaching and merging panes retain their existing native window and selection', async () => {
@@ -155,7 +156,7 @@ test('native title-bar movement can dock on the other display without a renderer
   sample(false);
   assert.deepEqual(previews.at(-1), {
     display: { id: 2, workArea: { x: 1400, y: -80, width: 1400, height: 980 } },
-    bounds: { x: 1500, y: 20, width: 1000, height: 375 }, label: '合并到上方', floating: false,
+    bounds: { x: 1507, y: 20, width: 986, height: 372 }, label: '合并到上方', floating: false,
   });
   sample(true);
   await new Promise(resolve => setImmediate(resolve));
@@ -164,7 +165,7 @@ test('native title-bar movement can dock on the other display without a renderer
   assert.deepEqual(tree.leaves(source.workspace.group.tree), ['source', 'destination']);
 });
 
-test('moving a pane to the second display previews its real window bounds and keeps its font level', async () => {
+test('detached windows can change their font independently and adopt the destination font when merged', async () => {
   const { controller, state, measure, split, drag, previews } = fixture();
   const host = state('host');
   measure(host);
@@ -175,8 +176,50 @@ test('moving a pane to the second display previews its real window bounds and ke
   const indicator = previews.find(model => model?.floating);
   assert.equal(indicator.display.id, 2);
   assert.deepEqual(child.win.getNormalBounds(), indicator.bounds);
-  assert.equal(child.messages.filter(([, action]) => action === 'layout').at(-1)[2].font, 130);
+  assert.equal(child.messages.filter(([, action]) => action === 'layout').at(-1)[2].font, 85);
+  controller.command(child, 'font-wheel', 1);
+  assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'font', 90]);
+  controller.command(host, 'font', 115);
+  assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'font', 90]);
   await drag(child, 900, 350);
-  assert.equal(child.messages.filter(([, action]) => action === 'layout').at(-1)[2].font, 130);
-  assert.equal(host.messages.filter(([, action]) => action === 'layout').at(-1)[2].font, 85);
+  assert.equal(child.messages.filter(([, action]) => action === 'layout').at(-1)[2].font, 115);
+  controller.command(child, 'font-wheel', 1);
+  assert.deepEqual(host.messages.at(-1), ['cpn-workspace', 'font', 120]);
+});
+
+test('native divider guide moves across an embedded window while the layout waits for release', () => {
+  const { controller, state, measure, split, cursor, sample, previews } = fixture({ globalPointer: true });
+  const host = state('host');
+  measure(host);
+  split(host, 'child', 'right');
+  const group = host.workspace.group;
+  const initial = group.grid.dividers[0];
+  cursor(initial.left + 5, 200);
+  controller.command(host, 'resize-start', { kind: 'divider', path: '' });
+  sample(false);
+  cursor(initial.left + 119, 200);
+  sample(false);
+  assert.equal(group.tree.ratio, .5);
+  assert.equal(previews.at(-1).bounds.x, initial.left + 119);
+  assert.equal(previews.at(-1).guide, true);
+  sample(true);
+  assert.ok(group.tree.ratio > .6);
+  assert.equal(previews.at(-1), null);
+});
+
+test('resizing from any outside edge keeps the opposite edge anchored', () => {
+  const { controller, state, cursor, sample } = fixture({ globalPointer: true });
+  for (const [edge, dx, dy, bounds] of [
+    ['left', -100, 0, { x: -100, y: 0, width: 1100, height: 800 }],
+    ['right', 100, 0, { x: 0, y: 0, width: 1100, height: 800 }],
+    ['top', 0, -75, { x: 0, y: -75, width: 1000, height: 875 }],
+    ['bottom', 0, 75, { x: 0, y: 0, width: 1000, height: 875 }],
+  ]) {
+    const host = state(edge);
+    cursor(500, 400);
+    controller.command(host, 'resize-start', { kind: 'frame', edge });
+    cursor(500 + dx, 400 + dy);
+    sample(true);
+    assert.deepEqual(host.win.getBounds(), bounds);
+  }
 });

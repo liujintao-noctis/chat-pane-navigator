@@ -1,13 +1,15 @@
 'use strict';
 
 const edges = new Set(['left', 'right', 'top', 'bottom']);
+const frameEdges = /^(top|bottom)?(?:left|right)?$/;
+const resizeBorder = 7;
 const maxPanes = 8;
 const fontSizes = new Set([85, 100, 115, 130, 150]);
 const dockLabels = { left: '合并到左侧', right: '合并到右侧', top: '合并到上方', bottom: '合并到下方', center: '交换窗格' };
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
 function createWorkspaces({ screen, available, preventRestore, track, attach, detach, openWindow, treeModel,
-  preview = () => {}, watchPointer }) {
+  preview = () => {}, watchPointer, activatePane = () => {} }) {
   const { contains, dropEdge, exchange, insert, layout, leaves, replace, resize } = treeModel;
   const windows = new Map();
   const groups = new Set();
@@ -20,7 +22,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   }
 
   function groupFor(member) {
-    const group = { host: member, active: member.id, tree: member.id, order: ++order, overlays: null };
+    const group = { host: member, active: member.id, tree: member.id, order: ++order, overlays: null,
+      font: member.group?.font ?? member.state.workspaceFont ?? 100 };
     member.group = group;
     groups.add(group);
     return group;
@@ -30,20 +33,31 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return leaves(group.tree).map(id => windows.get(id)).filter(Boolean);
   }
 
+  function canResize(win) {
+    return !win.isMaximized() && !win.isFullScreen?.() && win.isResizable?.() !== false;
+  }
+
+  function layoutArea(group, data) {
+    const border = canResize(group.host.state.win) ? resizeBorder : 0;
+    const left = Math.max(data.left, border);
+    return { left, top: data.top, width: Math.max(1, data.width - left - border),
+      height: Math.max(1, data.height - data.top - border) };
+  }
+
   function publish(group) {
     const data = group.metrics;
-    const grid = data && layout(group.folded ? group.host.id : group.tree, {
-      left: data.left, top: data.top, width: data.width - data.left, height: data.height - data.top,
-    });
+    const grid = data && layout(group.folded ? group.host.id : group.tree, layoutArea(group, data));
     group.grid = grid;
     const axis = typeof group.tree === 'object' ? group.tree.axis : null;
     const count = leaves(group.tree).length;
     const modal = group.overlays?.[0] === true;
     for (const member of members(group)) {
+      member.state.workspaceFont = group.font;
       const box = grid?.panes.find(pane => pane.id === member.id);
       const host = group.host === member;
       send(member, 'layout', { host: group.host.id, active: group.active, picker: group.picker,
-        axis, count, folded: !!group.folded, modal: !host && modal, inset: data?.top ?? 0, font: member.state.paneFont ?? 100,
+        axis, count, folded: !!group.folded, modal: !host && modal, inset: data?.top ?? 0, font: group.font,
+        resizable: host && !modal && canResize(member.state.win),
         primary: host && count > 1 && !group.folded && box ? box : null,
         dividers: host && count > 1 ? grid?.dividers ?? [] : [], opening: !!group.opening });
       if (host || !data) continue;
@@ -71,6 +85,15 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     group.active = member.id;
     group.picker = null;
     publish(group);
+  }
+
+  function windowFont(group, value) {
+    if (group.font === value) return;
+    group.font = value;
+    for (const member of members(group)) {
+      member.state.workspaceFont = value;
+      send(member, 'font', value);
+    }
   }
 
   function removeLeaf(group, member) {
@@ -170,7 +193,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   function geometry(group) {
     const content = group.host.state.win.getContentBounds();
     const data = group.metrics ?? { width: content.width, height: content.height, left: 0, top: 36 };
-    const area = { left: data.left, top: data.top, width: data.width - data.left, height: data.height - data.top };
+    const area = layoutArea(group, data);
     return { content, data, area, grid: group.grid ?? layout(group.tree, area) };
   }
 
@@ -244,15 +267,18 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     } else if (!target && !drag.native) {
       model = floatingBounds(drag.source, point, drag.anchor);
     }
+    showPreview(model, point, drag.physical);
+  }
+
+  function showPreview(model, point, physical) {
     preview(model);
-    const physical = drag.physical;
     if (!physical) return;
     if (!model) return drag.tracker?.preview(null);
     const scale = model.display.scaleFactor ?? 1;
-    const { bounds, floating, label } = model;
+    const { bounds, floating, label, guide } = model;
     drag.tracker?.preview({ x: Math.round(physical.x + (bounds.x - point.x) * scale),
       y: Math.round(physical.y + (bounds.y - point.y) * scale), width: Math.round(bounds.width * scale),
-      height: Math.round(bounds.height * scale), floating, label });
+      height: Math.round(bounds.height * scale), floating: !!floating, label: label ?? '', guide: !!guide });
   }
 
   function stopDrag() {
@@ -267,6 +293,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
 
   function updateDrag(released = false) {
     if (!drag || !connected(drag.source)) return;
+    if (drag.resize) return updateResize(released);
     const point = screen.getCursorScreenPoint();
     const target = hit(point, drag.source);
     drag.target = target;
@@ -284,8 +311,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     const box = current.grid.panes.find(pane => pane.id === member.id);
     const frame = box ? screenBox(box, current) : current.content;
     const pointer = screen.getCursorScreenPoint();
-    const capture = { source: member, native, held: !native,
-      anchor: clamp((pointer.x - frame.x) / Math.max(1, frame.width), .14, .86) };
+    trackGesture({ source: member, native, held: !native,
+      anchor: clamp((pointer.x - frame.x) / Math.max(1, frame.width), .14, .86) });
+  }
+
+  function trackGesture(capture) {
     drag = capture;
     capture.tracker = watchPointer?.((released, physical) => {
       if (drag !== capture) return;
@@ -294,10 +324,72 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       updateDrag(released);
     }, () => {
       if (drag !== capture) return;
-      if (native) stopDrag();
+      if (capture.native) stopDrag();
       else capture.tracker = null;
     });
-    if (!native) updateDrag();
+    if (!capture.native) updateDrag();
+  }
+
+  function beginResize(member, value) {
+    if (busy || drag || member !== member.group.host || member.group.overlays?.[0]) return;
+    const capture = { source: member, resize: value?.kind, origin: screen.getCursorScreenPoint() };
+    if (capture.resize === 'divider') {
+      if (member.group.folded) return;
+      capture.divider = member.group.grid?.dividers.find(d => d.path === value.path);
+      if (!capture.divider?.available) return;
+    } else if (capture.resize === 'frame') {
+      if (!value.edge || !frameEdges.test(value.edge) || !canResize(member.state.win)) return;
+      capture.edge = value.edge;
+      capture.bounds = member.state.win.getBounds();
+      capture.updated = 0;
+    } else return;
+    trackGesture(capture);
+  }
+
+  function updateResize(released) {
+    const capture = drag;
+    const { source, origin, physical } = capture;
+    const point = screen.getCursorScreenPoint();
+    const dx = point.x - origin.x;
+    const dy = point.y - origin.y;
+    if (capture.resize === 'divider') {
+      const { divider } = capture;
+      const current = geometry(source.group);
+      const vertical = divider.axis === 'columns';
+      const delta = vertical ? dx * current.data.width / current.content.width : dy * current.data.height / current.content.height;
+      const position = Math.round(clamp(divider.position + delta, divider.low, divider.high));
+      if (released) {
+        stopDrag();
+        if (position !== divider.position) {
+          source.group.tree = resize(source.group.tree, divider.path, position / divider.available);
+          publish(source.group);
+        }
+      } else if (physical && position !== capture.position) {
+        capture.position = position;
+        const guide = vertical ? { ...divider, left: divider.start + position + divider.width / 2, width: 2 }
+          : { ...divider, top: divider.start + position + divider.height / 2, height: 2 };
+        const display = screen.getDisplayNearestPoint(point);
+        showPreview({ display, bounds: screenBox(guide, current), guide: true }, point, physical);
+      }
+      return;
+    }
+    const now = Date.now();
+    if (!released && now - capture.updated < 16) return;
+    capture.updated = now;
+    const win = source.state.win;
+    const start = capture.bounds;
+    const [minWidth, minHeight] = win.getMinimumSize();
+    const left = capture.edge.includes('left');
+    const top = capture.edge.includes('top');
+    const width = Math.max(100, minWidth, start.width + (left ? -dx : capture.edge.includes('right') ? dx : 0));
+    const height = Math.max(100, minHeight, start.height + (top ? -dy : capture.edge.includes('bottom') ? dy : 0));
+    const bounds = { x: Math.round(start.x + (left ? start.width - width : 0)),
+      y: Math.round(start.y + (top ? start.height - height : 0)), width: Math.round(width), height: Math.round(height) };
+    if (Object.keys(bounds).some(key => bounds[key] !== capture.lastBounds?.[key])) {
+      if (dx || dy || capture.lastBounds) win.setBounds(bounds);
+      capture.lastBounds = bounds;
+    }
+    if (released) stopDrag();
   }
 
   function nativeMove(state) {
@@ -363,6 +455,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       group.picker = null;
       publish(group);
     } else if (action === 'focus' && !group.folded) {
+      activatePane(group.host.state, state);
       focus(group, member);
     } else if (action === 'pick' && member !== group.host && !group.folded) {
       group.picker = group.picker === member.id ? null : member.id;
@@ -404,12 +497,18 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       move(member, null).catch(() => send(member, 'notice', '无法移出窗格，请重试'))
         .finally(() => { busy = false; });
     } else if (action === 'font' && fontSizes.has(value)) {
-      state.paneFont = value;
-      send(member, 'font', value);
-    } else if (action === 'drag' && !busy && (!drag || drag.source === member)) {
+      windowFont(group, value);
+    } else if (action === 'font-wheel' && (value === -1 || value === 1)) {
+      windowFont(group, clamp(group.font + value * 5, 70, 160));
+    } else if (action === 'resize-start') {
+      beginResize(member, value);
+    } else if (action === 'resize-update' && drag?.source === member && drag.resize) {
+      if (value === 'end' || !drag.tracker) updateDrag(value === 'end');
+    } else if (action === 'drag' && !busy && (!drag || (drag.source === member && !drag.resize))) {
       if (!drag && value !== 'end') beginDrag(member);
       else if (drag && (value === 'end' || !drag.tracker)) updateDrag(value === 'end');
     } else if (action === 'cancel-drag' && drag?.source === member) {
+      if (drag.resize === 'frame' && drag.lastBounds) member.state.win.setBounds(drag.bounds);
       stopDrag();
     }
   }
@@ -425,6 +524,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
 
   function activated(state) {
     if (state.workspace) state.workspace.group.order = ++order;
+  }
+
+  function frameChanged(state) {
+    const member = state.workspace;
+    if (member && member.group.host === member) publish(member.group);
   }
 
   function prepareClose(state, retry) {
@@ -446,7 +550,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return true;
   }
 
-  return { ready, command, forget, activated, prepareClose, nativeMove };
+  return { ready, command, forget, activated, prepareClose, nativeMove, frameChanged };
 }
 
 module.exports = { createWorkspaces };
