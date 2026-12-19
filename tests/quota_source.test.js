@@ -27,6 +27,31 @@ test('CLI-backed turns and limit reads cannot change or export the CLI login', (
   ]) assert.equal(quota.allowedRequest(request), false, String(request.method));
 });
 
+test('quota label reads only display fields from the selected, already connected account', async () => {
+  const module = { exports: {} };
+  runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
+    module, require: createRequire(import.meta.url), process: { env: {} },
+  });
+  const source = module.exports;
+  const hosts = [
+    ['local', { email: 'desktop@example.invalid', planType: 'plus' }],
+    [quota.CLI_HOST, { email: 'cli@example.invalid', planType: 'pro' }],
+  ];
+  const requests = [];
+  source.bindQuotaHost({ getMaybeConnection(host) {
+    const account = hosts.find(([hostId]) => hostId === host)?.[1];
+    return account && { getConnectionState: () => 'connected', async sendAppServerRequest(method, params) {
+      requests.push([host, method, { ...params }]);
+      return { account: { type: 'chatgpt', ...account, token: 'fixture-secret' } };
+    } };
+  } }, { ensureCli: () => assert.fail('Hover must not start a connection') });
+  for (const [host, account] of hosts) {
+    assert.deepEqual({ ...await source.readQuotaAccount(host) }, { type: 'chatgpt', email: account.email, plan: account.planType });
+  }
+  assert.equal(await source.readQuotaAccount('remote'), null);
+  assert.deepEqual(requests, hosts.map(([host]) => [host, 'account/read', { refreshToken: false }]));
+});
+
 test('a saved per-thread source rejects a stale desktop submission', t => {
   const directory = mkdtempSync(path.join(tmpdir(), 'cpn-source-'));
   const previous = { root:process.env.CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT, home:process.env.CODEX_HOME };

@@ -51,6 +51,40 @@ class HandoffReleaseTests(unittest.TestCase):
         self.assertIn(b'document.documentElement.dataset.cpnSidebarMode!==O', patched)
         self.assertIn(b'cpnProductMode=cpnSidebarOverride==null||A||f?O:cpnNativeMode', patched)
 
+    def test_workspace_native_new_chat_uses_explicit_composer_mode(self):
+        _, patch = next(pair for pair in prepare.PANE_NAVIGATION_PATCH if b'function cpnWorkspaceNavigation(' in pair[1])
+        navigation = patch[patch.index(b'function cpnWorkspaceNavigation('):patch.index(b'function dv()')]
+        source = rb"""
+import assert from 'node:assert/strict';
+const window = new EventTarget();
+const document = { documentElement: { dataset: { cpnFocusedMode: 'work' } } };
+const dm = { l: 'mode' };
+const df = { cpnSidebarOverride: 'sidebar' };
+const values = new Map([[dm.l, 'codex']]);
+const store = { get: key => values.get(key), set: (key, value) => values.set(key, value) };
+const calls = [];
+const dp = { startNewConversation: (_store, options) => calls.push(options) };
+let cleanup;
+const p = { useLayoutEffect: callback => callback(), useEffect: callback => { cleanup = callback(); } };
+""" + navigation + rb"""
+cpnWorkspaceNavigation(store, () => {}, 'allowed', 'work');
+assert.equal(document.documentElement.dataset.cpnHomeMode, 'work');
+assert.equal(values.get('sidebar'), 'work');
+window.dispatchEvent(new CustomEvent('cpn-pane-new-chat', { detail: 'work' }));
+window.dispatchEvent(new CustomEvent('cpn-pane-new-chat', { detail: 'codex' }));
+assert.deepEqual(calls, [
+  { activeProject: null, cpnPaneHomeMode: 'work', selectChat: true },
+  { activeProject: null, cpnPaneHomeMode: 'codex', selectChat: false },
+]);
+assert.equal(values.get(dm.l), 'codex');
+window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
+assert.equal(values.get('sidebar'), null);
+cleanup();
+window.dispatchEvent(new CustomEvent('cpn-pane-new-chat', { detail: 'work' }));
+assert.equal(calls.length, 2);
+"""
+        subprocess.run(["node", "--input-type=module"], input=source, check=True)
+
     def test_split_mode_switch_changes_sidebar_without_changing_native_mode_or_route(self):
         original, handler = next(pair for pair in prepare.MODE_SWITCH_PATCH
                                  if pair[0] == prepare.MODE_SWITCH_HANDLER)

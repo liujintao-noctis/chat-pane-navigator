@@ -14,6 +14,38 @@
 header[data-cpn-header-cramped] [data-cpn-quota-label] {
     display: none !important;
 }
+button[data-cpn-quota-label] {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+}
+button[data-cpn-quota-label]::after {
+    content: '';
+    width: 5px;
+    height: 5px;
+    margin-top: -2px;
+    border: solid currentColor;
+    border-width: 0 1px 1px 0;
+    rotate: 45deg;
+}
+button[data-cpn-quota-label]:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+button[data-cpn-quota-label]:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.cpn-quota-tooltip.local-chat-ui {
+    padding: 8px 11px;
+    max-width: min(320px, calc(100vw - 16px));
+    border: 1px solid var(--nav-line);
+    border-radius: 9px;
+    background: var(--nav-base);
+    box-shadow: 0 6px 20px rgb(0 0 0 / .24);
+    color: var(--nav-muted);
+    overflow-wrap: anywhere;
+    pointer-events: none;
+    z-index: 47;
+}
+.cpn-quota-tooltip strong { color: var(--nav-fg); }
 /* The native Codex rail needs at least 48px of physical left gutter to mount. */
 html:is([data-chat-paired], [data-local-chat-child], [data-cpn-workspace])[data-cpn-pane-kind="codex"] .thread-scroll-container {
     padding-left: 52px !important;
@@ -817,13 +849,44 @@ main[data-cpn-workspace-primary] {
     max-height: none !important;
     overflow: clip;
 }
-/* The native tab panel's saved width can be wider than the new pane after docking. */
+/* Native tabs can keep a frame width measured before the navigator split. */
+html[data-cpn-workspace][data-cpn-active-pane]
+[data-app-shell-main-pane][data-app-shell-workspace-layout="split"] > [class*="@container/app-shell-main-content"] {
+    inline-size: 100% !important;
+    min-inline-size: 0 !important;
+    align-self: stretch;
+}
 html[data-cpn-workspace][data-cpn-active-pane] :is(
     header.shell-header-controls [data-app-shell-focus-area="right-panel"].absolute,
     aside[data-app-shell-focus-area="right-panel"],
     aside[data-app-shell-focus-area="right-panel"] > div > div.overflow-hidden > div.absolute
 ) {
     max-inline-size: 100% !important;
+}
+html[data-cpn-workspace][data-cpn-active-pane]:has(
+    [data-app-shell-workspace-layout="split"][data-app-shell-right-panel-full-width="false"]
+) :is(header.shell-header-controls [data-app-shell-focus-area="right-panel"].absolute,
+      aside[data-app-shell-focus-area="right-panel"]) {
+    max-inline-size: max(55%, calc(100% - 210px)) !important;
+}
+html[data-cpn-workspace][data-cpn-active-pane] aside[data-app-shell-focus-area="right-panel"]
+[role="separator"][class*="panel-resizer"]::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    left: 50%;
+    width: 1px;
+    background: color-mix(in srgb, currentColor 25%, transparent);
+    pointer-events: none;
+}
+/* The native separator paints in the panel and receives pointer events in an anchored overlay. */
+html[data-cpn-workspace][data-cpn-active-pane]:has([style*="position-anchor: --panel-resizer-"]
+    > [class*="cursor-col-resize"]:is(:hover, :active)) aside[data-app-shell-focus-area="right-panel"]
+[role="separator"][class*="panel-resizer"]::after,
+html[data-cpn-workspace][data-cpn-active-pane] aside[data-app-shell-focus-area="right-panel"]
+[role="separator"][class*="panel-resizer"]:focus-visible::after {
+    width: 2px;
+    background: light-dark(#087454, #77ddbb);
 }
 .cpn-workspace-divider {
     position: fixed;
@@ -868,7 +931,8 @@ html[data-cpn-workspace][data-cpn-active-pane] :is(
     height: auto;
 }
 .cpn-workspace-divider[aria-orientation="vertical"]::after { width: 3px; height: 27px; }
-.cpn-workspace-divider:focus-visible::after { background: var(--nav-active); }
+.cpn-workspace-divider:is(:hover, :focus-visible, .dragging)::before,
+.cpn-workspace-divider:is(:hover, :focus-visible, .dragging)::after { background: var(--nav-active); }
 .cpn-window-grips {
     /* The grip container must stack above the native titlebar. */
     z-index: 60;
@@ -1027,6 +1091,92 @@ dialog.cpn-library, dialog.cpn-reading-dialog {
     padding: 4px 8px;
     max-width: 100%;
 }
+dialog.cpn-library:is([data-view="bookmarks"], [data-view="bookmark-editor"]) {
+    width: min(520px, calc(100vw - 24px));
+    max-width: none;
+    max-height: calc(100vh - 24px);
+    padding: clamp(14px, 4vw, 24px);
+    border-radius: 18px;
+    border-top-color: color-mix(in srgb, var(--nav-active) 40%, var(--nav-line));
+    box-shadow: 0 16px 60px rgb(0 0 0 / .3);
+}
+.cpn-library:is([data-view="bookmarks"], [data-view="bookmark-editor"]) h2 {
+    margin: 0 0 18px;
+    font-size: 1.2rem;
+    font-weight: 650;
+}
+.cpn-bookmark-form {
+    display: grid;
+    gap: 14px;
+}
+.cpn-bookmark-form label {
+    display: grid;
+    gap: 6px;
+    font-size: .875rem;
+}
+.cpn-library .cpn-bookmark-form :is(input, textarea) {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 9px 11px;
+    border: 1px solid var(--nav-line);
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--nav-fg) 4%, var(--nav-base));
+    color: var(--nav-fg);
+    font: inherit;
+}
+.cpn-bookmark-form textarea {
+    min-height: 5em;
+    resize: vertical;
+}
+.cpn-library:is([data-view="bookmarks"], [data-view="bookmark-editor"]) :focus-visible {
+    outline: 2px solid var(--nav-active);
+    outline-offset: 2px;
+}
+.cpn-bookmark-form [role="status"]:empty,
+.cpn-library[data-view="bookmarks"] [role="status"]:empty { display: none; }
+.cpn-library[data-view="bookmarks"] .cpn-library-row {
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 11px 12px;
+    margin-bottom: 8px;
+    border: 1px solid var(--nav-line);
+    border-radius: 10px;
+}
+.cpn-bookmark-caption {
+    flex: 1 1 120px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.cpn-bookmark-caption h3 { margin: 0; font-weight: 600; }
+.cpn-bookmark-caption p {
+    margin: 4px 0 0;
+    color: var(--nav-muted);
+    font-size: .85rem;
+    white-space: pre-wrap;
+}
+.cpn-bookmark-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+}
+.cpn-library[data-view="bookmarks"] .cpn-library-close { margin-top: 8px; }
+.cpn-bookmark-actions button, .cpn-library[data-view="bookmarks"] .cpn-library-close {
+    border-radius: 8px;
+    padding: 6px 11px;
+    cursor: pointer;
+}
+.cpn-bookmark-actions button:hover, .cpn-library[data-view="bookmarks"] .cpn-library-close:hover {
+    background: var(--nav-hover);
+}
+.cpn-bookmark-actions .cpn-bookmark-primary {
+    background: var(--nav-selected);
+    border-color: color-mix(in srgb, var(--nav-active) 40%, var(--nav-line));
+    color: var(--nav-active);
+    font-weight: 600;
+}
+.cpn-bookmark-actions .cpn-bookmark-primary:hover { background: color-mix(in srgb, var(--nav-active) 24%, var(--nav-base)); }
+.cpn-bookmark-actions button:disabled { opacity: .6; cursor: wait; }
 .cpn-reading-dialog input {
     display: block;
     width: 100%;

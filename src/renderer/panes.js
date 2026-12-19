@@ -100,7 +100,7 @@ export function useWorkspace(controller) {
     canClose: canReleaseChat,
     choose: chooseConversation,
     notice: message => announce(message),
-    jumpToBookmark: anchor => window.dispatchEvent(new CustomEvent('cpn-bookmark-jump', { detail: anchor })),
+    jumpToBookmark: mark => window.dispatchEvent(new CustomEvent('cpn-bookmark-jump', { detail: mark })),
     picker(host, child) {
       if (host && !document.getElementById('app-shell-sidebar')?.getBoundingClientRect().width) sidebarToggle(true);
       chooseButton(child);
@@ -1186,6 +1186,10 @@ function isSidebarInput(target) {
   const menuId = target.closest?.('[role="menu"]')?.id;
   return !!menuId && !!document.querySelector(`:is(${sidebar}) [aria-controls="${CSS.escape(menuId)}"]`);
 }
+
+window.addEventListener('cpn-sidebar-new-chat', event => {
+  if (workspace?.newChat()) event.preventDefault();
+});
 
 document.addEventListener('pointerdown', event => {
   if (workspace?.enabled) {

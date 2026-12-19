@@ -212,6 +212,27 @@ test('an existing pane cannot save or bookmark its old conversation under a diff
   assert.match(window.messages.at(-1)[2].message, /账号不匹配/);
 });
 
+test('sidebar mode and new chat follow the focused leaf of a mixed workspace', () => {
+  const { controller, state, measure, split } = fixture();
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  controller.command(host, 'pane-mode', 'work');
+  controller.command(child, 'pane-mode', 'codex');
+  controller.command(child, 'focus');
+  assert.equal(host.messages.findLast(([, action]) => action === 'layout')[2].activeMode, 'codex');
+  controller.command(host, 'new-chat');
+  assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'new-chat', 'codex']);
+  controller.command(host, 'focus');
+  assert.equal(host.messages.at(-1)[2].activeMode, 'work');
+  controller.command(host, 'new-chat');
+  assert.deepEqual(host.messages.at(-1), ['cpn-workspace', 'new-chat', 'work']);
+  assert.equal(child.messages.filter(([, action]) => action === 'new-chat').length, 1);
+  controller.command(host, 'fold');
+  controller.command(host, 'new-chat');
+  assert.equal(host.messages.filter(([, action]) => action === 'new-chat').length, 1);
+});
+
 test('a child can take the content area without rebuilding the layout and restore the prior focus', () => {
   const { controller, state, measure, split, attachments } = fixture();
   const host = state('host');

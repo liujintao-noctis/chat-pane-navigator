@@ -14,6 +14,8 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
       hostFor: threadId => sources.get(threadId) ?? null,
       hasCliPreference: () => [...sources.values()].includes('cpn-cli-quota'),
       readCliUsage: threadId => ipcRenderer.invoke('cpn-read-cli-usage', threadId),
+      readAccount: (threadId, hostId) => ipcRenderer.invoke('cpn-read-quota-account', threadId, hostId),
+      openMenu: (threadId, hostId, locale) => ipcRenderer.invoke('cpn-open-quota-menu', threadId, hostId, locale),
     });
   }
   const channel = 'chat-pane-navigator-geometry-v1';

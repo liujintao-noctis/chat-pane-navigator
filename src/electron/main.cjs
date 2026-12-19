@@ -524,9 +524,23 @@ function wireWindows() {
     });
     if (handoff) {
       const windowId = win.id;
+      const visibleQuotaTopic = (event, threadId, hostId) => fromNativePage(event) && isViewId(threadId) &&
+        (hostId === 'local' || hostId === quota.CLI_HOST) && handoff.windowShowsTopic(windowId, threadId, hostId);
+      wc.ipc.handle('cpn-open-quota-menu', async (event, threadId, hostId, locale) => {
+        if (!visibleQuotaTopic(event, threadId, hostId)) return;
+        await quota.openQuotaMenu(win, { threadId, hostId, locale: typeof locale === 'string' ? locale : '' }, handoff);
+      });
+      wc.ipc.handle('cpn-read-quota-account', async (event, threadId, hostId) => {
+        if (!visibleQuotaTopic(event, threadId, hostId)) return null;
+        try {
+          const account = await quota.readQuotaAccount(hostId);
+          return visibleQuotaTopic(event, threadId, hostId) ? account : null;
+        } catch {
+          return null;
+        }
+      });
       wc.ipc.handle('cpn-read-cli-usage', async (event, threadId) => {
-        if (!fromNativePage(event) ||
-            !isViewId(threadId) || !handoff.windowShowsTopic(windowId, threadId, quota.CLI_HOST)) return null;
+        if (!visibleQuotaTopic(event, threadId, quota.CLI_HOST)) return null;
         try {
           return await quota.readCliUsage(threadId);
         } catch {

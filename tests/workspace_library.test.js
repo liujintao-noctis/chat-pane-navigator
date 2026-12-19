@@ -61,6 +61,23 @@ test('bookmarks are local to the current account and native conversation', t => 
   assert.deepEqual(library.bookmarks(a, ref), []);
 });
 
+test('bookmarks preserve notes and can track different positions within one turn', t => {
+  const { library, a } = setup(t);
+  const ref = { kind: 'codex', id: randomUUID() };
+  const legacy = { anchor: 'data-turn-key:turn-3', name: '第三轮' };
+  const first = { ...legacy, bookmarkId: randomUUID(), note: '第一行\n第二行', scrollTop: 840, offset: -20 };
+  const second = { ...first, bookmarkId: randomUUID(), scrollTop: 900, offset: -80 };
+  library.bookmark(a, ref, legacy, false);
+  library.bookmark(a, ref, { ...first, note: ' 第一行\r\n第二行 ' }, false);
+  library.bookmark(a, ref, second, false);
+  assert.deepEqual(library.bookmarks(a, ref), [legacy, first, second]);
+  const updated = { ...second, name: '新标题', note: '下次继续读' };
+  library.bookmark(a, ref, updated, false);
+  assert.deepEqual(library.bookmarks(a, ref), [legacy, first, updated]);
+  library.bookmark(a, ref, first, true);
+  assert.deepEqual(library.bookmarks(a, ref), [legacy, updated]);
+});
+
 test('the native ChatGPT route produces the same reference for snapshots and bookmarks', t => {
   const { library, a } = setup(t);
   const id = randomUUID();

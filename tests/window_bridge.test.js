@@ -24,7 +24,7 @@ function legacyURL(id, page = mainPage) {
   return page + '?' + new URLSearchParams({ initialRoute: '/c/example?chat-pane-request=' + id });
 }
 
-function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' } } = {}) {
+function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }, handoff, quota } = {}) {
   const app = new EventEmitter();
   const sessions = [];
   const placement = [];
@@ -53,6 +53,8 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
   };
   const modules = {
     './.vite/build/early-bootstrap.js': {},
+    './chat-pane-navigator-native-handoff.cjs': handoff,
+    './chat-pane-navigator-quota-source.cjs': quota,
     electron: { app, Menu: { getApplicationMenu: () => ({
       getMenuItemById: id => id === 'file-menu' && { submenu: { items: [item] } },
     }) } },
@@ -113,6 +115,8 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
     wc.session = session;
     wc.mainFrame = {};
     wc.ipc = new EventEmitter();
+    wc.ipcHandlers = new Map();
+    wc.ipc.handle = (channel, callback) => wc.ipcHandlers.set(channel, callback);
     let url = '';
     let destroyed = false;
     wc.getURL = () => url;
@@ -143,6 +147,7 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
     win.destroy = () => { destroyed = true; win.emit('closed'); };
     win.commit = next => {
       url = next;
+      wc.mainFrame.url = next;
       wc.emit('did-navigate', {}, url);
       wc.emit('did-finish-load');
     };
@@ -212,6 +217,34 @@ test('retiring a split for an account change stops the helper without showing th
   helper.worker.emit('close');
   assert.equal(await retired, null);
   assert.equal(child.isDestroyed(), true);
+});
+
+test('quota label actions only accept its native main frame, visible conversation and matching source', async () => {
+  const calls = [];
+  const handoff = {
+    updateVisibleTopics() {},
+    windowShowsTopic: (id, thread, host) => id === 51 && thread === pairId && host === 'local',
+  };
+  const quota = {
+    CLI_HOST: 'cpn-cli-quota',
+    openQuotaMenu: async (win, params) => calls.push([win.id, params.threadId, params.hostId]),
+    readQuotaAccount: async host => ({ plan: host }),
+  };
+  const fixture = loadBridge({ env: { CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME: '/fixture/cli' }, handoff, quota });
+  const wc = fixture.window(51).webContents;
+  const sender = { sender: wc, senderFrame: wc.mainFrame };
+  const open = wc.ipcHandlers.get('cpn-open-quota-menu');
+  const read = wc.ipcHandlers.get('cpn-read-quota-account');
+  await open({ ...sender, senderFrame: { url: wc.mainFrame.url } }, pairId, 'local', 'zh-CN');
+  await open(sender, secondId, 'local', 'zh-CN');
+  await open(sender, pairId, 'cpn-cli-quota', 'zh-CN');
+  await open(sender, pairId, 'arbitrary-host', 'zh-CN');
+  assert.deepEqual(calls, []);
+  assert.equal(await read(sender, pairId, 'cpn-cli-quota'), null);
+  assert.equal(await read(sender, secondId, 'local'), null);
+  assert.deepEqual(await read(sender, pairId, 'local'), { plan: 'local' });
+  await open(sender, pairId, 'local', 'zh-CN');
+  assert.deepEqual(calls, [[51, pairId, 'local']]);
 });
 
 test('retiring a split between helper exit and close waits for close and forwards SIGUSR1 if stopping', async () => {
@@ -769,11 +802,15 @@ function loadPreload(quotaPreferences = null) {
     flush() { flushFrame?.(); } };
 }
 
-test('the isolated renderer can read current preferences and refresh only CLI usage', async () => {
+test('the isolated renderer exposes scoped quota preferences, usage and display actions', async () => {
   const { ipc, exposed } = loadPreload([[pairId, 'cpn-cli-quota']]);
   assert.equal(exposed.cpnQuotaSource.hostFor(pairId), 'cpn-cli-quota');
   assert.equal(exposed.cpnQuotaSource.hostFor(secondId), null);
   assert.deepEqual(await exposed.cpnQuotaSource.readCliUsage(pairId), ['cpn-read-cli-usage', pairId]);
+  assert.deepEqual(await exposed.cpnQuotaSource.readAccount(pairId, 'cpn-cli-quota'),
+    ['cpn-read-quota-account', pairId, 'cpn-cli-quota']);
+  assert.deepEqual(await exposed.cpnQuotaSource.openMenu(pairId, 'cpn-cli-quota', 'zh-CN'),
+    ['cpn-open-quota-menu', pairId, 'cpn-cli-quota', 'zh-CN']);
   ipc.emit('cpn-quota-preferences', {}, [[pairId, 'local'], [secondId, 'cpn-cli-quota']]);
   assert.equal(exposed.cpnQuotaSource.hostFor(pairId), 'local');
   assert.equal(exposed.cpnQuotaSource.hostFor(secondId), 'cpn-cli-quota');

@@ -3,6 +3,7 @@ const blockSelector = 'table, pre, .katex-display, [data-wide-markdown-block]';
 const approvalSelector = '[data-codex-approval-surface], [role="alertdialog"], [aria-busy="true"]';
 const anchorAttributes = ['data-turn-key', 'data-message-id', 'data-chatgpt-conversation-turn-id'];
 const anchorSelector = anchorAttributes.map(name => '[' + name + ']').join(',');
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const previewTags = new Set(('DIV SPAN P PRE CODE TABLE THEAD TBODY TFOOT TR TD TH CAPTION BR B I EM STRONG ' +
   'MATH MROW MI MO MN MTEXT MSUP MSUB MSUBSUP MFRAC MSQRT MROOT MTABLE MTR MTD MUNDER MOVER MUNDEROVER ' +
   'MFENCED MSPACE MPADDED SEMANTICS SVG G PATH RECT CIRCLE ELLIPSE LINE POLYLINE POLYGON TEXT TSPAN').split(' '));
@@ -19,6 +20,14 @@ function node(tag, text) {
 function scroller() {
   return [...document.querySelectorAll(scrollerSelector)].find(node =>
     !node.closest('[hidden],[data-app-shell-active-page="false"]') && node.getClientRects().length);
+}
+
+function scale(container) {
+  return container.currentCSSZoom || container.getBoundingClientRect().height / Math.max(1, container.offsetHeight) || 1;
+}
+
+function offsetInViewport(container, entry) {
+  return (entry.getBoundingClientRect().top - container.getBoundingClientRect().top) / scale(container);
 }
 
 function readOnlyContent(source, owner) {
@@ -45,12 +54,13 @@ function readOnlyContent(source, owner) {
   return target;
 }
 
-export function createReading({ changed, notice }) {
+export function createReading({ changed, notice, indexedScrollTop }) {
   let preferences = { wrap: false, reply: false, width: null };
   let boundScroller;
   let observer;
   let frame;
   let dialog;
+  let jumpController;
   const folded = new Map();
   const expanded = new WeakSet();
 
@@ -110,28 +120,100 @@ export function createReading({ changed, notice }) {
   function anchor() {
     const container = scroller();
     if (!container) return null;
-    const top = container.getBoundingClientRect().top;
+    const viewport = container.getBoundingClientRect();
     for (const entry of container.querySelectorAll(anchorSelector)) {
       const bounds = entry.getBoundingClientRect();
-      if (!bounds.height || bounds.bottom <= top) continue;
+      if (!bounds.height || bounds.bottom <= viewport.top || bounds.top >= viewport.bottom || entry.closest('[hidden]')) continue;
       const attribute = anchorAttributes.find(name => entry.getAttribute(name));
       if (attribute) return { anchor: attribute + ':' + entry.getAttribute(attribute),
+        scrollTop: Math.max(0, Math.round(container.scrollTop)), offset: Math.round(offsetInViewport(container, entry)),
         name: entry.querySelector('h1, h2, h3, h4, h5, h6')?.textContent?.trim().slice(0, 80) || '阅读位置' };
     }
     return null;
   }
 
-  function jump(mark) {
-    const index = mark.indexOf(':');
-    const attribute = mark.slice(0, index);
-    const value = mark.slice(index + 1);
+  async function jump(mark) {
+    const index = mark.anchor.indexOf(':');
+    const attribute = mark.anchor.slice(0, index);
+    const value = mark.anchor.slice(index + 1);
     if (!anchorAttributes.includes(attribute) || !value) return;
-    const target = scroller()?.querySelector('[' + attribute + '="' + CSS.escape(value) + '"]');
-    if (!target?.getClientRects().length) {
-      notice('书签对应的消息尚未加载或已移除');
-      return;
+    const container = scroller();
+    if (!container) return notice('当前会话正文尚未加载');
+
+    jumpController?.abort();
+    const job = jumpController = new AbortController();
+    const scrollerAtStart = container.scrollTop;
+    const route = window.location.href;
+    const current = () => !job.signal.aborted && window.location.href === route && scroller() === container;
+    const find = () => {
+      const target = container.querySelector('[' + attribute + '="' + CSS.escape(value) + '"]');
+      return target?.getClientRects().length && !target.closest('[hidden]') ? target : null;
+    };
+    const move = top => container.scrollTo({ top, behavior: 'instant' });
+    const desiredOffset = mark.offset ?? 16;
+    const cancel = () => job.abort();
+    for (const event of ['wheel', 'pointerdown', 'touchstart']) {
+      container.addEventListener(event, cancel, { signal: job.signal, passive: true });
     }
-    target.scrollIntoView({ block: 'start' });
+    try {
+      let target = find();
+      if (!target) {
+        const cached = indexedScrollTop?.(container, attribute, value);
+        const hint = Number.isFinite(cached) ? Math.max(0, cached - desiredOffset) : mark.scrollTop;
+        if (Number.isFinite(hint)) move(hint);
+        for (let tick = 0; tick < 5 && current() && !target; tick++) {
+          await wait(100);
+          if (current()) target = find();
+        }
+        // Older bookmarks only have a key. Walk the virtualized viewport from
+        // the nearest known position until the exact turn is mounted.
+        if (!target && current()) {
+          notice('正在定位书签…');
+          const origin = container.scrollTop;
+          const step = Math.max(1, container.clientHeight * .85);
+          const max = () => Math.max(0, container.scrollHeight - container.clientHeight);
+          let top = origin;
+          let bottom = origin;
+          for (let pass = 0; pass < 48 && current() && !target && (top > 0 || bottom < max()); pass++) {
+            if (top > 0 && (pass % 2 === 0 || bottom >= max())) {
+              top = Math.max(0, top - step);
+              move(top);
+            } else {
+              bottom = Math.min(max(), bottom + step);
+              move(bottom);
+            }
+            await wait(130);
+            if (current()) target = find();
+          }
+        }
+      }
+
+      if (target) {
+        for (let tick = 0; tick < 6 && current(); tick++) {
+          if (target) {
+            const viewport = container.getBoundingClientRect();
+            const bounds = target.getBoundingClientRect();
+            // Keep part of the marked turn visible after a layout change.
+            const offset = Math.max(desiredOffset, 16 - bounds.height / scale(container));
+            const delta = offsetInViewport(container, target) - offset;
+            const before = container.scrollTop;
+            if (Math.abs(delta) > 2) move(before + delta);
+            if (Math.abs(container.scrollTop - before) < 2 && bounds.bottom > viewport.top && bounds.top < viewport.bottom) {
+              return notice('已定位到书签');
+            }
+          }
+          await wait(90);
+          if (current()) target = find();
+        }
+      }
+      if (current()) {
+        move(scrollerAtStart);
+        notice('当前无法定位此书签，消息可能尚未加载或已移除');
+      }
+    } finally {
+      job.abort();
+      if (jumpController === job) jumpController = null;
+    }
   }
 
   function openDialog(title) {
@@ -229,6 +311,7 @@ export function createReading({ changed, notice }) {
 
   return {
     get preferences() { return preferences; }, apply, watch, anchor, jump, expand, find,
+    cancelJump() { jumpController?.abort(); },
     close() { dialog?.close(); },
   };
 }

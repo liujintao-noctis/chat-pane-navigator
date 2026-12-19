@@ -73,13 +73,14 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         () => embedFailed(member));
     }
     const pending = settling(group);
+    const activeMode = windows.get(group.active)?.mode ?? null;
     for (const member of panes) {
       member.state.workspaceFont = group.font;
       const box = grid?.panes.find(pane => pane.id === member.id);
       const host = group.host === member;
       const inset = member.chrome?.top ?? data?.top ?? 0;
       const hidden = !host && !!(group.folded || (group.solo && group.solo !== member.id));
-      send(member, 'layout', { host: group.host.id, active: group.active, picker: group.picker,
+      send(member, 'layout', { host: group.host.id, active: group.active, activeMode, picker: group.picker,
         axis, count, folded: !!group.folded, hidden, solo: !!group.solo,
         hidePrimary: host && !!group.solo && group.solo !== member.id,
         modal: !host && modal, inset, font: group.font,
@@ -361,7 +362,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   async function libraryAction(member, request) {
     const group = member.group;
     const ref = member.ref;
-    const sendResult = value => send(member, 'library', value);
+    const requestId = typeof request?.requestId === 'string' && request.requestId.length === 36 ? request.requestId : null;
+    const sendResult = value => send(member, 'library', requestId ? { ...value, requestId } : value);
     try {
       const scope = await library.scope();
       await member.ownerCheck;
@@ -410,7 +412,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     } catch (error) {
       const message = error.code ? '无法读写本机工作区存储' :
         String(error.message || '工作区操作失败').slice(0, 160);
-      if (['bookmark', 'restore'].includes(request?.action)) send(member, 'notice', message);
+      if (request?.action === 'restore') send(member, 'notice', message);
       sendResult({ kind: 'error', message });
     }
   }
@@ -790,6 +792,22 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (!member || !connected(member)) return;
     const group = member.group;
     if (!leaves(group.tree).includes(member.id)) return;
+    if (action === 'pane-mode') {
+      if ((value === 'work' || value === 'codex') && member.mode !== value) {
+        member.mode = value;
+        if (group.active === member.id) publish(group);
+      }
+      return;
+    }
+    if (action === 'new-chat') {
+      if (group.host !== member || group.folded || leaves(group.tree).length < 2 || settling(group)) return;
+      const target = windows.get(group.active);
+      if (target && connected(target)) {
+        focus(group, target);
+        send(target, 'new-chat', target.mode ?? null);
+      }
+      return;
+    }
     if (library) {
       if (action === 'library') { libraryAction(member, value); return; }
       if (action === 'reference') { reportReference(member, value); return; }
@@ -867,6 +885,9 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     } else if (action === 'focus' && !group.folded && (!group.solo || group.solo === member.id) &&
         !group.transition && connected(group.host)) {
       activatePane(group.host.state, state);
+      if (group.active === member.id && member.mode && leaves(group.tree).length > 1) {
+        send(group.host, 'focus-sidebar', member.mode);
+      }
       focus(group, member);
     } else if (action === 'pick' && member !== group.host && !group.folded) {
       group.picker = group.picker === member.id ? null : member.id;

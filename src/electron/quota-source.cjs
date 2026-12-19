@@ -16,7 +16,7 @@ const sourceBoundMethods = new Set([
   'thread/resume', 'thread/fork', 'thread/compact/start', 'thread/goal/set', 'thread/goal/clear',
   'thread/archive', 'thread/unarchive', 'thread/delete', 'thread/name/set', 'thread/section/move',
 ]);
-let currentContext;
+let currentRegistry;
 let savedSources;
 let pendingConnection;
 
@@ -175,18 +175,38 @@ async function connectCli(host, makeTransport, NotSentError) {
 function bindQuotaHost(registry, context) {
   const first = !contexts.has(registry);
   contexts.set(registry, context);
-  currentContext = context;
+  currentRegistry = registry;
   if (first && preferences().some(([, hostId]) => hostId === CLI_HOST)) {
     queueMicrotask(() => prepareVisibleCli().catch(() => {}));
   }
 }
 
 function prepareVisibleCli() {
-  if (!currentContext || !controlSocket()) return Promise.resolve(null);
+  const context = contexts.get(currentRegistry);
+  if (!context || !controlSocket()) return Promise.resolve(null);
   if (!pendingConnection) {
-    pendingConnection = currentContext.ensureCli().finally(() => { pendingConnection = null; });
+    pendingConnection = context.ensureCli().finally(() => { pendingConnection = null; });
   }
   return pendingConnection;
+}
+
+async function readQuotaAccount(hostId) {
+  if (!sources.includes(hostId)) return null;
+  const registry = currentRegistry;
+  const switching = () => registry?.cpnAccountMenuOpen || registry?.cpnAccountSwitcher?.isBusy();
+  if (switching()) return null;
+  const client = registry?.getMaybeConnection(hostId);
+  if (client?.getConnectionState() !== 'connected') return null;
+  const { account } = await client.sendAppServerRequest('account/read', { refreshToken: false }, undefined, rpcTimeout);
+  if (registry !== currentRegistry || switching()) return null;
+  if (account?.type === 'apiKey') return { type: 'apiKey' };
+  if (account?.type !== 'chatgpt') return null;
+  const label = (value, max) => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, max) : '';
+  return { type: 'chatgpt', email: label(account.email, 254), plan: label(account.planType, 32) };
+}
+
+async function openQuotaMenu(win, params, views) {
+  if (currentRegistry) await switchThread(currentRegistry, params, { browserWindow: win }, views);
 }
 
 async function readCliUsage(threadId) {
@@ -205,7 +225,7 @@ async function readThread(client, id) {
 }
 
 async function openWorkspaceReference(wc, ref, mayNavigate) {
-  const context = currentContext;
+  const context = contexts.get(currentRegistry);
   if (!context || !uuid.test(ref?.id ?? '') || !['chat', 'codex'].includes(ref.kind)) {
     throw new Error('当前客户端无法恢复该会话');
   }
@@ -259,7 +279,7 @@ async function waitUntil(check, timeout = 6000) {
 
 async function switchThread(registry, params, window, views) {
   const { threadId, hostId } = params;
-  if (registry.cpnAccountMenuOpen || registry.cpnQuotaMenuOpen ||
+  if (registry.cpnAccountMenuOpen || registry.cpnAccountSwitcher?.isBusy() || registry.cpnQuotaMenuOpen ||
       !uuid.test(threadId ?? '') || !sources.includes(hostId)) return;
   const { dialog, BrowserWindow } = require('electron');
   const owner = window.browserWindow ?? BrowserWindow.fromWebContents(window.webContents);
@@ -352,5 +372,5 @@ async function switchThread(registry, params, window, views) {
 module.exports = {
   CLI_HOST, allowedRequest, bindQuotaHost, connectCli, controlSocket, guardLocal, matchesTurnSource,
   preferences, prepareVisibleCli, readCliUsage, rememberVisibleCliTopics, switchThread,
-  openWorkspaceReference,
+  openWorkspaceReference, openQuotaMenu, readQuotaAccount,
 };

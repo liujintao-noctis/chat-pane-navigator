@@ -52,7 +52,14 @@ function snapshotOf(value) {
 function bookmarkOf(value) {
   if (typeof value?.anchor !== 'string' || !value.anchor || value.anchor.length > 230 ||
       /[\x00-\x1f\x7f]/.test(value.anchor)) throw new Error('当前消息没有可保存的阅读位置');
-  return { anchor: value.anchor, name: cleanName(value.name) || '阅读位置' };
+  const mark = { anchor: value.anchor, name: cleanName(value.name) || '阅读位置' };
+  if (typeof value.bookmarkId === 'string' && uuid.test(value.bookmarkId)) mark.bookmarkId = value.bookmarkId;
+  const note = typeof value.note === 'string' ? value.note.replace(/\r\n?/g, '\n')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim().slice(0, 600) : '';
+  if (note) mark.note = note;
+  if (Number.isFinite(value.scrollTop) && value.scrollTop >= 0) mark.scrollTop = Math.round(value.scrollTop);
+  if (Number.isFinite(value.offset)) mark.offset = Math.round(value.offset);
+  return mark;
 }
 
 function createLibrary(directory) {
@@ -145,9 +152,12 @@ function createLibrary(directory) {
     bookmark(key, ref, value, removing) {
       const mark = bookmarkOf(value);
       access(key, section => {
-        const index = section.bookmarks.findIndex(item => item.kind === ref.kind && item.id === ref.id && item.anchor === mark.anchor);
-        if (index >= 0) section.bookmarks.splice(index, 1);
-        if (!removing) {
+        const index = section.bookmarks.findIndex(item => item.kind === ref.kind && item.id === ref.id &&
+          (mark.bookmarkId ? item.bookmarkId === mark.bookmarkId : !item.bookmarkId && item.anchor === mark.anchor));
+        if (removing) {
+          if (index >= 0) section.bookmarks.splice(index, 1);
+        } else if (index >= 0) section.bookmarks[index] = { ...ref, ...mark };
+        else {
           if (section.bookmarks.length >= 256) throw new Error('最多保存 256 个书签');
           section.bookmarks.push({ ...ref, ...mark });
         }

@@ -37,6 +37,7 @@ export function createWorkspace() {
   let id;
   let callbacks;
   let state;
+  let reportedMode;
   let header;
   let main;
   let heading;
@@ -58,7 +59,7 @@ export function createWorkspace() {
   let waitingPanel;
   const dividers = new Map();
   const placeholders = new Map();
-  const libraryUi = createLibraryUi(command, anchor => callbacks.jumpToBookmark?.(anchor));
+  const libraryUi = createLibraryUi(command, mark => callbacks.jumpToBookmark?.(mark), message => callbacks.notice(message));
 
   function referenceKey(value) { return value ? value.kind + ':' + value.id.toLowerCase() : ''; }
 
@@ -73,6 +74,12 @@ export function createWorkspace() {
   function isHost() { return state?.host === id; }
   function isEmbedded() { return !!state && !isHost(); }
   function isSplit() { return !!state && state.count > 1 && !state.folded; }
+
+  function syncSidebarMode() {
+    if (!isHost() || !isSplit() || !state.activeMode) return;
+    document.documentElement.dataset.cpnFocusedMode = state.activeMode;
+    window.dispatchEvent(new Event('cpn-focus-sidebar-mode'));
+  }
 
   function applyFont(font) {
     const root = document.documentElement;
@@ -99,7 +106,13 @@ export function createWorkspace() {
     else root.removeAttribute('data-local-chat-child');
     if (isSplit()) root.dataset.cpnActivePane = String(state.active === id);
     else root.removeAttribute('data-cpn-active-pane');
-    if (wasSplit && !isSplit()) window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
+    if (wasSplit && (!isSplit() || before?.host === id && !isHost())) {
+      delete root.dataset.cpnFocusedMode;
+      window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
+    }
+    if (!wasSplit || before?.host !== next.host || before?.active !== next.active || before?.activeMode !== next.activeMode) {
+      syncSidebarMode();
+    }
     if (before?.host !== next.host) {
       restore();
       heading = null;
@@ -251,7 +264,7 @@ export function createWorkspace() {
     node.setPointerCapture(event.pointerId);
     resizePointer = { id: event.pointerId, node };
     node.addEventListener('lostpointercapture', () => {
-      if (resizePointer?.node === node) resizePointer = null;
+      if (resizePointer?.node === node) clearResize();
     }, { once: true });
     if (value.kind === 'divider') {
       resizedDivider = node;
@@ -343,9 +356,11 @@ export function createWorkspace() {
       if (!state || event.button !== 0 || !event.isPrimary || event.pointerType !== 'mouse') return;
       suppressClick = false;
       const target = event.target;
+      if (target.closest?.('[role="separator"]')) return;
       const bar = target.closest?.(headerSelector);
       const handle = target.closest?.('.cpn-pane-move');
       const button = target.closest?.('button');
+      if (button?.hasAttribute('data-cpn-quota-label')) return;
       const title = bar && button && (button.closest('[data-local-chat-caption], [data-cpn-pane-title]') ||
         (button.textContent.trim() && button.getBoundingClientRect().left < bar.getBoundingClientRect().left + 110));
       if (!handle && (!bar || (target.closest(controls) && !title))) return;
@@ -428,7 +443,9 @@ export function createWorkspace() {
           callbacks.layout();
         }
         else if (action === 'notice') callbacks.notice(value);
+        else if (action === 'focus-sidebar' && state?.activeMode === value) syncSidebarMode();
         else if (action === 'library') libraryUi.receive(value);
+        else if (action === 'new-chat') window.dispatchEvent(new CustomEvent('cpn-pane-new-chat', { detail: value }));
         else if (action === 'reading') window.dispatchEvent(new CustomEvent('cpn-reading-restore', { detail: value }));
         else if (action === 'reference-ready' && referenceKey(value) === lastReference) clearTimeout(referenceTimer);
       });
@@ -443,6 +460,17 @@ export function createWorkspace() {
     get library() { return !!state?.library; },
     get solo() { return !!state?.solo; },
     get restoring() { return !!state?.restoring; },
+    reportMode(value) {
+      if (!state || reportedMode === value) return;
+      reportedMode = value;
+      command('pane-mode', value);
+    },
+    newChat() {
+      if (!isHost() || !isSplit()) return false;
+      syncSidebarMode();
+      command('new-chat');
+      return true;
+    },
     openLibrary(kind) {
       publishReference();
       libraryUi.show(kind);
@@ -460,7 +488,7 @@ export function createWorkspace() {
     },
     bookmark(mark) {
       publishReference();
-      command('library', { action: 'bookmark', mark });
+      libraryUi.editBookmark({ ...mark, bookmarkId: crypto.randomUUID() });
     },
     layoutAction(action) { command(action); },
     setFont(value) { command('font', value); },

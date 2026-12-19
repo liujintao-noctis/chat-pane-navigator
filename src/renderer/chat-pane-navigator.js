@@ -7,6 +7,7 @@ import { DirectoryList } from './directory-list.js';
 import { directoryAppearance } from './directory-appearance.js';
 import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
 import { createReading } from './conversation-reading.js';
+import { enableQuotaLabel } from './quota-label.js';
 const contentSelector = '[data-thread-user-message-navigation-content], [class*="transcriptContent-"]';
 const promptSelector = '.bg-user-message, [data-message-author-role="user"]';
 const headings = 'h1, h2, h3, h4, h5, h6';
@@ -22,6 +23,11 @@ const reading = createReading({
     scheduleInspection();
   },
   notice: message => (directory ?? codexSplitBar)?.notice(message),
+  indexedScrollTop: (container, attribute, key) => {
+    if (directory?.scroller !== container || attribute === 'data-chatgpt-conversation-turn-id') return;
+    const turn = directory.turns.find(turn => turn.id === key);
+    if (turn) return container.scrollTop + (turn.top + rect(directory.content).top - rect(container).top) / boxZoom(container, rect(container));
+  },
 });
 const wideFor = codex => reading.preferences.width ?
   reading.preferences.width === 'wide' : codex ? preferences.codexWide : preferences.wide;
@@ -351,7 +357,8 @@ function candidate(selector) {
 
 let priorStage;
 function isCodexMode() {
-  const productMode = document.documentElement.getAttribute('data-cpn-product-mode');
+  const root = document.documentElement;
+  const productMode = root.getAttribute('data-cpn-home-mode') ?? root.getAttribute('data-cpn-product-mode');
   if (productMode === 'codex' || productMode === 'work') return productMode === 'codex';
   if (document.querySelector('#app-shell-sidebar [data-sidebar-mode]')?.getAttribute('data-sidebar-mode') === 'codex') {
     return true;
@@ -378,6 +385,7 @@ function routeConversationType(activeView) {
 
 function updatePaneKind(codex) {
   const kind = codex ? 'codex' : 'chat';
+  workspaceFeatures()?.reportMode(codex ? 'codex' : 'work');
   if (document.documentElement.getAttribute('data-cpn-pane-kind') !== kind) {
     document.documentElement.setAttribute('data-cpn-pane-kind', kind);
   }
@@ -419,7 +427,7 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   updateConversationBadge(owner);
   const usable = paneRight - headerRect.left;
   const nativeButtons = Array.from(headerEl.querySelectorAll('button'), node => ({ node, area: rect(node) }))
-    .filter(({ area }) => area.width > 0 && area.height > 0);
+    .filter(({ node, area }) => !node.hasAttribute('data-cpn-quota-label') && area.width > 0 && area.height > 0);
   const quotaLabel = headerEl.querySelector('[data-cpn-quota-label]');
   const chooser = isRight() ? document.getElementById('secondary-pane-actions') : null;
   const inset = isRight() ? hostTopInset() : 0;
@@ -478,7 +486,8 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
     pixels(owner.tools, 'left', toolsLeft);
     pixels(owner.tools, 'top', headerRect.top + (headerRect.height - toolsSize.height) / 2);
   }
-  headerEl.toggleAttribute('data-cpn-header-cramped', usable < 420);
+  const shellScale = boxZoom(headerEl, headerRect);
+  headerEl.toggleAttribute('data-cpn-header-cramped', usable < 420 || (toolsLeft - headerRect.left) / shellScale < 165);
   const title = titleCandidate;
   let captionTarget = title?.node ?? null;
   if (captionTarget && quotaLabel) {
@@ -496,11 +505,9 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   if (captionTarget) {
     const captionBounds = captionTarget === title.node ? title.area : rect(captionTarget);
     if (captionBounds.right > toolsLeft - 22 || captionTarget === owner.titleArea) {
-      const shellScale = boxZoom(headerEl, headerRect);
       owner.titleArea = captionTarget;
       captionTarget.toggleAttribute('data-local-chat-caption', true);
-      const minCaption = quotaLabel && usable >= 420 ? 140 : 36;
-      pixels(captionTarget, '--local-chat-toolbar-space', Math.max(minCaption, (toolsLeft - captionBounds.left - 22) / shellScale));
+      pixels(captionTarget, '--local-chat-toolbar-space', Math.max(0, (toolsLeft - captionBounds.left - 12) / shellScale));
     }
   }
   return { usable, toolsWidth: toolsSize.width, right };
@@ -1619,7 +1626,7 @@ changes.observe(document.body, { childList: true, subtree: true, attributes: tru
   attributeFilter: ['data-app-shell-active-page', 'data-cpn-active-topic', 'data-cpn-route-kind', 'data-cpn-quota-label',
     'data-sidebar-mode', 'hidden'] });
 new MutationObserver(scheduleInspection).observe(document.documentElement, {
-  attributes: true, attributeFilter: ['data-cpn-product-mode'],
+  attributes: true, attributeFilter: ['data-cpn-product-mode', 'data-cpn-home-mode'],
 });
 document.addEventListener('transitionend', event => {
   if (event.target.closest?.('.local-chat-ui') || directory?.content.contains(event.target)) return;
@@ -1628,9 +1635,17 @@ document.addEventListener('transitionend', event => {
 
 usePanes(scheduleInspection, message => (directory ?? codexSplitBar)?.notice(message));
 useWorkspace(createWorkspace());
-window.addEventListener('cpn-bookmark-jump', event => reading.jump(event.detail));
+enableQuotaLabel();
+window.addEventListener('cpn-bookmark-jump', event => {
+  if (typeof event.detail?.anchor !== 'string') return;
+  if (directory?.filling || directory?.navigating) directory.cancelAutoScroll();
+  reading.jump(event.detail);
+});
 window.addEventListener('cpn-reading-restore', event => reading.apply(event.detail));
-window.addEventListener('cpn-reading-reference', () => workspaceFeatures()?.layoutAction('reading', reading.preferences));
+window.addEventListener('cpn-reading-reference', () => {
+  reading.cancelJump();
+  workspaceFeatures()?.layoutAction('reading', reading.preferences);
+});
 window.addEventListener('resize', () => {
   if (directory) directory._lastHeaderKey = null;
   if (codexSplitBar) codexSplitBar._lastHeaderKey = null;
