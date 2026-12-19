@@ -17,8 +17,10 @@ let tipTimer = 0;
 let selectedChat = null;
 let choosing = false;
 let selectionSerial = 0;
+let locatingSelection = null;
 let onChange = () => {};
 let announce = () => {};
+let workspace;
 const slot = document.createElement('div');
 slot.id = 'secondary-chat-slot';
 slot.className = 'local-chat-ui';
@@ -75,20 +77,46 @@ function send(type, target) {
 }
 
 export function isRight() {
-  return !!parentId;
+  return workspace?.enabled ? workspace.isEmbedded() : !!parentId;
 }
 
 export function isSplit() {
-  return open || isRight();
+  return workspace?.enabled ? workspace.isSplit() : open || isRight();
 }
 
 export function hostTopInset() {
-  return companionLayout?.workspace?.top ?? 0;
+  return workspace?.enabled ? workspace.inset : companionLayout?.workspace?.top ?? 0;
 }
 
 export function usePanes(callback, notify) {
   onChange = callback;
   announce = notify;
+}
+
+export function useWorkspace(controller) {
+  workspace = controller;
+  workspace.start(viewId, {
+    layout: () => onChange(),
+    canClose: canReleaseChat,
+    choose: chooseConversation,
+    notice: message => announce(message),
+    picker(host, child) {
+      if (host && !document.getElementById('app-shell-sidebar')?.getBoundingClientRect().width) sidebarToggle(true);
+      chooseButton(child);
+    },
+    fold() {
+      ++selectionSerial;
+      showRightList(false);
+    },
+  });
+}
+
+export function usesWorkspace() {
+  return !!workspace?.enabled;
+}
+
+export function detachCurrentPane() {
+  if (workspace?.enabled) workspace.detach();
 }
 
 function notifyWindow() {
@@ -168,18 +196,22 @@ function close() {
 }
 
 export function orientation() {
+  if (workspace?.enabled) return workspace.axis;
   return open ? axis : null;
 }
 
 export function hasSecondaryChat() {
+  if (workspace?.enabled) return workspace.hasPanes;
   return !!childId;
 }
 
 export function closeCurrentPane() {
+  if (workspace?.enabled) return workspace.close('current');
   if (parentId || (open && childId)) requestWindow('release-request', 'current');
 }
 
 export function releaseSecondaryChat() {
+  if (workspace?.enabled) return workspace.close('other');
   if (childId) requestWindow('release-request');
 }
 
@@ -249,6 +281,7 @@ function canReleaseChat() {
 }
 
 export function setSplit(direction, chat = null) {
+  if (workspace?.enabled) return workspace.split(direction, chat);
   if (isRight()) {
     return;
   }
@@ -312,6 +345,7 @@ function fitUpper(stage, bottom) {
 }
 
 export function reproportion(header, stage) {
+  if (workspace?.enabled) return workspace.update(header, stage);
   if (!open) return;
   let container = header?.parentElement;
   while (container && container.getBoundingClientRect().width < 1) container = container.parentElement;
@@ -338,8 +372,8 @@ export function reproportion(header, stage) {
   const side = !stacked && (leftPanel || dimensions?.leftPanel)
     ? clamp(Math.round(panelRect?.width > 1 ? panelRect.right : 0), 0, total - 1)
     : Math.max(0, bar.left - (dimensions?.stacked ? 0 : oldOffset));
-  const workspace = { left: side, top, width: total - side, height };
-  const { available, low, high, size } = paneSize(workspace, stacked, ratios[axis]);
+  const workArea = { left: side, top, width: total - side, height };
+  const { available, low, high, size } = paneSize(workArea, stacked, ratios[axis]);
   // CSS zoom can differ between the shell and the fixed split controls.
   const scale = boxZoom(root, root.getBoundingClientRect());
   const reserve = Math.round((size + grip) / scale);
@@ -363,9 +397,9 @@ export function reproportion(header, stage) {
     dimensions.body.style.removeProperty('--pane-space');
     dimensions.body.style.removeProperty('--pane-start');
   }
-  const [nativePane, primaryPane] = paneBoxes(workspace, stacked, leading, size);
+  const [nativePane, primaryPane] = paneBoxes(workArea, stacked, leading, size);
   dimensions = { fingerprint, size, low, high, available, side, top, height, header, body, stage: upper,
-    workspace, nativePane, primaryPane, tabHeight: bar.height,
+    workspace: workArea, nativePane, primaryPane, tabHeight: bar.height,
     leading, offset: reserve * scale, leftPanel,
     total, stacked, ratio: (size + grip / 2) / available };
   publishPreviewLayout();
@@ -750,7 +784,8 @@ export function paneMoveButton(button) {
     const edge = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom' }[event.key];
     if (!edge) return;
     event.preventDefault();
-    if (parentId) channel.postMessage({ type: 'move-pane', from: viewId, to: parentId, edge });
+    if (workspace?.enabled) workspace.keyMove(edge);
+    else if (parentId) channel.postMessage({ type: 'move-pane', from: viewId, to: parentId, edge });
     else movePane(edge, false);
   });
   return button;
@@ -801,17 +836,18 @@ function chooseButton(enabled) {
 }
 
 window.addEventListener('keydown', event => {
-  if (!choosing || event.key !== 'Escape') return;
+  if (!(choosing || workspace?.isPicking) || event.key !== 'Escape') return;
   event.preventDefault();
   event.stopPropagation();
-  if (isRight()) send('stop-pick', parentId);
+  if (workspace?.enabled) workspace.cancelPick();
+  else if (isRight()) send('stop-pick', parentId);
   else setPicking(false);
 }, true);
 
 // The second view is clipped just above its conversation header. Its native
 // tooltip engine still thinks the extra window titlebar is available above it.
 function fitHeaderTips(header) {
-  if (!header?.isConnected || !parentId) return;
+  if (!header?.isConnected || !isRight()) return;
   const bar = header.getBoundingClientRect();
   const candidates = document.querySelectorAll(
     '[role="tooltip"], [class*="Tooltip-"][data-side], [data-side][style*="--radix-tooltip"], [data-local-tip]'
@@ -878,7 +914,8 @@ export function updateRightControls(header, hasThread, headerBounds) {
     choose.textContent = '选择对话';
     choose.setAttribute('aria-label', '选择第二个对话');
     choose.addEventListener('click', () => {
-      send(choosing ? 'stop-pick' : 'start-pick', parentId);
+      if (workspace?.enabled) workspace.pick();
+      else send(choosing ? 'stop-pick' : 'start-pick', parentId);
     });
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
@@ -910,7 +947,7 @@ export function updateRightControls(header, hasThread, headerBounds) {
       controls.style.right = Math.max(8, window.innerWidth - bounds.right + (child ? 12 : 96)) + 'px';
     }
   }
-  if (child && hasThread && !hadThread) {
+  if (child && hasThread && !hadThread && locatingSelection !== selectionSerial) {
     showRightList(false);
   }
   hadThread = hasThread;
@@ -1012,13 +1049,29 @@ async function switchChildProductMode(sidebar, targetMode, serial) {
 
 async function chooseConversation(selected) {
   const serial = ++selectionSerial;
+  locatingSelection = serial;
+  try {
+    const found = await locateConversation(selected, serial);
+    if (serial !== selectionSerial) return;
+    showRightList(false);
+    if (!found) {
+      if (workspace?.enabled) announce('暂未加载该会话，可从侧栏重新选择');
+      else send('not-found', parentId);
+    }
+  } finally {
+    if (locatingSelection === serial) locatingSelection = null;
+  }
+}
+
+async function locateConversation(selected, serial) {
   const desiredMode = selected.key?.startsWith('chatgpt:') ? 'work' : (selected.mode || '');
   let switchedMode = false;
   let scrollArea;
   // A cold client can show the shell before any history rows are available.
   // Count search attempts only after the sidebar has rendered real conversations.
   let searches = 0;
-  for (let i = 0; i < 240 && searches < 56 && serial === selectionSerial; i++) {
+  const deadline = Date.now() + 36000;
+  for (let i = 0; i < 240 && searches < 56 && serial === selectionSerial && Date.now() < deadline; i++) {
     const sidebar = document.getElementById('app-shell-sidebar');
     if (!sidebar || !document.documentElement.hasAttribute('data-local-pick-chat')) {
       if (i % 7 === 0) showRightList(true);
@@ -1028,12 +1081,12 @@ async function chooseConversation(selected) {
         document.documentElement.dataset.cpnProductMode || '';
       if (desiredMode && currentMode !== desiredMode) {
         if (currentMode && !switchedMode) {
-          switchedMode = true;
-          const switched = await switchChildProductMode(sidebar, desiredMode, serial);
-          if (serial !== selectionSerial) return;
-          if (!switched) break;
-          scrollArea = null;
-          searches = 0;
+          switchedMode = await switchChildProductMode(sidebar, desiredMode, serial);
+          if (serial !== selectionSerial) return false;
+          if (switchedMode) {
+            scrollArea = null;
+            searches = 0;
+          }
         }
         await wait(150);
         continue;
@@ -1055,8 +1108,7 @@ async function chooseConversation(selected) {
       }
       if (match) {
         match.click();
-        showRightList(false);
-        return;
+        return true;
       }
       if (searches > 5) {
         if (!scrollArea || !sidebar.contains(scrollArea)) {
@@ -1073,10 +1125,7 @@ async function chooseConversation(selected) {
     }
     await wait(150);
   }
-  if (serial === selectionSerial) {
-    showRightList(false);
-    send('not-found', parentId);
-  }
+  return false;
 }
 
 channel.onmessage = event => {
@@ -1127,6 +1176,10 @@ function isSidebarInput(target) {
 }
 
 document.addEventListener('pointerdown', event => {
+  if (workspace?.enabled) {
+    if (isSplit() && !isSidebarInput(event.target)) workspace.focus();
+    return;
+  }
   if (open && !isSidebarInput(event.target)) {
     updateFocus(false);
     if (choosing) setPicking(false);
@@ -1141,6 +1194,16 @@ document.addEventListener('pointerdown', event => {
   }
 }, true);
 document.addEventListener('click', event => {
+  if (workspace?.enabled && workspace.otherSelected && event.button === 0 &&
+      !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    const picked = sidebarTarget(event.target);
+    if (picked) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      workspace.choose(picked);
+      return;
+    }
+  }
   if (open && childId && (choosing || slot.dataset.selected === '1') && event.button === 0 &&
       !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
     const picked = sidebarTarget(event.target);
@@ -1154,9 +1217,11 @@ document.addEventListener('click', event => {
       return;
     }
   }
-  if (isRight() && conversationTarget(event.target)) {
-    ++selectionSerial;
-    setTimeout(() => showRightList(false), 120);
+  if (isRight() && event.isTrusted && conversationTarget(event.target)) {
+    const serial = ++selectionSerial;
+    setTimeout(() => {
+      if (serial === selectionSerial) showRightList(false);
+    }, 120);
   }
 }, true);
 window.addEventListener('pagehide', () => channel.close());

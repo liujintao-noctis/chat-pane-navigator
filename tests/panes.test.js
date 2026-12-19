@@ -272,8 +272,11 @@ test('cross-mode selection uses the switcher menu and selects the matching Codex
   wrong.addEventListener('click', () => clicks.push('wrong host'));
   exact.addEventListener('click', () => clicks.push('task'));
   sidebar.querySelector = selector => selector === '[data-sidebar-mode]' ? mode : null;
-  sidebar.querySelectorAll = selector => selector.includes('aria-haspopup') ? [trigger] : [wrong, exact];
+  let mounted = false;
+  sidebar.querySelectorAll = selector => selector.includes('aria-haspopup') ? (mounted ? [trigger] : []) : [wrong, exact];
   receive('choose', 'host', { selection: { mode: 'codex', key: 'task-id', hostId: 'local' } });
+  await runTimer(150);
+  mounted = true;
   await runTimer(150);
   await runTimer(0);
   await runTimer(60);

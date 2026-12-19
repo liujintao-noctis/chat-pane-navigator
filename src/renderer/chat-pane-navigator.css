@@ -16,7 +16,7 @@ header[data-cpn-header-cramped] [data-cpn-quota-label] {
 }
 /* Keep Codex's native message navigation rail visible (>=48px gutter required by mHeg.i),
    while yielding that gutter back to the composer when squeezed below ~450px. */
-html:is([data-chat-paired], [data-local-chat-child])[data-cpn-pane-kind="codex"] .thread-scroll-container {
+html:is([data-chat-paired], [data-local-chat-child], [data-cpn-workspace][data-cpn-active-pane])[data-cpn-pane-kind="codex"] .thread-scroll-container {
     padding-inline-start: clamp(0px, calc(100% - 400px), 52px) !important;
     box-sizing: border-box !important;
 }
@@ -744,6 +744,50 @@ body[style*="pointer-events: none"]:has(> [data-radix-popper-content-wrapper] [r
 html[data-local-chat-child] #secondary-chat-split { display: none; }
 html[data-local-chat-child] #secondary-chat-tools .nav-caption { display: none; }
 html[data-local-chat-child] #secondary-chat-tools button { min-width: 24px; padding-inline: 3px; }
+html[data-cpn-workspace] header.shell-header-controls { -webkit-app-region: no-drag; }
+html[data-cpn-workspace][data-local-chat-child] #secondary-chat-split { display: inline-flex; }
+html[data-cpn-workspace] #secondary-pane-actions > :not(:first-child) { display: none; }
+html[data-cpn-workspace] :is(main, header.shell-header-controls)[data-cpn-workspace-primary] {
+    position: fixed !important;
+    inset: auto !important;
+    left: var(--cpn-workspace-x) !important;
+    top: var(--cpn-workspace-y) !important;
+    width: var(--cpn-workspace-width) !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    margin: 0 !important;
+}
+main[data-cpn-workspace-primary] {
+    height: var(--cpn-workspace-height) !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: clip;
+}
+.cpn-workspace-divider, .cpn-workspace-preview {
+    position: fixed;
+    left: var(--cpn-workspace-x);
+    top: var(--cpn-workspace-y);
+    width: var(--cpn-workspace-width);
+    height: var(--cpn-workspace-height);
+    -webkit-app-region: no-drag;
+}
+.cpn-workspace-divider {
+    z-index: 39;
+    touch-action: none;
+    user-select: none;
+    cursor: row-resize;
+    background: var(--nav-base);
+}
+.cpn-workspace-divider[aria-orientation="vertical"] { cursor: col-resize; }
+.cpn-workspace-divider:is(:hover, :focus-visible, .dragging) {
+    background: color-mix(in srgb, var(--nav-active) 45%, var(--nav-base));
+}
+.cpn-workspace-preview {
+    z-index: 2147483646;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--nav-active) 22%, transparent);
+    box-shadow: inset 0 0 0 2px var(--nav-active);
+}
 @media (max-width: 550px) {
     html[data-local-chat-child] #secondary-pane-actions { right: 85px; }
     html[data-local-chat-child] #secondary-pane-actions button:first-child { font-size: 11px; }

@@ -19,10 +19,11 @@ from x11_pane import PaneConnection, PaneWindows
 
 
 class SplitView:
-    def __init__(self, host, peer):
+    def __init__(self, host, peer, workspace=False):
         self.screen = Wnck.Screen.get_default()
         self.display = Gdk.Display.get_default()
         self.host_id, self.peer_id = host, peer
+        self.workspace = workspace
         self.host = self.clip = None
         self.layout = self.selected = self.shape = self.surface = None
         self.overlay = ((), False, ())
@@ -66,7 +67,16 @@ class SplitView:
                 self.place()
             elif self.x11 and geometry_changed:
                 self.resized()
+            if self.x11 and self.workspace:
+                self.update_siblings()
         return True
+
+    def update_siblings(self):
+        clips = frozenset(self.shape[9] if len(self.shape) == 10 else ())
+        if clips != self.x11.sibling_clips:
+            self.x11.sibling_clips = clips
+            if self.layout and not self.restack_timer:
+                self.restack_timer = GLib.idle_add(self.restack)
 
     def track_move(self, token):
         if token == self.move_token:
@@ -165,6 +175,9 @@ class SplitView:
         self.withdrawn = False
         self.place()
         print('"embedded"', flush=True)
+        if self.workspace:
+            self.update_siblings()
+            print(json.dumps(["clip", self.clip.get_xid()]), flush=True)
         GLib.io_add_watch(self.x11.fd, GLib.PRIORITY_DEFAULT,
                           GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.stack_changed)
         self.restack()
@@ -234,7 +247,7 @@ class SplitView:
                 self.layout = layout
             overlay_changed = False
             if layout:
-                modal, rectangles = self.shape[8] if len(self.shape) == 9 else (False, [])
+                modal, rectangles = self.shape[8] if len(self.shape) >= 9 else (False, [])
                 cutouts = overlay_cutouts(size, layout, rectangles)
                 dimensions = layout[2:4]
                 overlay = (cutouts, modal, dimensions if cutouts else ())
@@ -253,10 +266,13 @@ class SplitView:
                 self.restack_timer = GLib.idle_add(self.restack)
         finally:
             self.display.error_trap_pop_ignored()
-        self.focus(bool(layout and self.shape[3] and not (len(self.shape) == 9 and self.shape[8][0])))
+        self.focus(bool(layout and self.shape[3] and not (len(self.shape) >= 9 and self.shape[8][0])))
 
     def focus(self, right):
         # Never raise another application, read editor text or forward keystrokes.
+        if self.workspace and not right:
+            self.selected = False
+            return
         if self.selected == right:
             return
         if not self.host.is_active():
@@ -299,7 +315,7 @@ def quit_on_signal():
 
 if __name__ == "__main__":
     GLib.set_application_name("Chat Pane Navigator")
-    view = SplitView(int(sys.argv[1]), int(sys.argv[2]))
+    view = SplitView(int(sys.argv[1]), int(sys.argv[2]), "--workspace" in sys.argv[3:])
     try:
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, quit_on_signal)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, view.retire)

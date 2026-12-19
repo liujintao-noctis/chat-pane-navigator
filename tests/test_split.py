@@ -32,6 +32,8 @@ class SplitViewTests(unittest.TestCase):
             self.split = load_split()
         self.view = self.split.SplitView.__new__(self.split.SplitView)
         self.view.withdrawn = False
+        self.view.workspace = False
+        self.view.x11 = None
         self.view.reveal_on_close = True
         self.view.overlay = ((), False, ())
 

@@ -64,6 +64,8 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
   let surfaceResize;
   let observedSurfaces = new Set();
   let surfaceFrame = 0;
+  let workspaceHost = false;
+  let workspaceOverlay = '';
   const modalMarker = 'data-cpn-host-modal';
   const modalSelector = 'dialog:modal, [role="alertdialog"]:not([aria-modal="false"]), ' +
     '[role="dialog"][aria-modal="true"]';
@@ -146,6 +148,7 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
   }
 
   function watchHostSurfaces() {
+    if (surfaceObserver) return;
     positionObserver = new MutationObserver(scheduleMeasure);
     surfaceResize = new ResizeObserver(scheduleMeasure);
     surfaceObserver = new MutationObserver(records => {
@@ -166,6 +169,35 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     window.addEventListener('resize', scheduleMeasure);
     document.addEventListener('toggle', scheduleMeasure, true);
   }
+
+  function stopWatchingSurfaces() {
+    surfaceObserver?.disconnect();
+    surfaceObserver = null;
+    observeSurfacePositions(new Set());
+    window.cancelAnimationFrame(surfaceFrame);
+    surfaceFrame = 0;
+    window.removeEventListener('resize', scheduleMeasure);
+    document.removeEventListener('toggle', scheduleMeasure, true);
+  }
+
+  window.addEventListener('cpn-workspace-command', event => {
+    const { action, value } = event.detail ?? {};
+    if (typeof action === 'string') ipcRenderer.send('cpn-workspace-command', action, value);
+  });
+  ipcRenderer.on('cpn-workspace', (_event, action, value) => {
+    if (action === 'layout') {
+      const host = value.host === viewId && value.count > 1 && !value.folded;
+      if (host !== workspaceHost) {
+        workspaceHost = host;
+        workspaceOverlay = '';
+        if (host) watchHostSurfaces();
+        else if (!membership) stopWatchingSurfaces();
+      }
+      if (host) scheduleMeasure();
+      document.documentElement.toggleAttribute(modalMarker, value.modal === true);
+    }
+    window.dispatchEvent(new CustomEvent('cpn-workspace-event', { detail: { action, value } }));
+  });
 
   window.addEventListener('secondary-chat-view-ready', event => {
     viewId = event.detail;
@@ -249,6 +281,14 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     }
   }, true);
   function measure() {
+    if (workspaceHost) {
+      const surfaces = floatingSurfaces([1, 1, 0, 0, 1, 0, 0]);
+      const key = JSON.stringify(surfaces);
+      if (key !== workspaceOverlay) {
+        workspaceOverlay = key;
+        ipcRenderer.send('cpn-workspace-command', 'overlay', surfaces);
+      }
+    }
     if (membership?.side !== 'host') return;
     const slot = document.getElementById('secondary-chat-slot');
     if (slot?.dataset.pair !== membership.id || !slot.dataset.rw || !slot.dataset.rh) return;

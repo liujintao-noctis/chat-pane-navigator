@@ -113,9 +113,13 @@ function stopWorker(worker, keepPeerHidden = false) {
 function wireWindows() {
   const sessions = new WeakSet();
   const pairs = new Map();
+  const workspaceLinks = new Set();
   const openingFile = new AsyncLocalStorage();
   const placement = rememberPrimary(app, screen, profile);
   let managing = false;
+  let workspaces;
+  let quitting = false;
+  app.once('before-quit', () => { quitting = true; });
 
   function available(state) {
     return !state.win.isDestroyed() && !state.navigation && appPages.has(appPage(state.wc.getURL()));
@@ -127,7 +131,8 @@ function wireWindows() {
 
   function trackMain(state) {
     if (state.loaded && available(state) && appPage(state.wc.getURL()) === mainPage &&
-        state.pair?.child !== state) placement.track(state.win, false);
+        state.pair?.child !== state && !state.workspaceRequest &&
+        (!state.workspace || state.workspace.group?.host === state.workspace)) placement.track(state.win, false);
   }
 
   function finishPair(pair, reason, departing) {
@@ -188,6 +193,14 @@ function wireWindows() {
     return true;
   }
 
+  function failPair(pair) {
+    if (pair.workspace) {
+      queueMicrotask(() => {
+        if (workspaceLinks.has(pair) && !pair.promoting) pair.failed();
+      });
+    } else finishPair(pair, 'failed');
+  }
+
   function writeShape(pair) {
     const worker = pair.worker;
     if (worker.blocked || worker.stopping || !worker.pending) return;
@@ -197,7 +210,7 @@ function wireWindows() {
       if (!worker.process.stdin.writable) throw new Error('Geometry pipe is closed');
       worker.blocked = !worker.process.stdin.write(JSON.stringify(shape) + '\n');
     } catch {
-      finishPair(pair, 'failed');
+      failPair(pair);
     }
   }
 
@@ -208,15 +221,16 @@ function wireWindows() {
       let subprocess;
       try {
         const xid = state => String(state.win.getNativeWindowHandle().readUInt32LE(0));
-        subprocess = spawn('/usr/bin/python3', ['-EsB', path.join(source, 'split.py'),
-          xid(pair.host), xid(pair.child)], { stdio: ['pipe', 'pipe', 'inherit'] });
+        const args = ['-EsB', path.join(source, 'split.py'), xid(pair.host), xid(pair.child)];
+        if (pair.workspace) args.push('--workspace');
+        subprocess = spawn('/usr/bin/python3', args, { stdio: ['pipe', 'pipe', 'inherit'] });
       } catch {
-        finishPair(pair, 'failed');
+        failPair(pair);
         return;
       }
       const worker = pair.worker = { process: subprocess };
       const failed = () => {
-        if (!pair.promoting) finishPair(pair, 'failed');
+        if (!pair.promoting) failPair(pair);
       };
       const exited = () => {
         worker.exited = true;
@@ -244,7 +258,10 @@ function wireWindows() {
       });
     }
     const overlay = pair.shape[7];
-    if (overlay) pair.worker.pending = [...pair.shape.slice(0, 7), pair.move?.token ?? null, overlay];
+    if (pair.workspace) {
+      const clips = [...workspaceLinks].filter(link => link.host === pair.host && link.clip).map(link => link.clip);
+      pair.worker.pending = [...pair.shape.slice(0, 7), null, overlay ?? [false, []], clips];
+    } else if (overlay) pair.worker.pending = [...pair.shape.slice(0, 7), pair.move?.token ?? null, overlay];
     else pair.worker.pending = pair.move ? [...pair.shape, pair.move.token] : pair.shape;
     writeShape(pair);
   }
@@ -261,7 +278,7 @@ function wireWindows() {
   }
 
   function receiveHelper(pair, worker, line) {
-    if (pairs.get(pair.id) !== pair) return;
+    if (pair.workspace ? !workspaceLinks.has(pair) : pairs.get(pair.id) !== pair) return;
     let sample;
     try { sample = JSON.parse(line); } catch { return; }
     if (sample === 'detached') {
@@ -272,6 +289,12 @@ function wireWindows() {
       worker.embedded = true;
       clearTimeout(pair.openDeadline);
       pair.openDeadline = null;
+      return;
+    }
+    if (pair.workspace && Array.isArray(sample) && sample[0] === 'clip' &&
+        Number.isSafeInteger(sample[1]) && sample[1] > 0 && sample[1] <= 0xffffffff) {
+      pair.clip = sample[1];
+      for (const link of workspaceLinks) if (link.host === pair.host) resizePair(link);
       return;
     }
     if (!pair.move) return;
@@ -358,11 +381,71 @@ function wireWindows() {
     });
   }
 
+  function createWorkspaceController() {
+    const { createWorkspaces } = require('./chat-pane-navigator-workspace.cjs');
+    function stopLink(link, hide = false) {
+      workspaceLinks.delete(link);
+      link.promoting = true;
+      restorePaneThrottling(link);
+      const worker = link.worker;
+      if (!worker || worker.closed) return Promise.resolve();
+      return new Promise(resolve => {
+        worker.process.once('close', resolve);
+        stopWorker(worker, hide);
+      });
+    }
+    const treeModel = require('./chat-pane-navigator-pane-tree.cjs');
+    return createWorkspaces({ screen, available, treeModel,
+      track(state) {
+        splitChildren.delete(state.win);
+        trackMain(state);
+      },
+      preventRestore(state) {
+        placement.untrack(state.win);
+        splitChildren.set(state.win, async () => {
+          await Promise.all([...workspaceLinks].filter(link => link.child === state).map(link => stopLink(link, true)));
+          if (!state.win.isDestroyed()) state.win.destroy();
+        });
+      },
+      attach(host, child, link, shape, overlay, failed) {
+        if (host.session !== child.session) return null;
+        if (!link) {
+          link = { host, child, workspace: true, confirmed: true, failed };
+          workspaceLinks.add(link);
+        }
+        link.shape = overlay ? [...shape, overlay] : shape;
+        resizePair(link);
+        return link;
+      },
+      detach: stopLink,
+      openWindow(host, workspace, failed) {
+        const item = fileNewWindowItem();
+        if (!item?.enabled || !item.visible) return failed();
+        const request = { host, workspace, failed };
+        request.deadline = setTimeout(() => {
+          failed();
+          if (request.child && !request.child.win.isDestroyed()) request.child.win.close();
+          request.expired = true;
+        }, openingRequestMs);
+        request.deadline.unref();
+        const abort = () => { clearTimeout(request.deadline); request.expired = true; failed(); };
+        try {
+          Promise.resolve(openingFile.run(request, () =>
+            item.click({ triggeredByAccelerator: false }, host.win, host.wc))).catch(abort);
+        } catch { abort(); }
+      },
+    });
+  }
+
   app.on('browser-window-created', (_event, win) => {
     const wc = win.webContents;
     const session = wc.session;
     const state = { win, wc, session };
     const request = openingFile.getStore();
+    if (request?.workspace && request.host.session === session && !request.child) {
+      request.child = state;
+      state.workspaceRequest = request;
+    }
     const fromNativePage = event => event.sender === wc && event.senderFrame != null &&
       event.senderFrame === wc.mainFrame && appPages.has(appPage(event.senderFrame.url));
     wc.ipc.on('cpn-read-quota-preferences', event => {
@@ -407,11 +490,28 @@ function wireWindows() {
 
     function leave(reason) {
       if (state.pair) finishPair(state.pair, reason, state);
+      if (state.workspace) workspaces.forget(state);
+      if (state.workspaceRequest) {
+        clearTimeout(state.workspaceRequest.deadline);
+        state.workspaceRequest.failed();
+        state.workspaceRequest = null;
+      }
       state.viewId = null;
     }
+    win.on('close', event => {
+      if (state.workspace && state.workspace.group.host === state.workspace) {
+        state.workspace.group.lastBounds = win.getNormalBounds();
+        state.workspace.group.wasMaximized = win.isMaximized();
+      }
+      if (!quitting && workspaces?.prepareClose(state, () => win.close())) event.preventDefault();
+    });
+    win.on('focus', () => workspaces?.activated(state));
     win.once('closed', () => leave('closed'));
     win.on('resize', () => {
       if (state.pair?.confirmed) holdPaneVisibilityDuringResize(state.pair, win);
+      if (state.workspace) for (const link of workspaceLinks) {
+        if (link.host === state || link.child === state) holdPaneVisibilityDuringResize(link, win);
+      }
     });
     for (const event of ['hide', 'minimize']) {
       win.on(event, () => {
@@ -436,7 +536,7 @@ function wireWindows() {
       state.loaded = false;
       state.navigation = null;
       if (state.viewId || !appPages.has(appPage(url))) leave('closed');
-      else if (request && !request.child && request.host.session === session) {
+      else if (request && !request.workspace && !request.child && request.host.session === session) {
         if (pairs.get(request.id) === request) reserveChild(request, state);
         else {
           request.child = state;
@@ -478,6 +578,19 @@ function wireWindows() {
       if (!wc.isLoadingMainFrame()) resumeNavigation(state.navigation);
     });
     wc.on('render-process-gone', () => leave('failed'));
+    wc.ipc.on('cpn-workspace-command', (event, action, value) => {
+      if (!fromNativePage(event) || !available(state)) return;
+      if (action === 'ready' && isViewId(value) && !state.pair) {
+        const opening = state.workspaceRequest;
+        if (opening?.expired) return win.close();
+        if (opening) clearTimeout(opening.deadline);
+        state.workspaceRequest = null;
+        workspaces ??= createWorkspaceController();
+        workspaces.ready(state, value, opening?.workspace);
+      } else if (state.workspace && (action !== 'overlay' || value === null || validShape([0, 0, 0, 0, 0, 0, 0, value]))) {
+        workspaces.command(state, action, value);
+      }
+    });
     wc.ipc.on(channel, (event, id, action, value) => {
       const trusted = event.sender === wc && event.senderFrame && event.senderFrame === wc.mainFrame &&
         isViewId(id) && appPages.has(appPage(wc.getURL()));

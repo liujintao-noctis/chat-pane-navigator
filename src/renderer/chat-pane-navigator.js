@@ -1,5 +1,6 @@
 // Local chat display controls. Read only the rendered conversation and keep its index in memory.
-import { boxZoom, closeCurrentPane, hasSecondaryChat, hostTopInset, isRight, isSplit, orientation, paneMoveButton, releaseSecondaryChat, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes } from './panes.js';
+import { boxZoom, closeCurrentPane, detachCurrentPane, hasSecondaryChat, hostTopInset, isRight, isSplit, orientation, paneMoveButton, releaseSecondaryChat, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes, useWorkspace, usesWorkspace } from './panes.js';
+import { createWorkspace } from './workspace.js';
 import { DirectoryList } from './directory-list.js';
 import { directoryAppearance } from './directory-appearance.js';
 import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
@@ -86,19 +87,33 @@ function showMenu(buttonNode) {
   menuOwner = buttonNode;
   menuOwner.setAttribute('aria-expanded', 'true');
   const current = orientation();
-  const choices = [['columns', '左右分屏', 'split'], ['rows', '上下分屏', 'stacked']];
-  if (current) choices.push([null, '收起分屏', 'single']);
+  const workspace = usesWorkspace();
+  const choices = workspace
+    ? [['columns', '向右拆分', 'split'], ['rows', '向下拆分', 'stacked']]
+    : [['columns', '左右分屏', 'split'], ['rows', '上下分屏', 'stacked']];
+  if (workspace ? hasSecondaryChat() && !isRight() : current) {
+    choices.push([null, current ? '收起分屏' : '恢复分屏', 'single']);
+  }
   splitMenu.replaceChildren();
   for (const [direction, label, icon] of choices) {
     const item = button(label, () => {
       closeMenu();
       setSplit(direction);
     }, icon, label, direction ? 'nav-direction' : 'nav-leave');
-    item.setAttribute('role', direction ? 'menuitemradio' : 'menuitem');
-    if (direction) item.setAttribute('aria-checked', String(direction === current));
+    item.setAttribute('role', direction && !workspace ? 'menuitemradio' : 'menuitem');
+    if (direction && !workspace) item.setAttribute('aria-checked', String(direction === current));
     splitMenu.append(item);
   }
   if (hasSecondaryChat()) {
+    if (workspace && current) {
+      const label = '移到独立窗口';
+      const detach = button(label, () => {
+        closeMenu();
+        detachCurrentPane();
+      }, 'single', label, 'nav-leave');
+      detach.setAttribute('role', 'menuitem');
+      splitMenu.append(detach);
+    }
     const label = '关闭另一栏并释放内存';
     const item = button(label, () => {
       closeMenu();
@@ -349,9 +364,10 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   owner._lastQuotaLabel = quotaLabel;
   let right = rightControlsEdge(nativeButtons.filter(({ node }) => node !== titleCandidate?.node), headerRect.left, paneRight);
   const paneControls = !!orientation() && hasSecondaryChat();
-  owner.moveButton.hidden = owner.closeButton.hidden = !paneControls;
+  owner.moveButton.hidden = !paneControls && !usesWorkspace();
+  owner.closeButton.hidden = !paneControls;
   const hasVisibleTools = Array.from(owner.tools.children).some(child =>
-    !child.hidden && !(isRight() && child === owner.splitButton));
+    !child.hidden && !(isRight() && child === owner.splitButton && !usesWorkspace()));
   owner.tools.hidden = !hasVisibleTools;
   updateRightControls(headerEl, hasThread || (!isRight() && hasVisibleTools), headerRect);
   if (isRight()) {
@@ -1363,7 +1379,7 @@ function sync() {
     }
   } else {
     const header = candidate('header.shell-header-controls');
-    if (codex && header) {
+    if ((codex || usesWorkspace()) && header) {
       if (codexSplitBar && codexSplitBar.header !== header) {
         codexSplitBar.destroy();
         codexSplitBar = null;
@@ -1464,6 +1480,7 @@ document.addEventListener('transitionend', event => {
 }, true);
 
 usePanes(scheduleInspection, message => (directory ?? codexSplitBar)?.notice(message));
+useWorkspace(createWorkspace());
 window.addEventListener('resize', () => {
   if (directory) directory._lastHeaderKey = null;
   if (codexSplitBar) codexSplitBar._lastHeaderKey = null;
