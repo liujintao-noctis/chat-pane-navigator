@@ -32,6 +32,7 @@ export function createWorkspace() {
   let main;
   let heading;
   let metrics = '';
+  let chrome = '';
   let pointer;
   let dragFrame;
   let resizedDivider;
@@ -52,6 +53,7 @@ export function createWorkspace() {
     root.dataset.cpnPaneFont = String(font);
     root.style.setProperty('--cpn-pane-font-size', `${font}%`);
     root.style.setProperty('--cpn-pane-font-factor', String(font / 100));
+    root.toggleAttribute('data-cpn-compact-composer', font < 100);
   }
 
   function setState(next) {
@@ -68,7 +70,12 @@ export function createWorkspace() {
     if (isSplit()) root.dataset.cpnActivePane = String(state.active === id);
     else root.removeAttribute('data-cpn-active-pane');
     if (wasSplit && !isSplit()) window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
-    if (before?.host !== next.host) metrics = '';
+    if (before?.host !== next.host) {
+      restore();
+      heading = null;
+      metrics = '';
+      chrome = '';
+    }
     if (before?.picker !== next.picker || before?.host !== next.host) {
       callbacks.picker?.(isHost() && !!next.picker, isEmbedded() && next.picker === id);
     }
@@ -90,10 +97,22 @@ export function createWorkspace() {
     const nextMain = stage?.closest('main') ?? nextHeader.parentElement?.querySelector('main');
     if (header !== nextHeader || main !== nextMain) {
       restore();
+      if (header) resizeObserver?.unobserve(header);
       header = nextHeader;
       main = nextMain;
-      const head = header.getBoundingClientRect();
-      heading = { top: head.top };
+      resizeObserver?.observe(header);
+      heading = null;
+    }
+    const unplaced = !header.hasAttribute('data-cpn-workspace-primary');
+    if (unplaced || !heading) heading = { top: Math.max(0, header.getBoundingClientRect().top) };
+    const scaleFactor = window.devicePixelRatio || 1;
+    // Report the pane's own chrome in physical pixels, including its display scale.
+    if (unplaced) {
+      const key = `${Math.round(heading.top * 10)}/${scaleFactor}`;
+      if (key !== chrome) {
+        chrome = key;
+        command('pane-chrome', { top: heading.top, scale: scaleFactor });
+      }
     }
     if (!isHost() || !heading) return;
     const nextSidebar = header.closest('#root')?.querySelector('aside.app-shell-left-panel');
@@ -106,10 +125,10 @@ export function createWorkspace() {
     const { innerWidth: width, innerHeight: height } = window;
     const left = Math.min(width - 1, Math.max(0, bounds?.width ? bounds.right : 0));
     const top = Math.min(height - 1, Math.max(0, heading.top));
-    const key = `${width}/${height}/${Math.round(left * 10)}/${Math.round(top * 10)}`;
+    const key = `${width}/${height}/${Math.round(left * 10)}/${Math.round(top * 10)}/${scaleFactor}`;
     if (key !== metrics) {
       metrics = key;
-      command('measure', { width, height, left, top });
+      command('measure', { width, height, left, top, scale: scaleFactor });
     }
     const box = state.primary;
     if (!isSplit() || !box || !main) return;

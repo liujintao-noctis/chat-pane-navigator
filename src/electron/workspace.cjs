@@ -55,16 +55,20 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       member.state.workspaceFont = group.font;
       const box = grid?.panes.find(pane => pane.id === member.id);
       const host = group.host === member;
+      const inset = member.chrome?.top ?? data?.top ?? 0;
       send(member, 'layout', { host: group.host.id, active: group.active, picker: group.picker,
-        axis, count, folded: !!group.folded, modal: !host && modal, inset: data?.top ?? 0, font: group.font,
+        axis, count, folded: !!group.folded, modal: !host && modal, inset, font: group.font,
         resizable: host && !modal && canResize(member.state.win),
         primary: host && count > 1 && !group.folded && box ? box : null,
         dividers: host && count > 1 ? grid?.dividers ?? [] : [], opening: !!group.opening });
       if (host || !data) continue;
       if (!member.link && !box) continue;
-      const shape = box ? [box.width / data.width, box.height / data.height, data.top / data.height,
+      const insetFraction = member.chrome
+        ? clamp((member.chrome.top * member.chrome.scale - 1) / (data.height * data.scale), 0, .5)
+        : data.top / data.height;
+      const shape = box ? [box.width / data.width, box.height / data.height, insetFraction,
         !modal && group.active === member.id ? 1 : 0, 1, box.left / data.width, box.top / data.height]
-        : [0, 0, data.top / data.height, 0, 0, 0, 0];
+        : [0, 0, insetFraction, 0, 0, 0, 0];
       member.link = attach(group.host.state, member.state, member.link, shape, group.overlays,
         () => embedFailed(member));
     }
@@ -436,11 +440,19 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (!member || !connected(member)) return;
     const group = member.group;
     if (action === 'measure' && member === group.host) {
-      const { width, height, left, top } = value ?? {};
+      const { width, height, left, top, scale = 1 } = value ?? {};
       if ([width, height, left, top].every(Number.isFinite) && width > left && height > top &&
-          left >= 0 && top >= 0 && (width !== group.metrics?.width || height !== group.metrics?.height ||
-            left !== group.metrics?.left || top !== group.metrics?.top)) {
-        group.metrics = { width, height, left, top };
+          left >= 0 && top >= 0 && Number.isFinite(scale) && scale > 0 && scale <= 8 &&
+          (width !== group.metrics?.width || height !== group.metrics?.height ||
+            left !== group.metrics?.left || top !== group.metrics?.top || scale !== group.metrics?.scale)) {
+        group.metrics = { width, height, left, top, scale };
+        publish(group);
+      }
+    } else if (action === 'pane-chrome') {
+      const { top, scale } = value ?? {};
+      if (Number.isFinite(top) && top >= 0 && top <= 240 && Number.isFinite(scale) && scale > 0 && scale <= 8 &&
+          (top !== member.chrome?.top || scale !== member.chrome?.scale)) {
+        member.chrome = { top, scale };
         publish(group);
       }
     } else if (action === 'overlay' && member === group.host) {

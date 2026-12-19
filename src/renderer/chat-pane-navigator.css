@@ -31,6 +31,14 @@ html[data-cpn-pane-font]:not([data-cpn-pane-font="100"]) :is(
     --codex-chat-font-size: calc(var(--codex-chat-font-size-override, 14px) * var(--cpn-pane-font-factor)) !important;
     --codex-chat-code-font-size: calc(var(--codex-chat-code-font-size-override, 12px) * var(--cpn-pane-font-factor)) !important;
 }
+html[data-cpn-compact-composer][data-cpn-pane-kind="codex"] [class*="ComposerLayoutRoot-"] {
+    zoom: var(--cpn-pane-font-factor);
+}
+/* The composer zoom already scales this text, so use its original font token. */
+html[data-cpn-compact-composer][data-cpn-pane-kind="codex"] [class*="ComposerLayoutRoot-"] :is(.text-size-chat, [data-codex-composer]) {
+    --codex-chat-font-size: var(--codex-chat-font-size-override, 14px) !important;
+    --codex-chat-code-font-size: var(--codex-chat-code-font-size-override, 12px) !important;
+}
 [data-local-chat-stage] {
     --chat-gutter: 0px;
     margin-inline-start: var(--chat-gutter) !important;
@@ -794,6 +802,14 @@ main[data-cpn-workspace-primary] {
     min-height: 0 !important;
     max-height: none !important;
     overflow: clip;
+}
+/* The native tab panel's saved width can be wider than the new pane after docking. */
+html[data-cpn-workspace][data-cpn-active-pane] :is(
+    header.shell-header-controls [data-app-shell-focus-area="right-panel"].absolute,
+    aside[data-app-shell-focus-area="right-panel"],
+    aside[data-app-shell-focus-area="right-panel"] > div > div.overflow-hidden > div.absolute
+) {
+    max-inline-size: 100% !important;
 }
 .cpn-workspace-divider {
     position: fixed;

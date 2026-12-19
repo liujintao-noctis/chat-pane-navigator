@@ -207,6 +207,21 @@ test('native divider guide moves across an embedded window while the layout wait
   assert.equal(previews.at(-1), null);
 });
 
+test('each embedded titlebar is clipped according to its own chrome height and display scale', () => {
+  const { controller, state, split, attachments } = fixture();
+  const host = state('host');
+  controller.command(host, 'measure', { width: 1000, height: 800, left: 0, top: 54, scale: 1.6 });
+  const upper = split(host, 'upper', 'right');
+  const lower = split(upper, 'lower', 'bottom');
+  controller.command(upper, 'pane-chrome', { top: 32, scale: 1.25 });
+  controller.command(lower, 'pane-chrome', { top: 44, scale: 1.6 });
+  const shape = pane => [...attachments].find(link => link.child === pane).shape;
+  assert.equal(shape(upper)[2], (32 * 1.25 - 1) / (800 * 1.6));
+  assert.equal(shape(lower)[2], (44 * 1.6 - 1) / (800 * 1.6));
+  controller.command(lower, 'pane-chrome', { top: 28, scale: 1.25 });
+  assert.equal(shape(lower)[2], (28 * 1.25 - 1) / (800 * 1.6));
+});
+
 test('resizing from any outside edge keeps the opposite edge anchored', () => {
   const { controller, state, cursor, sample } = fixture({ globalPointer: true });
   for (const [edge, dx, dy, bounds] of [
