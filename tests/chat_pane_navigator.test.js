@@ -420,6 +420,7 @@ test('codex mode hides the chat directory and keeps only the split bar', async t
   assert.equal(chat.panel(), null);
   assert.equal(chat.stage.hasAttribute('data-local-chat-stage'), false);
   assert.equal(chat.stage.hasAttribute('data-chat-wide'), false);
+  assert.equal(chat.stage.style.getPropertyValue('--cpn-native-rail-height'), '484px');
   const codexTools = chat.document.getElementById('secondary-chat-tools');
   assert.equal(codexTools.getAttribute('data-codex-split'), 'true');
   assert.ok(codexTools.querySelector('#secondary-chat-split'));
@@ -430,6 +431,7 @@ test('codex mode hides the chat directory and keeps only the split bar', async t
   chat.mutate(sidebarList, { type: 'attributes', attributeName: 'data-sidebar-mode' });
   chat.update();
   assert.ok(chat.panel());
+  assert.equal(chat.stage.style.getPropertyValue('--cpn-native-rail-height'), '');
   assert.equal(chat.document.getElementById('secondary-chat-tools').hasAttribute('data-codex-split'), false);
 
   chat.document.documentElement.setAttribute('data-cpn-product-mode', 'codex');

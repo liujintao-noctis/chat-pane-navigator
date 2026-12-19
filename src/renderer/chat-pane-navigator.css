@@ -19,6 +19,9 @@ html:is([data-chat-paired], [data-local-chat-child], [data-cpn-workspace])[data-
     padding-left: 52px !important;
     box-sizing: border-box !important;
 }
+html[data-cpn-pane-kind="codex"] [data-thread-user-message-navigation-rail-list] {
+    max-height: min(70vh, 40rem, var(--cpn-native-rail-height, 70vh)) !important;
+}
 html[data-cpn-pane-font]:not([data-cpn-pane-font="100"]) {
     font-size: var(--cpn-pane-font-size) !important;
 }

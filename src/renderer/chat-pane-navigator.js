@@ -1339,6 +1339,15 @@ class CodexSplitBar {
     const header = rect(this.header);
     if (header.width < 1) return;
     const scroller = candidate('main .thread-scroll-container');
+    const railScope = paneIsCodex ? scroller?.parentElement : null;
+    if (railScope !== this.railScope) {
+      this.railScope?.style.removeProperty('--cpn-native-rail-height');
+      this.railScope = railScope;
+    }
+    if (railScope) {
+      const scrollBounds = rect(scroller);
+      pixels(railScope, '--cpn-native-rail-height', Math.max(24, scrollBounds.height * .78 / boxZoom(scroller, scrollBounds)));
+    }
     const column = scroller?.parentElement ? rect(scroller.parentElement) : header;
     const paneRight = column.width > 0 && column.right > header.left + 120
       ? Math.min(column.right, header.right) : header.right;
@@ -1349,6 +1358,7 @@ class CodexSplitBar {
     clearTimeout(this.toastTimer);
     this.tools.remove();
     this.toast.remove();
+    this.railScope?.style.removeProperty('--cpn-native-rail-height');
     if (this.splitButton === menuOwner) closeMenu();
     this.header?.removeAttribute('data-cpn-header-cramped');
     this.titleArea?.style.removeProperty('--local-chat-toolbar-space');
