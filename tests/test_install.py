@@ -271,3 +271,31 @@ class InstallTests(unittest.TestCase):
                "CODEX_HOME": "/fixture/cli", "CODEX_ELECTRON_USER_DATA_PATH": "/fixture/profile"}
         result = subprocess.check_output(["sh", str(launcher), "codex://example"], env=env, text=True)
         self.assertEqual(["/fixture/cli", "/fixture/profile", "codex://example"], result.splitlines())
+
+    def test_shared_launch_fallback_preserves_only_the_independent_login(self):
+        home, independent = self.root / "home", self.root / "independent"
+        main = home / ".codex"
+        main.mkdir(mode=0o700, parents=True)
+        independent.mkdir(mode=0o700)
+        desktop = independent / "desktop"
+        desktop.mkdir(mode=0o700)
+        codex = independent / "codex"
+        codex.mkdir(mode=0o700)
+        command = self.root / "fixture"
+        command.write_text("#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\" \"${CODEX_SQLITE_HOME-unset}\"\n")
+        command.chmod(0o755)
+        launcher = self.root / "launch"
+        launcher.write_text((ROOT / "src/launch").read_text().replace("/usr/bin/chatgpt", shlex.quote(str(command))))
+        env = {**os.environ,
+               "HOME": str(home), "XDG_SESSION_TYPE": "wayland",
+               "CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT": str(independent),
+               "CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME": str(main), "CODEX_HOME": str(codex),
+               "CODEX_ELECTRON_USER_DATA_PATH": str(desktop), "CODEX_SQLITE_HOME": str(main),
+               "CODEX_APP_SERVER_FORCE_CLI": "1"}
+        result = subprocess.check_output(["sh", str(launcher)], env=env, text=True)
+        self.assertEqual([str(codex), "unset"], result.splitlines())
+        codex.rmdir()
+        codex.symlink_to(main, target_is_directory=True)
+        result = subprocess.run(["sh", str(launcher)], env=env, text=True, capture_output=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual("", result.stdout)

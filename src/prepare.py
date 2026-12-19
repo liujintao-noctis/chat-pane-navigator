@@ -26,11 +26,171 @@ ELECTRON_ENTRIES = (
     (PRELOAD_ENTRY, "electron/preload.cjs"),
     (PLACEMENT_ENTRY, "electron/window-placement.cjs"),
 )
+ACCOUNT_ENTRIES = (
+    ("chat-pane-navigator-account-switcher.cjs", "electron/account-switcher.cjs"),
+    ("account-switcher-runtime.cjs", "electron/account-switcher-runtime.cjs"),
+    ("account-switcher-LICENSE.txt", "electron/account-switcher-LICENSE.txt"),
+)
+HANDOFF_ENTRY = ("chat-pane-navigator-native-handoff.cjs", "electron/native-handoff.cjs")
+QUOTA_ENTRY = ("chat-pane-navigator-quota-source.cjs", "electron/quota-source.cjs")
+QUOTA_TRANSPORT = "app-server-host.js"
+QUOTA_TRANSPORT_DIGEST = "60679b2264959f276887339d7e41ebdc2f7df76d9573a44d726bec0246472ac0"
+HANDOFF_HOST_ASSET = ".vite/build/app-server-host-525-4e1bd219c5848b40.js"
+HANDOFF_HOST_DIGEST = "aaa34c12bb410dae44884ce863d138bdc2d188217f583444172650c833e2bbe9"
+HANDOFF_VIEW_ASSET = "318182.266fcaf111.js"
+HANDOFF_VIEW_DIGEST = "bcefb63edf4fff38f6b0140ba6ebe99b4e7f96a33f1db3e7608cee0a584ceac8"
+HANDOFF_VIEW_PATCH = (
+    (
+        b'"data-app-shell-shared-local-frame":!0,"data-app-shell-active-page":f,children:n',
+        b'"data-app-shell-shared-local-frame":!0,"data-app-shell-active-page":f,'
+        b'"data-cpn-active-topic":c&&u.route.routeKind==="local-thread"&&'
+        b'(u.route.hostId==null||u.route.hostId==="local"||u.route.hostId==="cpn-cli-quota")?'
+        b'u.route.conversationId:void 0,"data-cpn-quota-host":u.route.hostId,children:n',
+    ),
+    (
+        b'{ref:L,className:P,"data-app-shell-active-page":I,children:p}',
+        b'{ref:L,className:P,"data-app-shell-active-page":I,'
+        b'"data-cpn-active-topic":I&&x.route.routeKind==="local-thread"&&'
+        b'(x.route.hostId==null||x.route.hostId==="local"||x.route.hostId==="cpn-cli-quota")?'
+        b'x.route.conversationId:void 0,"data-cpn-quota-host":x.route.hostId,children:p}',
+    ),
+)
+ACCOUNT_MAIN = ".vite/build/early-bootstrap-916-4f4944c883d1272a.js"
+ACCOUNT_MENU = "webview/assets/async/905004.2a305a7244.js"
+ACCOUNT_MAIN_PATCH = (
+    (
+        b'async request(e){let{hostId:t,request:r,retainResponse:i}=e,n=tI.qP(t)?ba.send(r)',
+        b'async request(e){'
+        b'if(e?.request?.method==="cpn/accountMenu"||this.connections.cpnAccountSwitcher?.isBusy()){'
+        b'let reply;try{if(e.request.method!=="cpn/accountMenu")throw Error("Account change in progress");'
+        b'await require("../../chat-pane-navigator-account-switcher.cjs").openAccountMenu('
+        b'this.connections,e.hostId,this.window,e.request.params?.locale);'
+        b'reply={id:e.request.id,result:{}}}catch{'
+        b'reply={id:e.request.id,error:{code:-32000,message:"Account switching is unavailable"}}}'
+        b'return Ek(e,reply)}'
+        b'let{hostId:t,request:r,retainResponse:i}=e,n=tI.qP(t)?ba.send(r)',
+    ),
+    (
+        b'codex_app.enabled=${null!=t}`]}(e)]}}async function eBS(',
+        b'codex_app.enabled=${null!=t}`]}(e),'
+        b'...require("../../chat-pane-navigator-account-switcher.cjs").accountFileOverrides(e.hostConfig)]}}'
+        b'async function eBS(',
+    ),
+    (
+        b'(e,t,r)=>!this.primaryWindows.has(e)||this.pageWindowOwners.has(e)?'
+        b'(e.destroy(),Promise.resolve(null)):this.createNativeWindow({appearance:"primary",show:!1,'
+        b'appServerEvents:this.getAppServerEvents(e.webContents.id)},{previous:e,url:t,blockRenderer:r})',
+        b'(e,t,r)=>require("../../chat-pane-navigator-window-placement.cjs").splitChildren.get(e)?.()??'
+        b'(!this.primaryWindows.has(e)||this.pageWindowOwners.has(e)?'
+        b'(e.destroy(),Promise.resolve(null)):this.createNativeWindow({appearance:"primary",show:!1,'
+        b'appServerEvents:this.getAppServerEvents(e.webContents.id)},{previous:e,url:t,blockRenderer:r}))',
+    ),
+    (
+        b'q();let a=t.previous;if(null!=s&&a.isVisible())',
+        b'q();let a=t.previous;if(process.platform==="linux"){'
+        b'require("../../chat-pane-navigator-window-placement.cjs").showAccountReplacement(a,F);return F}'
+        b'if(null!=s&&a.isVisible())',
+    ),
+)
+ACCOUNT_MENU_PATCH = (
+    (
+        b'aAou(e,t,n){n.d(t,{ProfileDropdownItems:()=>nw});',
+        b'aAou(e,t,n){'
+        b'function cpnAccountRow(close,intl){return(0,a.jsx)(R.t,{onClick:()=>{close();'
+        b'let server=ef.appServices?.appServer;Promise.resolve(server?.request({hostId:"local",request:{'
+        b'id:"cpn-account-menu-"+Date.now(),method:"cpn/accountMenu",params:{locale:intl.locale}}}))'
+        b'.then(reply=>reply?.[Symbol.dispose]?.()).catch(()=>{})},'
+        + 'children:intl.locale?.startsWith("zh")?"切换账户…":"Switch account…"});}'.encode()
+        + b'function cpnAccountItems(items,close,intl){return(0,a.jsxs)(a.Fragment,'
+        b'{children:[items,cpnAccountRow(close,intl)]})}'
+        b'n.d(t,{ProfileDropdownItems:()=>nw});',
+    ),
+    (
+        b'embeddedMenu:ad,accountIcon:m,accountSwitcher:aj,additionalItems:l,analyticsItem:aL',
+        b'embeddedMenu:ad,accountIcon:m,accountSwitcher:aj,additionalItems:cpnAccountItems(l,tI,nq),analyticsItem:aL',
+    ),
+    (
+        b'td=(0,a.jsxs)(a.Fragment,{children:[ti,tc,tu]})',
+        b'td=(0,a.jsxs)(a.Fragment,{children:[ti,tc,tu,cpnAccountRow(tI,nq)]})',
+    ),
+)
+QUOTA_MAIN_PATCH = (
+    (
+        b'async request(e){if(e?.request?.method==="cpn/accountMenu"',
+        b'async request(e){if(e?.request?.method==="cpn/quotaMenu"){'
+        b'let quota=require("../../chat-pane-navigator-quota-source.cjs");'
+        b'let handoff=require("../../chat-pane-navigator-native-handoff.cjs");'
+        b'await quota.switchThread(this.connections,e.request.params??{},this.window,handoff);'
+        b'return Ek(e,{id:e.request.id,result:{}})}'
+        b'if(e?.request?.method==="cpn/accountMenu"',
+    ),
+    (
+        b'transformOutgoingMessage:e=>{if("method"in e&&"account/rateLimitResetCredit/consume"===e.method',
+        b'transformOutgoingMessage:r=>{if(!require("../../chat-pane-navigator-quota-source.cjs")'
+        b'.matchesTurnSource(e,r))throw new tT.l("This conversation uses another Codex usage source.");'
+        b'if("method"in r&&"account/rateLimitResetCredit/consume"===r.method',
+    ),
+    (
+        b'return d?.(e)??e},observeMcpMessage:',
+        b'return d?.(r)??r},observeMcpMessage:',
+    ),
+    (
+        b'getHostConfigForHostId(e){if("local"===e)return yV.a;',
+        b'getHostConfigForHostId(e){if(e==="cpn-cli-quota"){'
+        b'let client=this.appServerConnectionRegistry.getMaybeConnection(e);'
+        b'return client?.hostConfig??{...yV.a,id:e,display_name:"Main CLI"}}'
+        b'if("local"===e)return yV.a;',
+    ),
+    (
+        b'createAppServerWindow(e,t){return new bE(e,',
+        b'createAppServerWindow(e,t){let registry=this.appServerConnectionRegistry;'
+        b'require("../../chat-pane-navigator-native-handoff.cjs").bindConnection(registry);'
+        b'require("../../chat-pane-navigator-quota-source.cjs").bindQuotaHost(registry,{ensureCli:async()=>{'
+        b'let id="cpn-cli-quota",client=registry.getMaybeConnection(id);'
+        b'if(client?.getConnectionState()==="connected"&&this.hostAppServerManagers.getCurrent(id))return client;'
+        b'if(!client){'
+        b'client=this.createAppServerConnection(id,{...yV.a,id,display_name:"Main CLI"});'
+        b'this.executionHostRegistry.add(id,client);registry.addConnection(id,client);'
+        b'for(let[id,view]of this.registeredWindows)if("none"!==this.options.windowManager.getAppServerEvents(id))'
+        b'client.registerWebviewWindow(view)}'
+        b'await client.connect();for(let retry=0;retry<20;retry++){await this.hostAppServerManagers.refresh();'
+        b'if(this.hostAppServerManagers.getCurrent(id))return client;await new Promise(resolve=>setTimeout(resolve,200))}'
+        b'throw Error("CLI conversation manager unavailable")},navigate:(wc,id,hostId)=>'
+        b'this.options.windowManager.sendMessageToWebContents(wc,dl("navigate",'
+        b'{path:id==null?"/":tI.cb(id)+(hostId==="local"?"":"?hostId="+hostId)}))});return new bE(e,',
+    ),
+)
+QUOTA_MENU_PATCH = (
+    (
+        b'function cpnAccountItems(items,close,intl)',
+        b'function cpnQuotaRow(close,intl){'
+        b'let candidates=[...document.querySelectorAll("[data-cpn-active-topic]")];'
+        b'let ids=new Set(candidates.map(el=>el.dataset.cpnActiveTopic));'
+        b'if(ids.size!==1||!document.querySelector("meta[name=cpn-native-handoff]"))return null;'
+        b'let el=candidates[0];return(0,a.jsx)(R.t,{onClick:()=>{close();'
+        b'let params={threadId:el.dataset.cpnActiveTopic,hostId:el.dataset.cpnQuotaHost??"local",locale:intl.locale};'
+        b'Promise.resolve(ef.appServices?.appServer?.request({hostId:"local",request:{'
+        b'id:"cpn-quota-menu-"+Date.now(),method:"cpn/quotaMenu",params}}))'
+        b'.then(reply=>reply?.[Symbol.dispose]?.()).catch(()=>{})},'
+        + 'children:intl.locale?.startsWith("zh")?"Codex 额度来源…":"Codex usage source…"});}'.encode()
+        + b'function cpnAccountItems(items,close,intl)',
+    ),
+    (
+        b'{children:[items,cpnAccountRow(close,intl)]}',
+        b'{children:[items,cpnQuotaRow(close,intl),cpnAccountRow(close,intl)]}',
+    ),
+    (
+        b'{children:[ti,tc,tu,cpnAccountRow(tI,nq)]}',
+        b'{children:[ti,tc,tu,cpnQuotaRow(tI,nq),cpnAccountRow(tI,nq)]}',
+    ),
+)
 RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "directory-list.js",
     "directory-appearance.js", "scroll-intent.js",
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
+    "quota-usage.js",
+    "slash-commands.js",
     "code-visibility.js", "portal-zoom.js", "reading-anchor.js", "carousel-edges.js",
 )
 ARCHIVES = ("app.asar", "webview.asar")
@@ -333,7 +493,300 @@ def inject_html(page, include, name):
     return page[:offset] + include + page[offset:]
 
 
-def build(source, destination, archive, assets):
+def account_patches(system_resources, *, handoff=False):
+    # The two changes are coupled to the same verified desktop build.
+    specifications = (
+        ("app.asar", ACCOUNT_MAIN, "d3ff51426f8aa4e410a840a2ce9b436bbc24827c92edaa0316ee59e471139f74",
+         ACCOUNT_MAIN_PATCH),
+        ("webview.asar", ACCOUNT_MENU, "b75ae1c6ed665bed24b5ffdcb0177a380337e8338333027bfe9ce93decc9b84e",
+         ACCOUNT_MENU_PATCH),
+    )
+    patches = {}
+    for archive, name, digest, replacements in specifications:
+        with (system_resources / archive).open("rb") as source:
+            entry, start = read_header(source)
+            size = source.seek(0, os.SEEK_END) - start
+            for part in name.split("/"):
+                entry = directory_files(entry).get(part)
+                if entry is None:
+                    return {}
+            data = read_entry(source, start, size, entry)
+        if sha256(data).hexdigest() != digest or any(data.count(old) != 1 for old, _ in replacements):
+            return {}
+        for old, new in replacements:
+            data = data.replace(old, new, 1)
+        if handoff:
+            for old, new in QUOTA_MAIN_PATCH if archive == "app.asar" else QUOTA_MENU_PATCH:
+                if data.count(old) != 1:
+                    raise ArchiveError("当前客户端版本无法接入 Codex 额度来源切换。")
+                data = data.replace(old, new, 1)
+        patches[archive] = (name, data)
+    return patches
+
+
+def add_handoff_view_markers(data):
+    if any(data.count(old) != 1 for old, _ in HANDOFF_VIEW_PATCH):
+        raise ArchiveError("当前客户端版本无法识别正在打开的话题。")
+    for old, new in HANDOFF_VIEW_PATCH:
+        data = data.replace(old, new, 1)
+    return data
+
+
+def mark_released_topics(data, project, status):
+    old = b"delete e.passiveTurnId,e.threadRuntimeStatus=" + status + b"});"
+    replacement = (
+        old[:-3] + b';if("notLoaded"===' + status + b'.type&&e.cwd===' + project
+        + b')e.resumeState="needs_resume"});'
+    )
+    if data.count(old) != 1:
+        raise ArchiveError("当前客户端版本无法重新打开已交还的话题。")
+    return data.replace(old, replacement, 1)
+
+
+def quota_transport_patch(data):
+    old = b'async connect(e){let t="local"===this.options.hostConfig.kind?'
+    new = (
+        b'async connect(e){if(this.options.hostConfig.id==="cpn-cli-quota"){'
+        b'this.kind="websocket";return require("../../chat-pane-navigator-quota-source.cjs").connectCli('
+        b'this.options.hostConfig,options=>new w.b(options),b.l)}'
+        b'let t="local"===this.options.hostConfig.kind?'
+    )
+    local = b'return this.kind="stdio",new G({...r,args:[...r.args,...i??[]]},this.ioStatsTracker,e)'
+    guarded = (
+        b'this.kind="stdio";let connection=new G({...r,args:[...r.args,...i??[]]},this.ioStatsTracker,e);'
+        b'return this.options.hostConfig.id==="local"?'
+        b'require("../../chat-pane-navigator-quota-source.cjs").guardLocal(connection,b.l):connection'
+    )
+    if sha256(data).hexdigest() != QUOTA_TRANSPORT_DIGEST or data.count(old) != 1 or data.count(local) != 1:
+        raise ArchiveError("当前客户端版本无法连接主 CLI 的 Unix 套接字。")
+    return data.replace(old, new, 1).replace(local, guarded, 1)
+
+
+def register_cli_quota_view(data):
+    old = b'function K(e){let t=S.appServices.appServerManagers;if(null==t)'
+    new = (
+        b'function K(e){let t=S.appServices.appServerManagers;'
+        b'if(document.querySelector("meta[name=cpn-native-handoff]")){'
+        b'let keepCli=()=>e.watch(({get})=>{if(!get(f.D).includes("cpn-cli-quota"))'
+        b'queueMicrotask(()=>e.set(f.D,ids=>ids.includes("cpn-cli-quota")?ids:[...ids,"cpn-cli-quota"]))});'
+        b'if(window.cpnQuotaSource?.hasCliPreference())keepCli();else '
+        b'window.addEventListener("cpn-cli-quota-visible",keepCli,{once:true})}'
+        b'if(null==t)'
+    )
+    if data.count(old) != 1:
+        raise ArchiveError("当前目录无法登记 CLI 会话视图。")
+    data = data.replace(old, new, 1)
+    old = b'if(n===H.f||s.qP(n))return{hostId:n,status:"recovering"};'
+    new = b'if(n===H.f||s.qP(n)||n==="cpn-cli-quota")return{hostId:n,status:"recovering"};'
+    if data.count(old) != 1:
+        raise ArchiveError("当前客户端无法识别已保存的额度来源。")
+    return data.replace(old, new, 1)
+
+
+def restore_quota_route(data):
+    old = b'let i=new URLSearchParams(n),r=N(i),o=null==l?i.get("hostId"):a.nV;'
+    new = (
+        b'let i=new URLSearchParams(n),o=null==l?i.get("hostId"):a.nV;'
+        b'if(null==l&&(o==null||o==="local"||o==="cpn-cli-quota")){'
+        b'let preferred=window.cpnQuotaSource?.hostFor(a.uL(_));if(preferred!=null){'
+        b'o=preferred;if(o==="local")i.delete("hostId");else i.set("hostId",o);'
+        b'let query=i.toString();n=query?"?"+query:""}}let r=N(i);'
+    )
+    if data.count(old) != 1:
+        raise ArchiveError("当前客户端无法恢复会话的额度来源。")
+    return data.replace(old, new, 1)
+
+
+def apply_quota_patch(data, changes, component):
+    for old, new in changes:
+        if data.count(old) != 1:
+            raise ArchiveError(f"当前客户端无法适配 {component} 的额度来源。")
+        data = data.replace(old, new, 1)
+    return data
+
+
+def label_quota_title(data):
+    changes = (
+        (
+            b'n.d(t,{},{Y:function(e){let t,n=(0,l.c)(3),{children:r}=e,i=s.y(u.E);',
+            b'var cpnTitleThreadStore=n("Biv6");'
+            b'n.d(t,{},{Y:function(e){let t,n=(0,l.c)(3),{children:r}=e,i=s.y(u.E);',
+        ),
+        (
+            b'M=(0,l.c)(48),{title:C,project:k,hasMenu:S,localThreadId:N,',
+            b'M=(0,l.c)(51),{title:C,project:k,hasMenu:S,localThreadId:N,',
+        ), (
+            b'let U=B??void 0;return M[6]!==z',
+            b'let U=B??void 0,cpnThreadHost=s._(cpnTitleThreadStore.n9,N),'
+            b'cpnHost=window.cpnQuotaSource&&null!=N?(window.cpnQuotaSource.hostFor(N)??cpnThreadHost):null,'
+            b'cpnQuotaHost=cpnHost==="local"||cpnHost==="cpn-cli-quota"?cpnHost:null;'
+            b'return M[48]!==cpnQuotaHost||M[6]!==z',
+        ), (
+            b'M[26]!==k?(b=null!=N?',
+            b'M[26]!==k||M[49]!==cpnQuotaHost?(b=cpnQuotaHost==="cpn-cli-quota"?null:null!=N?',
+        ), (
+            b'M[26]=k,M[27]=b):b=M[27],x=G&&',
+            b'M[26]=k,M[27]=b,M[49]=cpnQuotaHost):b=M[27],x=G&&',
+        ), (
+            b'M[18]=x,M[19]=y):(g=M[15]',
+            b'M[18]=x,M[19]=y,M[48]=cpnQuotaHost):(g=M[15]',
+        ), (
+            b'M[46]!==v?(I=(0,a.jsxs)("div",{className:g,children:[p,b,x,v,j,T,w]}),M[39]=j,',
+            b'M[46]!==v||M[50]!==cpnQuotaHost?(I=(0,a.jsxs)("div",{className:g,children:[p,b,x,v,j,'
+            b'cpnQuotaHost&&(0,a.jsx)("span",{"data-cpn-quota-label":cpnQuotaHost,'
+            b'className:"mx-1.5 shrink-0 rounded-md border border-token-border px-1.5 text-xs text-secondary",'
+            + 'children:document.documentElement.lang.startsWith("zh")?(cpnQuotaHost==="cpn-cli-quota"?"主 CLI 额度":"独立账号额度")'.encode()
+            + b':(cpnQuotaHost==="cpn-cli-quota"?"Main CLI usage":"Desktop usage")}),T,w]}),'
+            b'M[50]=cpnQuotaHost,M[39]=j,',
+        ),
+    )
+    return apply_quota_patch(data, changes, "会话标题")
+
+
+def label_alternate_quota_title(data):
+    changes = (
+        (
+            b'n.d(t,{},{Y:function(e){let t,n=(0,l.c)(3),{children:a}=e,i=o.y(c.E);',
+            b'var cpnTitleThreadStore=n("Biv6");'
+            b'n.d(t,{},{Y:function(e){let t,n=(0,l.c)(3),{children:a}=e,i=o.y(c.E);',
+        ),
+        (
+            b'C=(0,l.c)(48),{title:j,project:P,hasMenu:R,localThreadId:S,',
+            b'C=(0,l.c)(51),{title:j,project:P,hasMenu:R,localThreadId:S,',
+        ), (
+            b'let L=B??void 0;return C[6]!==q',
+            b'let L=B??void 0,cpnThreadHost=o._(cpnTitleThreadStore.n9,S),'
+            b'cpnHost=window.cpnQuotaSource&&null!=S?(window.cpnQuotaSource.hostFor(S)??cpnThreadHost):null,'
+            b'cpnQuotaHost=cpnHost==="local"||cpnHost==="cpn-cli-quota"?cpnHost:null;'
+            b'return C[48]!==cpnQuotaHost||C[6]!==q',
+        ), (
+            b'C[26]!==P?(v=null!=S?',
+            b'C[26]!==P||C[49]!==cpnQuotaHost?(v=cpnQuotaHost==="cpn-cli-quota"?null:null!=S?',
+        ), (
+            b'C[26]=P,C[27]=v):v=C[27],b=F&&',
+            b'C[26]=P,C[27]=v,C[49]=cpnQuotaHost):v=C[27],b=F&&',
+        ), (
+            b'C[18]=b,C[19]=I):(g=C[15]',
+            b'C[18]=b,C[19]=I,C[48]=cpnQuotaHost):(g=C[15]',
+        ), (
+            b'C[46]!==y?(k=(0,r.jsxs)("div",{className:g,children:[m,v,b,y,w,x,T]}),C[39]=w,',
+            b'C[46]!==y||C[50]!==cpnQuotaHost?(k=(0,r.jsxs)("div",{className:g,children:[m,v,b,y,w,'
+            b'cpnQuotaHost&&(0,r.jsx)("span",{"data-cpn-quota-label":cpnQuotaHost,'
+            b'className:"mx-1.5 shrink-0 rounded-md border border-token-border px-1.5 text-xs text-secondary",'
+            + 'children:document.documentElement.lang.startsWith("zh")?(cpnQuotaHost==="cpn-cli-quota"?"主 CLI 额度":"独立账号额度")'.encode()
+            + b':(cpnQuotaHost==="cpn-cli-quota"?"Main CLI usage":"Desktop usage")}),x,T]}),C[50]=cpnQuotaHost,C[39]=w,',
+        ),
+    )
+    return apply_quota_patch(data, changes, "应用标题栏")
+
+
+def use_composer_quota(data):
+    changes = (
+        (
+            b'function ct(e){let t,n,l,r,i,s,d,c=(0,a.c)(23),',
+            b'let cpnCliUsage=L.O(D.u,({hostId,threadId})=>({'
+            b'queryKey:["cpn-cli-composer-usage",hostId,threadId],'
+            b'enabled:hostId==="cpn-cli-quota"&&null!=threadId&&!!window.cpnQuotaSource,'
+            b'staleTime:15000,retry:1,retryDelay:300,refetchOnWindowFocus:true,refetchInterval:60000,'
+            b'queryFn:async()=>{let status=await window.cpnQuotaSource.readCliUsage(threadId);'
+            b'if(!status)throw Error("CLI usage is not available");return composerQuotaFromCli(status)}}));'
+            b'function ct(e){let t,n,l,r,i,s,d,c=(0,a.c)(24),',
+        ),
+        (
+            b'{conversationId:u,threadId:m,onClose:p}=e,h=L.y(tc.Q)??null,{activeMode:g}=dJ.c(u),'
+            b'f=g?.settings.model??null,v=L._(C.u,u),b=L._(C.L1,u)??m;',
+            b'{conversationId:u,threadId:m,onClose:p}=e,'
+            b'v=L._(C.n9,u),localUsage=L.y(tc.Q)??null,'
+            b'cliUsage=L._(cpnCliUsage,{hostId:v,threadId:u})?.data??null,'
+            b'h=v==="cpn-cli-quota"?cliUsage:localUsage,{activeMode:g}=dJ.c(u),'
+            b'f=g?.settings.model??null,b=L._(C.L1,u)??m;',
+        ),
+        (
+            b'c[20]!==b||c[21]!==s?(d=(0,o.jsx)(d7,{sessionId:b,threadIds:s,contextUsage:y,rateLimitRows:l,alertData:I,onClose:p}),c[16]=I,',
+            b'c[20]!==b||c[21]!==s||c[23]!==v?(d=(0,o.jsx)(d7,{sessionId:b,threadIds:s,contextUsage:y,'
+            b'rateLimitRows:l,alertData:I,onClose:p,quotaHost:v}),c[23]=v,c[16]=I,',
+        ),
+        (
+            b'contextUsage:f,rateLimitRows:v,alertData:b,onClose:w}=e,x=h.A(),y=[],I=(e,t)=>{y.push({key:`${y.length}-line`,label:e,value:t})},',
+            b'contextUsage:f,rateLimitRows:v,alertData:b,onClose:w,quotaHost}=e,x=h.A(),y=[],I=(e,t)=>{y.push({key:`${y.length}-line`,label:e,value:t})};'
+            b'if(window.cpnQuotaSource&&(quotaHost==="local"||quotaHost==="cpn-cli-quota")){'
+            + 'let zh=x.locale.startsWith("zh");I(zh?"额度来源":"Usage source",quotaHost==="cpn-cli-quota"?(zh?"主 CLI 账号":"Main CLI account"):(zh?"独立桌面账号":"Independent desktop account"))}'.encode()
+            + b'let ',
+        ),
+        (
+            b'gap-x-4 gap-y-1 @sm:grid-cols-[max-content_minmax(0,1fr)]",children:E}',
+            b'gap-x-4 gap-y-1 @sm:grid-cols-[max-content_minmax(0,1fr)]","data-cpn-status-source":quotaHost,children:E}',
+        ),
+        (
+            b'{hostId:u,selectedModel:m}=e,p=void 0===u?"local":u,',
+            b'{hostId:u,selectedModel:m,threadId:quotaThreadId}=e,p=void 0===u?"local":u,',
+        ),
+        (
+            b'I=L.y(tc.Q),C=L.y(oY.U),',
+            b'localUsage=L.y(tc.Q),cliUsage=L._(cpnCliUsage,{hostId:p,threadId:quotaThreadId})?.data??null,'
+            b'I=p==="cpn-cli-quota"?cliUsage:localUsage,C=L.y(oY.U),',
+        ),
+        (
+            b'S=g??null,M=L._(o$.U,S),',
+            b'S=p==="cpn-cli-quota"?null:g??null,M=L._(o$.U,S),',
+        ),
+        (
+            b'}({hostId:T.hostId,selectedModel:N}),H=',
+            b'}({hostId:T.hostId,selectedModel:N,threadId:T.conversationId}),H=',
+        ),
+    )
+    return (
+        b'import { composerQuotaFromCli } from "../chat-pane-navigator/quota-usage.js";\n'
+        + apply_quota_patch(data, changes, "Codex 输入区")
+    )
+
+
+def route_slash_commands(data):
+    old = b'M=o.l(I.P,(e,{get:t})=>e.derived$(null,()=>v(t(m),t(p)?.commands??[],t(A))))'
+    new = (
+        b'M=o.l(I.P,(e,{get:t,scope})=>e.derived$(null,()=>{'
+        b'let commands=v(t(m),t(p)?.commands??[],t(A));if(!window.cpnQuotaSource)return commands;'
+        b'let thread=scope?.value?.conversationId;'
+        b'let host=window.cpnQuotaSource.hostFor(thread)??t(i("Biv6").n9,thread);'
+        b'return commandsForQuotaSource(commands,host,document.documentElement.lang)}))'
+    )
+    return (
+        b'import { commandsForQuotaSource } from "../chat-pane-navigator/slash-commands.js";\n'
+        + apply_quota_patch(data, ((old, new),), "Codex 斜杠命令")
+    )
+
+
+def gate_desktop_artifact_commands(data, alternate=False):
+    if alternate:
+        changes = (
+            (
+                b'var M=a("Sd8U"),A=a("v2mk"),S=a("By8V");function j(e)',
+                b'var M=a("Sd8U"),A=a("v2mk"),S=a("By8V"),cpnThreads=a("Biv6");function j(e)',
+            ),
+            (
+                b'let Q=a,Z=r.y(W&&!Q&&("/"===V||W.dialogOpen)?C:null),',
+                b'let Q=a,cpnThread=D.value.conversationId,cpnNativeHost=r._(cpnThreads.n9,cpnThread),'
+                b'cpnHost=window.cpnQuotaSource?.hostFor(cpnThread)??cpnNativeHost,'
+                b'Z=r.y(cpnHost!=="cpn-cli-quota"&&W&&!Q&&("/"===V||W.dialogOpen)?C:null),',
+            ),
+        )
+    else:
+        changes = (
+            (
+                b'var I=n("Sd8U"),T=n("v2mk"),_=n("By8V");function A(e)',
+                b'var I=n("Sd8U"),T=n("v2mk"),_=n("By8V"),cpnThreads=n("Biv6");function A(e)',
+            ),
+            (
+                b'let J=n,Y=i.y(W&&!J&&("/"===K||W.dialogOpen)?S:null),',
+                b'let J=n,cpnThread=B.value.conversationId,cpnNativeHost=i._(cpnThreads.n9,cpnThread),'
+                b'cpnHost=window.cpnQuotaSource?.hostFor(cpnThread)??cpnNativeHost,'
+                b'Y=i.y(cpnHost!=="cpn-cli-quota"&&W&&!J&&("/"===K||W.dialogOpen)?S:null),',
+            ),
+        )
+    return apply_quota_patch(data, changes, "斜杠菜单的桌面创作命令")
+
+
+def build(source, destination, archive, assets, account_patch=None):
     """Append only the project files and preserve the original packed data."""
     tree, start = read_header(source)
     size = source.seek(0, os.SEEK_END) - start
@@ -364,6 +817,14 @@ def build(source, destination, archive, assets):
         additions.append(data)
 
     root = directory_files(tree)
+    shared_project = assets.get("handoff-project")
+    if account_patch is not None:
+        filename, data = account_patch
+        *parents, name = filename.split("/")
+        target = root
+        for parent in parents:
+            target = directory_files(target[parent])
+        register(target, name, data)
     if archive == "app.asar":
         package = json.loads(read_entry(source, start, size, root.get("package.json")))
         if not isinstance(package, dict) or package.get("main") != BOOTSTRAP or package.get("type") == "module":
@@ -372,7 +833,18 @@ def build(source, destination, archive, assets):
         for part in BOOTSTRAP.split("/"):
             parent = directory_files(parent).get(part)
         read_entry(source, start, size, parent)
-        for name, path in ELECTRON_ENTRIES:
+        entries = (*ELECTRON_ENTRIES, *ACCOUNT_ENTRIES) if account_patch else ELECTRON_ENTRIES
+        if shared_project:
+            entries = (*entries, HANDOFF_ENTRY, QUOTA_ENTRY)
+            vite, build_dir, name = HANDOFF_HOST_ASSET.split("/")
+            modules = directory_files(directory_files(root[vite])[build_dir])
+            data = read_entry(source, start, size, modules.get(name))
+            if sha256(data).hexdigest() != HANDOFF_HOST_DIGEST:
+                raise ArchiveError("桌面后端版本无法更新会话打开状态。")
+            register(modules, name, mark_released_topics(data, shared_project, b"a"))
+            transport = read_entry(source, start, size, modules.get(QUOTA_TRANSPORT))
+            register(modules, QUOTA_TRANSPORT, quota_transport_patch(transport))
+        for name, path in entries:
             if name in root:
                 raise ArchiveError(f"ASAR member already exists: {name}")
             register(root, name, assets[path])
@@ -396,6 +868,28 @@ def build(source, destination, archive, assets):
                 return b""
             data = read_entry(source, start, size, entry)
             return data if sha256(data).hexdigest() == digest else b""
+
+        if shared_project:
+            view = recognized_module(HANDOFF_VIEW_ASSET, HANDOFF_VIEW_DIGEST)
+            register(modules, HANDOFF_VIEW_ASSET, add_handoff_view_markers(view))
+            title_asset = "619901.a67f4a78c8.js"
+            title = recognized_module(title_asset, "0e6c198f2ce088e190eec4b0ced9d8c13c013cb9739a993b7909a120d1e50618")
+            register(modules, title_asset, label_quota_title(title))
+            alternate = "964296.30c8f74679.js"
+            title = recognized_module(alternate, "7bf306d9b6d882b4c47b07f8cab7210efc43888b776ab62f0a5e19dcdad7b4a5")
+            register(modules, alternate, label_alternate_quota_title(title))
+            composer_asset = "76875.aac7dad38d.js"
+            composer = recognized_module(composer_asset, "940333eef346052486b35ae0eba9dbbccc28368dc761becbebe343eedf8b9f73")
+            register(modules, composer_asset, use_composer_quota(composer))
+            slash_asset = "737421.5886e8b197.js"
+            slash = recognized_module(slash_asset, "9bf5c50e14b1d8830b02f1e39b6893bba576281e1fce45b24a7812e35fcd6667")
+            register(modules, slash_asset, route_slash_commands(slash))
+            artifacts = (
+                ("508658.3b4ca91837.js", "baf20da9ecfdbf6b41a6406a9ac29bc5436ec34378f12575e5e45b65f8eef2fe", False),
+                ("914003.8ddcffb6a8.js", "1975fb15093c38ce87dbfa0cdde292f57facff1221c5c021c627270501a8d689", True),
+            )
+            for name, digest, alternate in artifacts:
+                register(modules, name, gate_desktop_artifact_commands(recognized_module(name, digest), alternate))
 
         # This packaged editor reads fonts.ready synchronously in every constructor.
         editor = recognized_module(CODEMIRROR_ASSET, CODEMIRROR_DIGEST)
@@ -519,6 +1013,8 @@ def build(source, destination, archive, assets):
         # Keep the live style declaration for the later animation transitions.
         if popover.count(MENU_PRESENCE_REF) == 1:
             updated_popover = updated_popover.replace(MENU_PRESENCE_REF, MENU_PRESENCE_INIT, 1)
+        if shared_project:
+            updated_popover = register_cli_quota_view(mark_released_topics(updated_popover, shared_project, b"s"))
         if updated_popover != popover:
             register(modules, POPOVER_SIZE_ASSET, updated_popover)
 
@@ -526,10 +1022,14 @@ def build(source, destination, archive, assets):
         # shell. Its context menu still traps focus and intercepts outside
         # scrolling. It does not need to install a body scrollbar stylesheet.
         sidebar_menu = recognized_module(SIDEBAR_MENU_ASSET, SIDEBAR_MENU_DIGEST)
+        updated_sidebar = sidebar_menu
         if all(sidebar_menu.count(marker) == 1 for marker, _ in SIDEBAR_MENU_PATCH):
             for marker, replacement in SIDEBAR_MENU_PATCH:
-                sidebar_menu = sidebar_menu.replace(marker, replacement, 1)
-            register(modules, SIDEBAR_MENU_ASSET, sidebar_menu)
+                updated_sidebar = updated_sidebar.replace(marker, replacement, 1)
+        if shared_project:
+            updated_sidebar = restore_quota_route(updated_sidebar)
+        if updated_sidebar != sidebar_menu:
+            register(modules, SIDEBAR_MENU_ASSET, updated_sidebar)
 
         responsive = recognized_module(DIL_RESPONSIVE_ASSET, DIL_RESPONSIVE_DIGEST)
         original_responsive = responsive
@@ -589,7 +1089,8 @@ def build(source, destination, archive, assets):
 
         base = f"/assets/{RENDERER_DIR}"
         include = (
-            f'<link rel="stylesheet" href="{base}/chat-pane-navigator.css">'
+            ('<meta name="cpn-native-handoff" content="1">' if shared_project else '')
+            + f'<link rel="stylesheet" href="{base}/chat-pane-navigator.css">'
             f'<script type="module" src="{base}/chat-pane-navigator.js"></script>'
         ).encode()
         for name in ("index.html", "detached-window.html"):
@@ -760,8 +1261,11 @@ def check_resources(system_resources, installed):
         raise ArchiveError("ChatGPT resources changed during preparation")
 
 
-def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURCE):
+def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURCE, *,
+            account_switching=False, handoff_project=None):
     """Build both overlays in a temporary directory and publish them together."""
+    if handoff_project and not account_switching:
+        raise ArchiveError("共用会话需要独立账号启动入口。")
     if cache_root is None:
         xdg_cache = Path(os.environ.get("XDG_CACHE_HOME", ""))
         cache_root = (xdg_cache if xdg_cache.is_absolute() else Path.home() / ".cache") / RENDERER_DIR
@@ -770,7 +1274,16 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
     source_dir = Path(source_dir)
     asset_paths = [path for _, path in ELECTRON_ENTRIES]
     asset_paths.extend(f"renderer/{name}" for name in RENDERER_FILES)
+    if account_switching:
+        asset_paths.extend(path for _, path in ACCOUNT_ENTRIES)
     assets = {name: (source_dir / name).read_bytes() for name in asset_paths}
+    if handoff_project:
+        assets[HANDOFF_ENTRY[1]] = (source_dir / HANDOFF_ENTRY[1]).read_bytes()
+        assets[QUOTA_ENTRY[1]] = (source_dir / QUOTA_ENTRY[1]).read_bytes()
+        project = Path(handoff_project).resolve(strict=True)
+        if not project.is_dir():
+            raise ArchiveError("共用会话工作区必须是目录。")
+        assets["handoff-project"] = json.dumps(str(project)).encode()
     helpers = {name: (source_dir / name).read_bytes() for name in NATIVE_HELPERS}
     version = sha256(Path(__file__).read_bytes())
     for name, data in sorted((assets | helpers).items()):
@@ -794,6 +1307,11 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
         if valid_cache(target):
             check_resources(system_resources, installed)
             return target
+        account_changes = account_patches(system_resources, handoff=bool(handoff_project)) if account_switching else {}
+        if handoff_project and not account_changes:
+            raise ArchiveError("当前客户端版本无法接入原会话。")
+        if account_switching and not account_changes:
+            print("Chat Pane Navigator: 此客户端版本暂未适配账号切换。", file=sys.stderr)
         with tempfile.TemporaryDirectory(dir=cache_root, prefix=".build-") as temp:
             staging = Path(temp) / "resources"
             staging.mkdir(mode=0o700)
@@ -802,7 +1320,7 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
                 with (system_resources / archive).open("rb") as source, output.open("wb") as dest:
                     if resource_identity(os.fstat(source.fileno())) != installed[archive]:
                         raise ArchiveError("ChatGPT resources changed during preparation")
-                    build(source, dest, archive, assets)
+                    build(source, dest, archive, assets, account_changes.get(archive))
                     dest.flush()
                     os.fchmod(dest.fileno(), 0o600)
                     os.fsync(dest.fileno())
@@ -832,7 +1350,10 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
 
 def main():
     try:
-        print(prepare())
+        project = (os.environ.get("CHAT_PANE_NAVIGATOR_CLI_PROJECT")
+                   if os.environ.get("CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME") else None)
+        print(prepare(account_switching=bool(os.environ.get("CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT")),
+                      handoff_project=project))
     except (OSError, KeyError, TypeError, ValueError) as error:
         print(f"Chat Pane Navigator: {error}", file=sys.stderr)
         return 1

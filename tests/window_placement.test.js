@@ -6,8 +6,37 @@ import { join } from 'node:path';
 import test from 'node:test';
 import placement from '../src/electron/window-placement.cjs';
 
-const { restoreBounds, rememberPrimary } = placement;
+const { restoreBounds, rememberPrimary, showAccountReplacement } = placement;
 const area = { x: 20, y: 30, width: 1400, height: 950 };
+
+test('changing accounts retires the previous window before mapping its replacement', () => {
+  for (const [state, after] of [
+    [{ focused: true }, ['show', 'focus']],
+    [{ fullscreen: true }, ['showInactive', 'fullscreen']],
+    [{ minimized: true }, ['minimize']],
+    [{ visible: false }, []],
+  ]) {
+    const events = [];
+    const record = type => () => events.push(type);
+    const previous = {
+      isVisible: () => state.visible ?? true,
+      isFocused: () => state.focused ?? false,
+      isMinimized: () => state.minimized ?? false,
+      isFullScreen: () => state.fullscreen ?? false,
+      hide: record('hide old'),
+      destroy: record('destroy old'),
+    };
+    const replacement = {
+      show: record('show'),
+      focus: record('focus'),
+      showInactive: record('showInactive'),
+      minimize: record('minimize'),
+      setFullScreen: record('fullscreen'),
+    };
+    showAccountReplacement(previous, replacement);
+    assert.deepEqual(events, ['hide old', 'destroy old', ...after]);
+  }
+});
 
 test('restore keeps the main window on the connected display', () => {
   assert.deepEqual(restoreBounds({ x: 1600, y: -100, width: 1000, height: 800 }, area),

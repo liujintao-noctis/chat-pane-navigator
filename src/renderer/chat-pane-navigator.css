@@ -3,6 +3,9 @@
 @property --pane-space { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --chat-gutter { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --local-chat-toolbar-space { syntax: "<length>"; inherits: false; initial-value: 600px; }
+[data-app-shell-header-toolbar] :has(> [data-cpn-quota-label="cpn-cli-quota"]) [data-testid="task-row-environment-remote"] {
+    display: none;
+}
 [data-local-chat-caption] {
     min-width: 0 !important;
     max-width: var(--local-chat-toolbar-space) !important;

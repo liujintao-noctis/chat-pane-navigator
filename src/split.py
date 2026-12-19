@@ -32,6 +32,7 @@ class SplitView:
         self.restack_timer = None
         self.attach_source = None
         self.withdrawn = False
+        self.reveal_on_close = True
         self.move_token = self.move_point = None
         self.move_scale = None
         self.move_timer = None
@@ -272,11 +273,15 @@ class SplitView:
                 return
         self.selected = right
 
+    def retire(self):
+        self.reveal_on_close = False
+        return quit_on_signal()
+
     def close(self):
         try:
-            if self.withdrawn and self.pane:
+            if self.reveal_on_close and self.withdrawn and self.pane:
                 self.pane.reveal_peer()
-            if self.clip is not None and (self.pane is None or self.pane.detach()):
+            if self.clip is not None and (self.pane is None or self.pane.detach(reveal=self.reveal_on_close)):
                 if not self.clip.is_destroyed():
                     self.clip.destroy()
                 self.clip = None
@@ -297,6 +302,7 @@ if __name__ == "__main__":
     view = SplitView(int(sys.argv[1]), int(sys.argv[2]))
     try:
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, quit_on_signal)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, view.retire)
         Gtk.main()
     finally:
         if view.close():

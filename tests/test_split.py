@@ -32,6 +32,7 @@ class SplitViewTests(unittest.TestCase):
             self.split = load_split()
         self.view = self.split.SplitView.__new__(self.split.SplitView)
         self.view.withdrawn = False
+        self.view.reveal_on_close = True
         self.view.overlay = ((), False, ())
 
     def test_invalid_geometry_does_not_remove_the_stdin_watch_before_eof(self):
@@ -59,10 +60,20 @@ class SplitViewTests(unittest.TestCase):
         ops.clip.is_destroyed.return_value = False
         ops.pane.detach.side_effect = (False, True)
         self.view.close()
-        self.assertEqual([call.pane.detach(), call.x11.close()], ops.mock_calls)
+        self.assertEqual([call.pane.detach(reveal=True), call.x11.close()], ops.mock_calls)
         self.view.close()
-        self.assertEqual([call.pane.detach(), call.x11.close(), call.pane.detach(),
+        self.assertEqual([call.pane.detach(reveal=True), call.x11.close(), call.pane.detach(reveal=True),
                           call.clip.is_destroyed(), call.clip.destroy()], ops.mock_calls)
+
+    def test_account_switch_detaches_a_hidden_peer_without_revealing_it(self):
+        ops = Mock()
+        self.view.clip, self.view.pane, self.view.x11 = ops.clip, ops.pane, ops.x11
+        self.view.withdrawn = True
+        self.view.retire()
+        self.view.close()
+        self.split.Gtk.main_quit.assert_called_once()
+        ops.pane.reveal_peer.assert_not_called()
+        ops.pane.detach.assert_called_once_with(reveal=False)
 
     def test_reveal_uses_physical_pixels_syncs_mapping_and_retries_focus(self):
         ops = Mock()
@@ -171,6 +182,7 @@ def xvfb_case(role, *args):
             os._exit(0)
         view = split.SplitView.__new__(split.SplitView)
         view.withdrawn = False
+        view.reveal_on_close = True
         view.clip, view.pane, view.x11 = clip, pane, None
         view.close()
         assert parent_of(peer_id) == root.get_xid()
