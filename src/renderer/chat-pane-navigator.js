@@ -326,11 +326,11 @@ function isLocalThreadPane() {
   return badge === 'local' || badge === 'cpn-cli-quota';
 }
 
-function isCodexPane(activeView) {
+function routeConversationType(activeView) {
   const kind = activeView?.getAttribute('data-cpn-route-kind');
-  if (kind === 'chatgpt-thread') return false;
-  if (kind === 'local-thread' || kind === 'client-local-thread' || kind === 'remote-thread') return true;
-  return isCodexMode() || isLocalThreadPane();
+  if (kind === 'chatgpt-thread') return 'chatgpt';
+  if (kind === 'local-thread' || kind === 'client-local-thread' || kind === 'remote-thread') return 'codex';
+  return null;
 }
 
 function updatePaneKind(codex) {
@@ -355,7 +355,25 @@ function rightControlsEdge(nativeButtons, headerLeft, paneRight) {
   return right - 5;
 }
 
+function updateConversationBadge(owner) {
+  if (!paneConversationType) {
+    owner.conversationBadge?.remove();
+    owner.conversationBadge = null;
+    return;
+  }
+  const type = paneConversationType;
+  if (owner.conversationBadge?.getAttribute('data-cpn-conversation-type') === type) return;
+  const badge = owner.conversationBadge ?? element('span', 'cpn-conversation-badge');
+  const label = type === 'codex' ? 'Codex' : 'ChatGPT';
+  badge.setAttribute('data-cpn-conversation-type', type);
+  badge.setAttribute('aria-label', `${label} 会话`);
+  badge.textContent = label;
+  if (!owner.conversationBadge) owner.tools.prepend(badge);
+  owner.conversationBadge = badge;
+}
+
 function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThread) {
+  updateConversationBadge(owner);
   const usable = paneRight - headerRect.left;
   const nativeButtons = Array.from(headerEl.querySelectorAll('button'), node => ({ node, area: rect(node) }))
     .filter(({ area }) => area.width > 0 && area.height > 0);
@@ -367,7 +385,7 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   const headerKey = [
     Math.round(headerRect.left), Math.round(headerRect.top), Math.round(headerRect.width), Math.round(headerRect.height),
     Math.round(paneRight), hasThread ? 1 : 0, isRight() ? 1 : 0, isSplit() ? 1 : 0, hasSecondaryChat() ? 1 : 0,
-    owner.widthButton?.hidden ? 1 : 0,
+    owner.widthButton?.hidden ? 1 : 0, paneConversationType,
     ...nativeButtons.map(({ area }) => `${Math.round(area.left)},${Math.round(area.right)}`),
     quotaLabel?.getAttribute('data-cpn-quota-label') || '',
     quotaLabel?.textContent || '', quotaLabel ? Math.round(rect(quotaLabel).width) : 0,
@@ -1393,7 +1411,9 @@ function sync() {
     return;
   }
   const activeView = inspectAgain ? document.querySelector('[data-cpn-route-kind]') : observedView;
-  const codex = inspectAgain ? isCodexPane(activeView) : paneIsCodex;
+  const routeType = inspectAgain ? routeConversationType(activeView) : paneConversationType;
+  const localThread = inspectAgain && !routeType && isLocalThreadPane();
+  const codex = inspectAgain ? (routeType ? routeType === 'codex' : localThread || isCodexMode()) : paneIsCodex;
   paneIsCodex = codex;
   updatePaneKind(codex);
   if (codex && codexSplitBar && !inspectAgain && codexSplitBar.header.isConnected) {
@@ -1407,6 +1427,8 @@ function sync() {
   }
   inspectAgain = false;
   const chat = codex ? null : inspectChat();
+  // A retained thread may still be rendered behind a home page or tab.
+  paneConversationType = routeType ?? (activeView ? null : localThread ? 'codex' : chat ? 'chatgpt' : null);
   if (directory && (!chat || directory.content !== chat.content || directory.stage !== chat.stage ||
       directory.activePage !== chat.activePage || directory.threadId !== chat.threadId ||
       directory.route !== chat.route)) {
@@ -1460,6 +1482,7 @@ let observedHeader;
 let observedStage;
 let observedView;
 let paneIsCodex = false;
+let paneConversationType = null;
 const changes = new MutationObserver(records => {
   for (const record of records) {
     const target = record.target;

@@ -104,7 +104,7 @@ async function setup(t, { stage: bounds = box(0, 52, 1000, 620), height = 850 } 
     drain(frames);
   }
   function activate() {
-    document.getElementById('secondary-chat-tools').firstChild.click();
+    document.getElementById('secondary-chat-tools').querySelector('button[aria-label="显示或收起目录"]').click();
     update();
   }
   async function finishNavigation() {
@@ -535,7 +535,7 @@ test('local-thread panes inside ChatGPT mode hide the chat directory and mark pa
   assert.equal(chat.document.documentElement.getAttribute('data-cpn-pane-kind'), 'chat');
 });
 
-test('an active ChatGPT thread keeps its directory when the sidebar is in Codex mode', async t => {
+test('the header shows the active conversation type independently of the sidebar mode', async t => {
   const chat = await setup(t);
   chat.turn('a', 8, 70, 'Chat heading');
   const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
@@ -543,12 +543,25 @@ test('an active ChatGPT thread keeps its directory when the sidebar is in Codex 
   chat.stage.setAttribute('data-cpn-route-kind', 'chatgpt-thread');
   chat.update();
   assert.deepEqual(chat.labels(), ['Chat heading']);
+  const badge = () => chat.document.querySelector('#secondary-chat-tools [data-cpn-conversation-type]');
+  assert.equal(badge().textContent, 'ChatGPT');
 
   chat.stage.setAttribute('data-cpn-route-kind', 'local-thread');
   chat.mutate(chat.stage, { type: 'attributes', attributeName: 'data-cpn-route-kind' });
   chat.update();
   assert.equal(chat.panel(), null);
   assert.equal(chat.document.documentElement.getAttribute('data-cpn-pane-kind'), 'codex');
+  assert.equal(badge().textContent, 'Codex');
+
+  chat.stage.setAttribute('data-cpn-route-kind', 'remote-thread');
+  chat.mutate(chat.stage, { type: 'attributes', attributeName: 'data-cpn-route-kind' });
+  chat.update();
+  assert.equal(badge().textContent, 'Codex');
+
+  chat.stage.setAttribute('data-cpn-route-kind', 'home');
+  chat.mutate(chat.stage, { type: 'attributes', attributeName: 'data-cpn-route-kind' });
+  chat.update();
+  assert.equal(badge(), null);
 });
 
 test('cramped narrow header marks cramped state and keeps split controls compact', async t => {
