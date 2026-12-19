@@ -272,7 +272,8 @@ function candidate(selector) {
 
 let priorStage;
 function isCodexMode() {
-  if (document.documentElement.getAttribute('data-cpn-product-mode') === 'codex') return true;
+  const productMode = document.documentElement.getAttribute('data-cpn-product-mode');
+  if (productMode === 'codex' || productMode === 'work') return productMode === 'codex';
   if (document.querySelector('#app-shell-sidebar [data-sidebar-mode]')?.getAttribute('data-sidebar-mode') === 'codex') {
     return true;
   }

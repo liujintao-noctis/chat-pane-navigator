@@ -90,6 +90,7 @@ function loadPanes() {
     return null;
   };
   document.querySelectorAll = selector => queries(selector);
+  document.querySelector = selector => document.querySelectorAll(selector)[0] ?? null;
 
   let view;
   window.addEventListener('secondary-chat-view-ready', event => { view = event.detail; });
@@ -158,6 +159,30 @@ test('a disconnected peer clears choosing state and returns Escape to the app', 
   assert.equal(panes.hasSecondaryChat(), false);
   assert.equal(document.documentElement.hasAttribute('data-local-choosing'), false);
   assert.equal(escape(), false);
+});
+
+test('folding or releasing a pane clears its temporary sidebar mode', () => {
+  const host = loadPanes();
+  let hostResets = 0;
+  host.window.addEventListener('cpn-reset-split-sidebar-mode', () => hostResets++);
+  host.panes.setSplit('columns');
+  host.pair('host', 'child');
+  host.panes.setSplit('rows');
+  assert.equal(hostResets, 0);
+  host.panes.setSplit(null);
+  assert.equal(hostResets, 1);
+
+  const child = loadPanes();
+  let childResets = 0;
+  child.window.addEventListener('cpn-reset-split-sidebar-mode', () => childResets++);
+  child.pair('child', 'host', 'pair-one');
+  child.receive('folded', 'host');
+  child.receive('revealed', 'host');
+  assert.equal(childResets, 1);
+  child.window.dispatchEvent(new CustomEvent('secondary-chat-pair-ended', {
+    detail: { id: 'pair-one', reason: 'closed' },
+  }));
+  assert.equal(childResets, 2);
 });
 
 test('folding cancels an in-flight sidebar lookup and leaves a new search usable after reveal', async () => {
@@ -507,7 +532,7 @@ test('leading columns keep header aligned after the open sidebar via --pane-star
 });
 
 test('focus-driven sidebar clicks route directly to the last clicked pane without picking mode', () => {
-  const { document, messages, panes, pair, receive } = loadPanes();
+  const { document, messages, panes, pair, receive, checkNodes } = loadPanes();
   const sidebar = document.createElement('aside');
   sidebar.id = 'app-shell-sidebar';
   const item = document.createElement('div');
@@ -518,7 +543,7 @@ test('focus-driven sidebar clicks route directly to the last clicked pane withou
   row.textContent = 'Target Task';
   row.closest = selector => {
     if (selector.includes('[data-sidebar-cycle-item]') || selector.includes('[data-sidebar-archive-thread-id]')) return row;
-    if (selector === '#app-shell-sidebar') return sidebar;
+    if (selector.includes('#app-shell-sidebar')) return sidebar;
     if (selector === '[role="listitem"]') return item;
     return null;
   };
@@ -539,6 +564,14 @@ test('focus-driven sidebar clicks route directly to the last clicked pane withou
   const sideDown = Object.assign(new Event('pointerdown', { cancelable: true }));
   Object.defineProperty(sideDown, 'target', { value: row });
   document.dispatchEvent(sideDown);
+
+  const menuItem = document.createElement('button');
+  menuItem.closest = selector => selector === '[role="menu"]' ? { id: 'mode-menu' } : null;
+  checkNodes(selector => selector.includes('[aria-controls="mode-menu"]') ? [sidebar] : []);
+  const menuDown = new Event('pointerdown');
+  Object.defineProperty(menuDown, 'target', { value: menuItem });
+  document.dispatchEvent(menuDown);
+  assert.equal(document.documentElement.getAttribute('data-cpn-active-pane'), 'false');
 
   // Clicking sidebar row routes directly to focused child pane
   const toChild = Object.assign(new Event('click', { cancelable: true }), { button: 0 });
