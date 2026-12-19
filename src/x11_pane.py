@@ -125,7 +125,7 @@ class PaneWindows:
         reparent_window(self.xdisplay, self.peer, self.clip, 0, 0)
         return self.display.error_trap_pop() == 0
 
-    def detach(self):
+    def detach(self, *, reveal=True):
         if not self.saved:
             return True
         self.display.error_trap_push()
@@ -136,7 +136,8 @@ class PaneWindows:
             return False
         self.display.error_trap_push()
         move_resize_window(self.xdisplay, self.peer, *self.geometry)
-        map_native_window(self.xdisplay, self.peer)
+        if reveal:
+            map_native_window(self.xdisplay, self.peer)
         remove_from_save_set(self.xdisplay, self.peer)
         self.display.error_trap_pop_ignored()
         self.display.sync()

@@ -1,11 +1,59 @@
 'use strict';
 
-// Isolated window coordination for this app's own display layer only.
-// No JS API is exposed to the page or to an embedded browser.
+// Window coordination and quota reads are restricted to the desktop app shell.
 if (process.isMainFrame && location.protocol === 'app:' && location.host === '-' &&
     ['/index.html', '/detached-window.html'].includes(location.pathname)) {
-  const { ipcRenderer } = require('electron');
+  const { ipcRenderer, contextBridge } = require('electron');
+  const savedQuotaSources = ipcRenderer.sendSync('cpn-read-quota-preferences');
+  if (Array.isArray(savedQuotaSources)) {
+    let sources = new Map(savedQuotaSources);
+    ipcRenderer.on('cpn-quota-preferences', (_event, entries) => {
+      if (Array.isArray(entries)) sources = new Map(entries);
+    });
+    contextBridge.exposeInMainWorld('cpnQuotaSource', {
+      hostFor: threadId => sources.get(threadId) ?? null,
+      hasCliPreference: () => [...sources.values()].includes('cpn-cli-quota'),
+      readCliUsage: threadId => ipcRenderer.invoke('cpn-read-cli-usage', threadId),
+    });
+  }
   const channel = 'chat-pane-navigator-geometry-v1';
+  function watchVisibleTopics() {
+    if (!document.querySelector('meta[name="cpn-native-handoff"]')) return;
+    const marker = '[data-cpn-active-topic]';
+    let last = null;
+    let frame = 0;
+    const publish = () => {
+      frame = 0;
+      const ids = [...new Set([...document.querySelectorAll(marker)]
+        .filter(element => element.dataset.cpnActiveTopic)
+        .map(element => (element.dataset.cpnQuotaHost === 'cpn-cli-quota' ? 'cpn-cli-quota:' : '') +
+          element.dataset.cpnActiveTopic))].sort();
+      const key = ids.join(',');
+      if (last === key) return;
+      last = key;
+      ipcRenderer.send('chat-pane-navigator-visible-topics', ids);
+      if (ids.some(id => id.startsWith('cpn-cli-quota:'))) {
+        window.dispatchEvent(new Event('cpn-cli-quota-visible'));
+      }
+    };
+    const containsMarker = node => node.nodeType === 1 &&
+      (node.matches(marker) || !!node.querySelector(marker));
+    const observer = new MutationObserver(records => {
+      if (!frame) {
+        if (records.some(record => record.type === 'attributes' ||
+            [...record.addedNodes, ...record.removedNodes].some(containsMarker))) {
+          frame = window.requestAnimationFrame(publish);
+        }
+      }
+    });
+    observer.observe(document.body, {
+      subtree: true, childList: true, attributes: true,
+      attributeFilter: ['data-cpn-active-topic', 'data-cpn-quota-host'],
+    });
+    publish();
+  }
+  if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', watchVisibleTopics, { once: true });
+  else watchVisibleTopics();
   let viewId;
   let membership;
   let offering;

@@ -28,6 +28,7 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
   const app = new EventEmitter();
   const sessions = [];
   const placement = [];
+  const splitChildren = new WeakMap();
   const helpers = [];
   const native = [];
   const timers = new Map();
@@ -56,6 +57,7 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
       getMenuItemById: id => id === 'file-menu' && { submenu: { items: [item] } },
     }) } },
     './chat-pane-navigator-window-placement.cjs': {
+      splitChildren,
       rememberPrimary: () => ({
         track: (win, prefer = true) => placement.push(['track', win.id, prefer]),
         untrack: win => placement.push(['untrack', win.id]),
@@ -175,7 +177,8 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
     timers.delete(entry[0]);
     entry[1].callback();
   }
-  return { sessions, placement, helpers, native, window, timers, runTimer, advance: ms => { now += ms; } };
+  return { sessions, placement, helpers, native, window, timers, runTimer, splitChildren,
+    advance: ms => { now += ms; } };
 }
 
 function requestPair(host, id = pairId) {
@@ -198,11 +201,51 @@ function paired(bridge, host = bridge.window(12), id = pairId, childId = 34) {
   return { host, child };
 }
 
+test('retiring a split for an account change stops the helper without showing the child', async () => {
+  const bridge = loadBridge();
+  const { child } = paired(bridge);
+  const helper = bridge.helpers[0];
+  const retired = bridge.splitChildren.get(child)();
+  assert.deepEqual(helper.signals, ['SIGUSR1']);
+  assert.equal(helper.ended, false);
+  assert.equal(child.isDestroyed(), false);
+  helper.worker.emit('close');
+  assert.equal(await retired, null);
+  assert.equal(child.isDestroyed(), true);
+});
+
+test('retiring a split between helper exit and close waits for close and forwards SIGUSR1 if stopping', async () => {
+  const bridge = loadBridge();
+  const { host, child } = paired(bridge);
+  const helper = bridge.helpers[0];
+  helper.worker.emit('exit');
+  const retired = bridge.splitChildren.get(child)();
+  assert.equal(child.isDestroyed(), false);
+  helper.worker.emit('close');
+  assert.equal(await retired, null);
+  assert.equal(child.isDestroyed(), true);
+
+  const second = paired(bridge, bridge.window(56), secondId, 78);
+  const secondHelper = bridge.helpers[1];
+  second.host.send('release-request', 'current', secondId);
+  const token = second.host.notifications.at(-1)[3];
+  second.host.send('release-result', { token, allowed: true }, secondId);
+  assert.equal(secondHelper.ended, true);
+  assert.deepEqual(secondHelper.signals, []);
+  const secondRetired = bridge.splitChildren.get(second.child)();
+  assert.deepEqual(secondHelper.signals, ['SIGUSR1']);
+  secondHelper.worker.emit('close');
+  assert.equal(await secondRetired, null);
+  assert.equal(second.child.isDestroyed(), true);
+});
+
 test('the native helper starts only after both windows confirm the same request', () => {
-  const { sessions, helpers, window } = loadBridge();
+  const { sessions, helpers, window, splitChildren } = loadBridge();
   const host = window(12);
   requestPair(host);
   const child = host.openPeer(34);
+  assert.equal(splitChildren.has(host), false);
+  assert.equal(splitChildren.has(child), true);
   assert.deepEqual(host.notifications, []);
   host.send('host', shape);
   child.send('child-accepted');
@@ -217,6 +260,7 @@ test('the native helper starts only after both windows confirm the same request'
   assert.deepEqual(helpers[0].args, ['-EsB', source + '/split.py', '12', '34']);
   assert.deepEqual(helpers[0].messages, [shape]);
   child.destroy();
+  assert.equal(splitChildren.has(child), false);
   assert.equal(helpers[0].ended, true);
   assert.deepEqual(host.notifications.at(-1), [pairChannel, 'ended', pairId, 'closed']);
 });
@@ -680,7 +724,7 @@ test('window hooks work with the normal desktop and CLI profile settings', () =>
   assert.equal(sessions.length, 1);
 });
 
-function loadPreload() {
+function loadPreload(quotaPreferences = null) {
   const slot = { dataset: { pair: pairId, rw: '0.5', rh: '0.9', inset: '0.1', selected: '0', rx: '0.5', ry: '0.1' },
     folded: false, hasAttribute: name => name === 'data-folded' && slot.folded };
   const window = new EventTarget();
@@ -701,21 +745,42 @@ function loadPreload() {
     disconnect() { this.observing = false; }
   }
   ipc.send = (...values) => sends.push(JSON.parse(JSON.stringify(values)));
-  ipc.sendSync = (...values) => { ipc.send(...values); return true; };
+  ipc.sendSync = (...values) => {
+    if (values[0] === 'cpn-read-quota-preferences') return quotaPreferences;
+    ipc.send(...values);
+    return true;
+  };
+  const exposed = {};
+  ipc.invoke = async (...values) => values;
   runInNewContext(preload, {
     process: { isMainFrame: true },
     location: { protocol: 'app:', host: '-', pathname: '/index.html' },
-    document: { body: {}, getElementById: () => slot, querySelectorAll: () => surfaces,
+    document: { body: {}, querySelector: () => null, getElementById: () => slot, querySelectorAll: () => surfaces,
       addEventListener() {}, removeEventListener() {}, documentElement: { removeAttribute() {} } },
     getComputedStyle: () => ({ visibility: 'visible' }),
     window, CustomEvent, Event, MutationObserver, ResizeObserver: function () { return resize; },
-    require: () => ({ ipcRenderer: ipc }),
+    require: () => ({ ipcRenderer: ipc, contextBridge: {
+      exposeInMainWorld(name, value) { exposed[name] = value; },
+    } }),
   });
   window.addEventListener('secondary-chat-paired', event => window.dispatchEvent(
     new CustomEvent('secondary-chat-accept-pair', { detail: event.detail.id })));
-  return { ipc, sends, slot, window, surfaces, get observer() { return observer; },
+  return { ipc, sends, slot, window, surfaces, exposed, get observer() { return observer; },
     flush() { flushFrame?.(); } };
 }
+
+test('the isolated renderer can read current preferences and refresh only CLI usage', async () => {
+  const { ipc, exposed } = loadPreload([[pairId, 'cpn-cli-quota']]);
+  assert.equal(exposed.cpnQuotaSource.hostFor(pairId), 'cpn-cli-quota');
+  assert.equal(exposed.cpnQuotaSource.hostFor(secondId), null);
+  assert.deepEqual(await exposed.cpnQuotaSource.readCliUsage(pairId), ['cpn-read-cli-usage', pairId]);
+  ipc.emit('cpn-quota-preferences', {}, [[pairId, 'local'], [secondId, 'cpn-cli-quota']]);
+  assert.equal(exposed.cpnQuotaSource.hostFor(pairId), 'local');
+  assert.equal(exposed.cpnQuotaSource.hostFor(secondId), 'cpn-cli-quota');
+  ipc.emit('cpn-quota-preferences', {}, null);
+  assert.equal(exposed.cpnQuotaSource.hostFor(secondId), 'cpn-cli-quota');
+  assert.equal(loadPreload().exposed.cpnQuotaSource, undefined);
+});
 
 test('preload measures only a main-confirmed host and sends changed geometry once', () => {
   const { ipc, window, sends, slot } = loadPreload();

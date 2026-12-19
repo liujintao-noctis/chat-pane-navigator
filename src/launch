@@ -21,6 +21,40 @@ if [ "$layout_dir" -ef "$install_dir/current/src" ]; then
 else
     unset CHAT_PANE_NAVIGATOR_MANAGER
 fi
+
+shared=${CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME:-}
+root=${CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT:-}
+if [ -n "$root" ] || [ -n "$shared" ]; then
+    invalid_profile() {
+        echo 'Chat Pane Navigator: 独立账号需要专用桌面目录和 Codex 登录目录。' >&2
+        exit 1
+    }
+    main_home=$(readlink -f -- "$HOME/.codex") || invalid_profile
+    case "$root" in
+        "$main_home"|"$main_home"/*) invalid_profile ;;
+        /*) ;;
+        *) invalid_profile ;;
+    esac
+    if [ "${CODEX_HOME:-}" != "$root/codex" ] ||
+       [ "${CODEX_ELECTRON_USER_DATA_PATH:-}" != "$root/desktop" ] ||
+       [ "${CODEX_APP_SERVER_FORCE_CLI:-}" != 1 ] ||
+       [ -n "${CODEX_APP_SERVER_WS_URL+set}${CODEX_CLI_PATH+set}${CODEX_APP_RUNTIME_CLI_PATH+set}" ]; then
+        invalid_profile
+    fi
+    for directory in "$root" "$root/codex" "$root/desktop"; do
+        mode=$(stat -c '%a' -- "$directory") || invalid_profile
+        if [ ! -d "$directory" ] || [ ! -O "$directory" ] ||
+           [ "$directory" != "$(readlink -e -- "$directory")" ] ||
+           [ "$((0$mode & 077))" -ne 0 ]; then
+            invalid_profile
+        fi
+    done
+    # The overlay adds the shared database only after its resources are ready.
+    if [ -n "$shared" ]; then
+        unset CODEX_SQLITE_HOME
+    fi
+fi
+
 if [ -n "${DISPLAY:-}" ] &&
    [ "${XDG_SESSION_TYPE:-}" != wayland ] &&
    [ -x /usr/bin/bwrap ] &&
@@ -34,11 +68,34 @@ if [ -n "${DISPLAY:-}" ] &&
             export CHAT_PANE_NAVIGATOR_SOURCE="$cache/runtime"
             export CHAT_PANE_NAVIGATOR_VERSION=$(/usr/bin/python3 -EsB -c \
                 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$layout_dir/../package.json")
+            set -- -- /usr/bin/chatgpt "$@"
+            if [ -n "$shared" ]; then
+                if [ "$shared" != "$main_home" ] ||
+                   [ -z "${CHAT_PANE_NAVIGATOR_CLI_PROJECT:-}" ] ||
+                   [ ! -f "$shared/state_5.sqlite" ] || [ ! -d "$shared/thread-writer-locks" ]; then
+                    echo 'Chat Pane Navigator: 共用会话目录或独立账号配置有误。' >&2
+                    exit 1
+                fi
+                set -- --setenv CODEX_SQLITE_HOME "$shared" "$@"
+                for folder in sessions archived_sessions thread-writer-locks; do
+                    if [ -d "$shared/$folder" ]; then
+                        if [ -L "$CODEX_HOME/$folder" ]; then
+                            echo 'Chat Pane Navigator: 独立账号的会话挂载点不能是符号链接。' >&2
+                            exit 1
+                        fi
+                        mkdir -p -- "$CODEX_HOME/$folder"
+                        set -- --bind "$shared/$folder" "$CODEX_HOME/$folder" "$@"
+                    fi
+                done
+                if [ -f "$shared/auth.json" ]; then
+                    set -- --ro-bind "$shared/auth.json" "$shared/auth.json" "$@"
+                fi
+            fi
             exec /usr/bin/bwrap --die-with-parent --sync-fd 9 --bind / / --dev-bind /dev /dev \
                 --ro-bind "$cache/webview.asar" /usr/lib/chatgpt/resources/webview.asar \
                 --ro-bind "$cache/app.asar" /usr/lib/chatgpt/resources/app.asar \
                 --ro-bind "$cache/runtime" "$cache/runtime" \
-                -- /usr/bin/chatgpt "$@"
+                "$@"
         fi
     } 9<"$cache" || :
 fi

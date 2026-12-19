@@ -13,6 +13,9 @@ const profile = process.env.CHAT_PANE_NAVIGATOR_PROFILE;
 const source = process.env.CHAT_PANE_NAVIGATOR_SOURCE;
 const manager = process.env.CHAT_PANE_NAVIGATOR_MANAGER;
 const version = process.env.CHAT_PANE_NAVIGATOR_VERSION;
+const handoff = process.env.CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME
+  ? require('./chat-pane-navigator-native-handoff.cjs') : null;
+const quota = handoff ? require('./chat-pane-navigator-quota-source.cjs') : null;
 const channel = 'chat-pane-navigator-geometry-v1';
 const pairChannel = 'chat-pane-navigator-pair-v1';
 const mainPage = 'app://-/index.html';
@@ -21,10 +24,10 @@ const resizeVisibilityGraceMs = 320;
 const helperExitGraceMs = 1000;
 const openingRequestMs = 20000;
 const releaseRequestMs = 5000;
-const { rememberPrimary } = require('./chat-pane-navigator-window-placement.cjs');
+const { rememberPrimary, splitChildren } = require('./chat-pane-navigator-window-placement.cjs');
 const isViewId = value => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
-const appPage = url => url.split(/[?#]/, 1)[0];
+const appPage = url => url?.split(/[?#]/, 1)[0];
 
 const fractions = (values, count) => Array.isArray(values) && values.length === count &&
   Array.from(values).every(value => Number.isFinite(value) && value >= 0 && value <= 1);
@@ -82,12 +85,21 @@ function holdPaneVisibilityDuringResize(pair, window) {
   pair.resizeTimer.unref();
 }
 
-function stopWorker(worker) {
-  if (!worker || worker.exited || worker.stopping) return;
+function stopWorker(worker, keepPeerHidden = false) {
+  if (!worker || worker.exited) return;
+  if (worker.stopping) {
+    if (keepPeerHidden) {
+      try { worker.process.kill('SIGUSR1'); } catch {}
+    }
+    return;
+  }
   worker.stopping = true;
   worker.pending = null;
   // A stream error can also surface when the pipe is ended.
-  try { worker.process.stdin?.end(); } catch {}
+  try {
+    if (keepPeerHidden) worker.process.kill('SIGUSR1');
+    else worker.process.stdin?.end();
+  } catch {}
   if (worker.exited) return;
   worker.deadline = setTimeout(() => {
     worker.process.kill('SIGTERM');
@@ -126,7 +138,10 @@ function wireWindows() {
     clearTimeout(pair.move?.deadline);
     pair.move = null;
     host.pair = null;
-    if (child) child.pair = null;
+    if (child) {
+      child.pair = null;
+      splitChildren.delete(child.win);
+    }
     restorePaneThrottling(pair);
     stopWorker(pair.worker);
     if (host !== departing && reason) send(host, 'ended', pair, reason);
@@ -143,7 +158,20 @@ function wireWindows() {
         pair.host.wc.session !== child.wc.session) return;
     pair.child = child;
     child.pair = pair;
+    splitChildren.set(child.win, () => retireSplitChild(pair, child));
     placement.untrack(child.win);
+  }
+
+  async function retireSplitChild(pair, child) {
+    const worker = pair.worker;
+    if (worker && !worker.closed) {
+      await new Promise(resolve => {
+        worker.process.once('close', resolve);
+        stopWorker(worker, true);
+      });
+    }
+    if (!child.win.isDestroyed()) child.win.destroy();
+    return null;
   }
 
   function offerPair(child) {
@@ -335,6 +363,39 @@ function wireWindows() {
     const session = wc.session;
     const state = { win, wc, session };
     const request = openingFile.getStore();
+    const fromNativePage = event => event.sender === wc && event.senderFrame != null &&
+      event.senderFrame === wc.mainFrame && appPages.has(appPage(event.senderFrame.url));
+    wc.ipc.on('cpn-read-quota-preferences', event => {
+      event.returnValue = quota && fromNativePage(event) ? quota.preferences() : null;
+    });
+    if (handoff) {
+      const windowId = win.id;
+      wc.ipc.handle('cpn-read-cli-usage', async (event, threadId) => {
+        if (!fromNativePage(event) ||
+            !isViewId(threadId) || !handoff.windowShowsTopic(windowId, threadId, quota.CLI_HOST)) return null;
+        try {
+          return await quota.readCliUsage(threadId);
+        } catch {
+          return null;
+        }
+      });
+      wc.ipc.on('chat-pane-navigator-visible-topics', (event, topics) => {
+        if (!fromNativePage(event) ||
+            !Array.isArray(topics) || topics.length > 12 || !topics.every(topic =>
+              typeof topic === 'string' && isViewId(topic.replace(/^cpn-cli-quota:/, '')))) return;
+        handoff.updateVisibleTopics(windowId, topics);
+        const prefix = quota.CLI_HOST + ':';
+        const cliTopics = topics.filter(topic => topic.startsWith(prefix)).map(topic => topic.slice(prefix.length));
+        if (cliTopics.length) {
+          quota.rememberVisibleCliTopics(cliTopics,
+            id => handoff.windowShowsTopic(windowId, id, quota.CLI_HOST)).catch(() => {});
+        }
+      });
+      const clearTopics = () => handoff.updateVisibleTopics(windowId, []);
+      wc.on('did-navigate', clearTopics);
+      wc.on('render-process-gone', clearTopics);
+      win.once('closed', clearTopics);
+    }
     if (!sessions.has(session)) {
       session.registerPreloadScript({
         type: 'frame',

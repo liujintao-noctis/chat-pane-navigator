@@ -4,6 +4,30 @@ const { randomUUID } = require('node:crypto');
 const { closeSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 
+const splitChildren = new WeakMap();
+
+function showAccountReplacement(previous, next) {
+  const visible = previous.isVisible();
+  const focused = previous.isFocused();
+  const minimized = previous.isMinimized();
+  const fullscreen = previous.isFullScreen();
+
+  // The new renderer has already prepared the transition. Unmap the old
+  // window first so the window manager only presents one of them.
+  previous.hide();
+  previous.destroy();
+  if (visible && !minimized) {
+    if (focused) {
+      next.show();
+      next.focus();
+    } else {
+      next.showInactive();
+    }
+  }
+  if (fullscreen) next.setFullScreen(true);
+  if (minimized) next.minimize();
+}
+
 function restoreBounds(saved, area) {
   if (!saved || !area) return null;
   const { x, y, width, height } = saved;
@@ -89,4 +113,4 @@ function rememberPrimary(app, screen, profile) {
   return { track, untrack, hasPrimary: () => primary !== null };
 }
 
-module.exports = { rememberPrimary, restoreBounds };
+module.exports = { rememberPrimary, restoreBounds, showAccountReplacement, splitChildren };

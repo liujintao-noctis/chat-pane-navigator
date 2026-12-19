@@ -16,6 +16,25 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import prepare
 
+
+class HandoffReleaseTests(unittest.TestCase):
+    def test_only_active_local_frames_publish_a_handoff_topic(self):
+        source = b"\n".join(target for target, _ in prepare.HANDOFF_VIEW_PATCH)
+        patched = prepare.add_handoff_view_markers(source)
+        self.assertIn(b'c&&u.route.routeKind==="local-thread"', patched)
+        self.assertIn(b'I&&x.route.routeKind==="local-thread"', patched)
+        self.assertEqual(patched.count(b"data-cpn-active-topic"), 2)
+
+    def test_unknown_native_view_contract_is_rejected(self):
+        with self.assertRaises(prepare.ArchiveError):
+            prepare.add_handoff_view_markers(b"unknown view")
+
+    def test_native_unload_allows_the_same_project_topic_to_resume_again(self):
+        source = b'updateConversationState(id,e=>{delete e.passiveTurnId,e.threadRuntimeStatus=a});'
+        patched = prepare.mark_released_topics(source, b'"/work/project"', b"a")
+        self.assertIn(b'e.threadRuntimeStatus=a;if("notLoaded"===a.type&&e.cwd==="/work/project")', patched)
+        self.assertIn(b'e.resumeState="needs_resume"', patched)
+
 scan_mounts = prepare.mounted_cache_names
 
 
@@ -268,8 +287,8 @@ class OverlayTests(unittest.TestCase):
     def test_package_update_during_build_does_not_publish_a_mixed_cache(self):
         build = prepare.build
 
-        def update_package(source, destination, archive, assets):
-            build(source, destination, archive, assets)
+        def update_package(source, destination, archive, assets, account_patch=None):
+            build(source, destination, archive, assets, account_patch)
             if archive == "app.asar":
                 replacement = self.system / "replacement"
                 replacement.write_bytes(self.stock["webview.asar"])
