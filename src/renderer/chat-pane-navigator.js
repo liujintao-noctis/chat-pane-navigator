@@ -1,5 +1,7 @@
 // Local chat display controls. Read only the rendered conversation and keep its index in memory.
-import { boxZoom, closeCurrentPane, detachCurrentPane, hasSecondaryChat, hostTopInset, isRight, isSplit, orientation, paneMoveButton, releaseSecondaryChat, reproportion, setSplit, sidebarTarget, updateRightControls, usePanes, useWorkspace, usesWorkspace } from './panes.js';
+import { boxZoom, closeCurrentPane, detachCurrentPane, hasSecondaryChat, hostTopInset, isRight, isSplit, orientation,
+  paneFontSize, paneMoveButton, releaseSecondaryChat, reproportion, setPaneFontSize, setSplit, sidebarTarget,
+  updateRightControls, usePanes, useWorkspace, usesWorkspace } from './panes.js';
 import { createWorkspace } from './workspace.js';
 import { DirectoryList } from './directory-list.js';
 import { directoryAppearance } from './directory-appearance.js';
@@ -121,6 +123,25 @@ function showMenu(buttonNode) {
     }, 'single', label, 'nav-leave');
     item.setAttribute('role', 'menuitem');
     splitMenu.append(item);
+  }
+  if (workspace) {
+    const sizes = element('div', 'cpn-pane-font-options');
+    sizes.setAttribute('role', 'group');
+    sizes.setAttribute('aria-label', '窗格字号');
+    sizes.append(element('span', 'cpn-pane-font-label', '窗格字号'));
+    const choices = element('div', 'cpn-pane-font-buttons');
+    for (const size of [85, 100, 115, 130, 150]) {
+      const label = `${size}%`;
+      const item = button(`窗格字号 ${label}`, () => {
+        closeMenu();
+        setPaneFontSize(size);
+      }, null, label, 'cpn-pane-font-choice');
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', String(paneFontSize() === size));
+      choices.append(item);
+    }
+    sizes.append(choices);
+    splitMenu.append(sizes);
   }
   const manage = button('插件管理', () => {
     closeMenu();

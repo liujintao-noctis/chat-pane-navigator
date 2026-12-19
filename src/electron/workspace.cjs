@@ -2,8 +2,12 @@
 
 const edges = new Set(['left', 'right', 'top', 'bottom']);
 const maxPanes = 8;
+const fontSizes = new Set([85, 100, 115, 130, 150]);
+const dockLabels = { left: '合并到左侧', right: '合并到右侧', top: '合并到上方', bottom: '合并到下方', center: '交换窗格' };
+const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
-function createWorkspaces({ screen, available, preventRestore, track, attach, detach, openWindow, treeModel }) {
+function createWorkspaces({ screen, available, preventRestore, track, attach, detach, openWindow, treeModel,
+  preview = () => {}, watchPointer }) {
   const { contains, dropEdge, exchange, insert, layout, leaves, replace, resize } = treeModel;
   const windows = new Map();
   const groups = new Set();
@@ -39,7 +43,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       const box = grid?.panes.find(pane => pane.id === member.id);
       const host = group.host === member;
       send(member, 'layout', { host: group.host.id, active: group.active, picker: group.picker,
-        axis, count, folded: !!group.folded, modal: !host && modal, inset: data?.top ?? 0,
+        axis, count, folded: !!group.folded, modal: !host && modal, inset: data?.top ?? 0, font: member.state.paneFont ?? 100,
         primary: host && count > 1 && !group.folded && box ? box : null,
         dividers: host && count > 1 ? grid?.dividers ?? [] : [], opening: !!group.opening });
       if (host || !data) continue;
@@ -101,18 +105,13 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (group.tree && connected(group.host)) publish(group);
   }
 
-  function showStandalone(member, point, paneSize) {
+  function showStandalone(member, bounds) {
     if (!connected(member)) return;
     const win = member.state.win;
-    if (point) {
-      const { workArea } = screen.getDisplayNearestPoint(point);
-      const normal = paneSize ?? win.getNormalBounds();
-      const width = Math.min(workArea.width, Math.max(580, normal.width));
-      const height = Math.min(workArea.height, Math.max(460, normal.height));
-      const x = Math.min(workArea.x + workArea.width - width, Math.max(workArea.x, point.x - Math.round(width / 3)));
-      const y = Math.min(workArea.y + workArea.height - height, Math.max(workArea.y, point.y - 28));
+    if (bounds) {
+      member.suppressNativeUntil = Date.now() + 500;
       if (win.isMaximized()) win.unmaximize();
-      win.setBounds({ x, y, width, height });
+      win.setBounds(bounds);
     }
     const group = groupFor(member);
     win.show();
@@ -131,7 +130,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
 
   function ready(state, id, request) {
     if (windows.has(id) || state.workspace) return;
-    const member = { state, id };
+    const member = { state, id, nativeBounds: state.win.getContentBounds() };
     windows.set(id, member);
     state.workspace = member;
     const group = request?.group;
@@ -168,87 +167,176 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     });
   }
 
+  function geometry(group) {
+    const content = group.host.state.win.getContentBounds();
+    const data = group.metrics ?? { width: content.width, height: content.height, left: 0, top: 36 };
+    const area = { left: data.left, top: data.top, width: data.width - data.left, height: data.height - data.top };
+    return { content, data, area, grid: group.grid ?? layout(group.tree, area) };
+  }
+
+  function screenBox(box, { content, data }) {
+    const sx = content.width / data.width;
+    const sy = content.height / data.height;
+    return { x: Math.round(content.x + box.left * sx), y: Math.round(content.y + box.top * sy),
+      width: Math.round(box.width * sx), height: Math.round(box.height * sy) };
+  }
+
+  function floatingBounds(source, point, anchor) {
+    const display = screen.getDisplayNearestPoint(point);
+    const { workArea } = display;
+    const current = geometry(source.group);
+    const box = current.grid.panes.find(pane => pane.id === source.id);
+    const normal = box && source.group.tree !== source.id ? screenBox(box, current) : source.state.win.getNormalBounds();
+    const width = Math.min(workArea.width, Math.max(580, normal.width));
+    const height = Math.min(workArea.height, Math.max(460, normal.height));
+    const x = clamp(Math.round(point.x - width * anchor), workArea.x, workArea.x + workArea.width - width);
+    const y = clamp(Math.round(point.y - 29), workArea.y, workArea.y + workArea.height - height);
+    return { display, bounds: { x, y, width, height }, floating: true, label: '释放以移到独立窗口' };
+  }
+
   function hit(point, source) {
     const eligible = [...groups].filter(group => connected(group.host) &&
       group.host.state.session === source.state.session && !group.host.state.win.isMinimized());
     eligible.sort((a, b) => b.order - a.order);
-    let overSource = false;
     for (const group of eligible) {
       const win = group.host.state.win;
       if (!win.isVisible()) continue;
-      const { x, y, width, height } = win.getContentBounds();
-      if (!contains({ left: x, top: y, width, height }, point.x, point.y)) continue;
-      if (group === source.group && group.tree === source.id) {
-        // The window being dragged may cover the destination window.
-        overSource = true;
-        continue;
-      }
-      const data = group.metrics;
-      if (!data || !group.grid) return { group };
+      if (group === source.group && group.tree === source.id) continue;
+      const frame = win.getBounds?.() ?? win.getContentBounds();
+      if (!contains({ left: frame.x, top: frame.y, width: frame.width, height: frame.height }, point.x, point.y)) continue;
+      const { content: { x, y, width, height }, data, grid } = geometry(group);
       const left = (point.x - x) * data.width / width;
       const top = (point.y - y) * data.height / height;
-      const box = group.grid.panes.find(pane => contains(pane, left, top));
+      // Window chrome and separators still belong to the nearest pane.
+      let box;
+      let distance = Infinity;
+      for (const pane of grid.panes) {
+        const nearestX = clamp(left, pane.left, pane.left + pane.width);
+        const nearestY = clamp(top, pane.top, pane.top + pane.height);
+        const offset = (nearestX - left) ** 2 + (nearestY - top) ** 2;
+        if (offset < distance) {
+          box = pane;
+          distance = offset;
+        }
+      }
       if (!box || box.id === source.id || group.opening || group.folded ||
           (group !== source.group && leaves(group.tree).length >= maxPanes)) return { group };
-      return { group, box, edge: dropEdge(box, left, top) };
+      const edge = dropEdge(box, left, top);
+      return { group, box, edge: group !== source.group && edge === 'center' ? 'right' : edge };
     }
-    return overSource ? { group: source.group } : null;
+    return null;
   }
 
-  function clearPreview() {
-    if (drag?.preview) {
-      for (const member of members(drag.preview.group)) send(member, 'preview', null);
-      drag.preview = null;
+  function nextTree(source, target) {
+    const current = target.group;
+    if (target.edge === 'center') return exchange(current.tree, source.id, target.box.id);
+    return insert(current === source.group ? replace(current.tree, source.id, null) : current.tree,
+      target.box.id, source.id, target.edge);
+  }
+
+  function indicate(target, point) {
+    let model = null;
+    if (target?.box) {
+      const current = geometry(target.group);
+      const box = layout(nextTree(drag.source, target), current.area).panes.find(p => p.id === drag.source.id);
+      const display = screen.getDisplayNearestPoint(point);
+      model = { display, bounds: screenBox(box, current), floating: false, label: dockLabels[target.edge] };
+    } else if (!target && !drag.native) {
+      model = floatingBounds(drag.source, point, drag.anchor);
+    }
+    preview(model);
+    const physical = drag.physical;
+    if (!physical) return;
+    if (!model) return drag.tracker?.preview(null);
+    const scale = model.display.scaleFactor ?? 1;
+    const { bounds, floating, label } = model;
+    drag.tracker?.preview({ x: Math.round(physical.x + (bounds.x - point.x) * scale),
+      y: Math.round(physical.y + (bounds.y - point.y) * scale), width: Math.round(bounds.width * scale),
+      height: Math.round(bounds.height * scale), floating, label });
+  }
+
+  function stopDrag() {
+    if (!drag) return;
+    const current = drag;
+    drag = null;
+    current.tracker?.stop();
+    preview(null);
+    send(current.source, 'drag-finished');
+    return current;
+  }
+
+  function updateDrag(released = false) {
+    if (!drag || !connected(drag.source)) return;
+    const point = screen.getCursorScreenPoint();
+    const target = hit(point, drag.source);
+    drag.target = target;
+    if (!released) return indicate(target, point);
+    const current = stopDrag();
+    if (!current.held || (current.native && !target?.box) || (target && !target.box)) return;
+    const bounds = !target ? floatingBounds(current.source, point, current.anchor).bounds : null;
+    busy = true;
+    move(current.source, target, bounds).catch(() => send(current.source, 'notice', '无法移动窗格，请重试'))
+      .finally(() => { busy = false; });
+  }
+
+  function beginDrag(member, native = false) {
+    const current = geometry(member.group);
+    const box = current.grid.panes.find(pane => pane.id === member.id);
+    const frame = box ? screenBox(box, current) : current.content;
+    const pointer = screen.getCursorScreenPoint();
+    const capture = { source: member, native, held: !native,
+      anchor: clamp((pointer.x - frame.x) / Math.max(1, frame.width), .14, .86) };
+    drag = capture;
+    capture.tracker = watchPointer?.((released, physical) => {
+      if (drag !== capture) return;
+      if (!released) capture.held = true;
+      capture.physical = physical;
+      updateDrag(released);
+    }, () => {
+      if (drag !== capture) return;
+      if (native) stopDrag();
+      else capture.tracker = null;
+    });
+    if (!native) updateDrag();
+  }
+
+  function nativeMove(state) {
+    const member = state.workspace;
+    if (!member) return;
+    const before = member.nativeBounds;
+    const bounds = state.win.getContentBounds();
+    member.nativeBounds = bounds;
+    if (busy || drag || !watchPointer || !connected(member) || member.group.tree !== member.id ||
+        member.suppressNativeUntil > Date.now() || !before ||
+        (before.x === bounds.x && before.y === bounds.y) ||
+        before.width !== bounds.width || before.height !== bounds.height) return;
+    const { x, y } = screen.getCursorScreenPoint();
+    if (x >= bounds.x - 12 && x <= bounds.x + bounds.width + 12 && y >= bounds.y - 18 && y <= bounds.y + 58) {
+      beginDrag(member, true);
     }
   }
 
-  function preview(target, source) {
-    const previous = drag.preview;
-    if (previous?.group === target?.group && previous?.box?.id === target?.box?.id && previous?.edge === target?.edge) return;
-    clearPreview();
-    if (!target?.box) return;
-    drag.preview = target;
-    const { group, box } = target;
-    const edge = target.edge === 'center' && group !== source.group ? 'right' : target.edge;
-    const highlight = { ...box };
-    if (edge === 'left' || edge === 'right') {
-      highlight.width /= 2;
-      if (edge === 'right') highlight.left += highlight.width;
-    } else if (edge === 'top' || edge === 'bottom') {
-      highlight.height /= 2;
-      if (edge === 'bottom') highlight.top += highlight.height;
-    }
-    for (const member of members(group)) send(member, 'preview', { box: highlight,
-      pane: member === group.host ? null : group.grid.panes.find(pane => pane.id === member.id), inset: group.metrics.top });
-  }
-
-  async function move(source, target, point) {
+  async function move(source, target, bounds) {
     const previous = source.group;
+    const planned = target?.box ? nextTree(source, target) : null;
     if (target?.box && target.group === previous) {
-      previous.tree = target.edge === 'center' ? exchange(previous.tree, source.id, target.box.id)
-        : insert(replace(previous.tree, source.id, null), target.box.id, source.id, target.edge);
+      previous.tree = planned;
       previous.active = source.id;
       publish(previous);
       return;
     }
     if (target && !target.box) return;
-    const box = previous.grid?.panes.find(pane => pane.id === source.id);
-    const origin = previous.host.state.win.getContentBounds();
-    const paneSize = box && previous.tree !== source.id && previous.metrics ? {
-      width: Math.round(box.width * origin.width / previous.metrics.width),
-      height: Math.round(box.height * origin.height / previous.metrics.height),
-    } : null;
     await removeFromGroup(source);
     if (!connected(source)) return;
     if (target && groups.has(target.group) && connected(target.group.host) &&
         leaves(target.group.tree).includes(target.box.id)) {
       const group = target.group;
-      group.tree = insert(group.tree, target.box.id, source.id, target.edge === 'center' ? 'right' : target.edge);
+      group.tree = nextTree(source, target);
       group.active = source.id;
       source.group = group;
       preventRestore(source.state);
       publish(group);
-    } else showStandalone(source, point, paneSize);
+    } else showStandalone(source, bounds);
   }
 
   function command(state, action, value) {
@@ -315,30 +403,21 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       busy = true;
       move(member, null).catch(() => send(member, 'notice', '无法移出窗格，请重试'))
         .finally(() => { busy = false; });
+    } else if (action === 'font' && fontSizes.has(value)) {
+      state.paneFont = value;
+      send(member, 'font', value);
     } else if (action === 'drag' && !busy && (!drag || drag.source === member)) {
-      if (!drag) drag = { source: member };
-      const point = screen.getCursorScreenPoint();
-      const target = hit(point, member);
-      if (value === 'end') {
-        clearPreview();
-        drag = null;
-        busy = true;
-        move(member, target, point).catch(() => send(member, 'notice', '无法移动窗格，请重试'))
-          .finally(() => { busy = false; });
-      } else preview(target, member);
+      if (!drag && value !== 'end') beginDrag(member);
+      else if (drag && (value === 'end' || !drag.tracker)) updateDrag(value === 'end');
     } else if (action === 'cancel-drag' && drag?.source === member) {
-      clearPreview();
-      drag = null;
+      stopDrag();
     }
   }
 
   function forget(state) {
     const member = state.workspace;
     if (!member) return;
-    if (drag?.source === member || drag?.preview?.group === member.group) {
-      clearPreview();
-      drag = null;
-    }
+    if (drag?.source === member || drag?.target?.group === member.group) stopDrag();
     state.workspace = null;
     windows.delete(member.id);
     removeFromGroup(member).catch(() => {});
@@ -367,7 +446,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return true;
   }
 
-  return { ready, command, forget, activated, prepareClose };
+  return { ready, command, forget, activated, prepareClose, nativeMove };
 }
 
 module.exports = { createWorkspaces };

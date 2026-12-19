@@ -203,7 +203,7 @@ RENDERER_FILES = (
 )
 ARCHIVES = ("app.asar", "webview.asar")
 ASAR_BLOCK_SIZE = 4 * 1024 * 1024
-NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
+NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py", "pane_drag.py")
 CACHE_ARTIFACTS = (*ARCHIVES, *(f"runtime/{name}" for name in NATIVE_HELPERS))
 CACHE_VERSIONS = 3
 MODE_SWITCH_ASSET = "832345.2c90bbffe3.js"

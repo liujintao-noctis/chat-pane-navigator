@@ -119,6 +119,14 @@ export function detachCurrentPane() {
   if (workspace?.enabled) workspace.detach();
 }
 
+export function paneFontSize() {
+  return workspace?.font ?? 100;
+}
+
+export function setPaneFontSize(value) {
+  if (workspace?.enabled) workspace.setFont(value);
+}
+
 function notifyWindow() {
   window.dispatchEvent(new Event('secondary-chat-layout'));
 }

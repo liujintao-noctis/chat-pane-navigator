@@ -394,8 +394,40 @@ function wireWindows() {
         stopWorker(worker, hide);
       });
     }
+    function watchPointer(onSample, onEnd) {
+      const worker = spawn('/usr/bin/python3', ['-EsB', path.join(source, 'pane_drag.py')],
+        { stdio: ['pipe', 'pipe', 'ignore'] });
+      let done = false;
+      let pending;
+      let blocked = false;
+      const end = () => {
+        if (done) return;
+        done = true;
+        onEnd();
+      };
+      const flush = () => {
+        if (done || blocked || pending === undefined || !worker.stdin.writable) return;
+        blocked = !worker.stdin.write(JSON.stringify(pending) + '\n');
+        pending = undefined;
+      };
+      worker.once('error', end);
+      worker.once('close', end);
+      worker.stdin.on('error', end);
+      worker.stdin.on('drain', () => { blocked = false; flush(); });
+      createInterface({ input: worker.stdout }).on('line', line => {
+        const [x, y, released] = line.split(' ').map(Number);
+        if (!done && Number.isFinite(x) && Number.isFinite(y) && (released === 0 || released === 1)) {
+          onSample(released === 1, { x, y });
+        }
+      });
+      return {
+        stop() { done = true; worker.stdin.end(); },
+        preview(model) { pending = model; flush(); },
+      };
+    }
+
     const treeModel = require('./chat-pane-navigator-pane-tree.cjs');
-    return createWorkspaces({ screen, available, treeModel,
+    return createWorkspaces({ screen, available, treeModel, watchPointer,
       track(state) {
         splitChildren.delete(state.win);
         trackMain(state);
@@ -506,6 +538,7 @@ function wireWindows() {
       if (!quitting && workspaces?.prepareClose(state, () => win.close())) event.preventDefault();
     });
     win.on('focus', () => workspaces?.activated(state));
+    win.on('move', () => workspaces?.nativeMove(state));
     win.once('closed', () => leave('closed'));
     win.on('resize', () => {
       if (state.pair?.confirmed) holdPaneVisibilityDuringResize(state.pair, win);

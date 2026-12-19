@@ -38,12 +38,18 @@ export function createWorkspace() {
   let suppressClick = false;
   let resizeObserver;
   let sidebar;
-  let preview;
   const dividers = new Map();
 
   function isHost() { return state?.host === id; }
   function isEmbedded() { return !!state && !isHost(); }
   function isSplit() { return !!state && state.count > 1 && !state.folded; }
+
+  function applyFont(font) {
+    const root = document.documentElement;
+    root.dataset.cpnPaneFont = String(font);
+    root.style.setProperty('--cpn-pane-font-size', `${font}%`);
+    root.style.setProperty('--cpn-pane-font-factor', String(font / 100));
+  }
 
   function setState(next) {
     const wasSplit = isSplit();
@@ -51,6 +57,7 @@ export function createWorkspace() {
     state = next;
     const root = document.documentElement;
     root.setAttribute('data-cpn-workspace', '');
+    if (!before || before.font !== next.font) applyFont(next.font);
     root.toggleAttribute('data-local-pane-folded', isEmbedded() && next.folded);
     if (isEmbedded()) root.dataset.localChatChild = next.host;
     else root.removeAttribute('data-local-chat-child');
@@ -181,36 +188,15 @@ export function createWorkspace() {
     }
   }
 
-  function paintPreview(model) {
-    if (!model) {
-      if (preview) preview.hidden = true;
-      return;
-    }
-    const { box, pane, inset } = model;
-    if (!preview) {
-      preview = document.createElement('div');
-      preview.className = 'local-chat-ui cpn-workspace-preview';
-      preview.setAttribute('aria-hidden', 'true');
-      document.body.append(preview);
-    }
-    const x = pane?.left ?? 0;
-    const y = pane ? pane.top - inset : 0;
-    const left = Math.max(pane?.left ?? 0, box.left) - x;
-    const top = Math.max(pane?.top ?? 0, box.top) - y;
-    const right = Math.min(pane ? pane.left + pane.width : window.innerWidth, box.left + box.width) - x;
-    const bottom = Math.min(pane ? pane.top + pane.height : window.innerHeight, box.top + box.height) - y;
-    preview.hidden = right <= left || bottom <= top;
-    if (!preview.hidden) place(preview, { left, top, width: right - left, height: bottom - top });
-  }
-
-  function stopDrag(commit) {
+  function stopDrag(action) {
     const previous = pointer;
     pointer = null;
     if (dragFrame) cancelAnimationFrame(dragFrame);
     dragFrame = 0;
     if (!previous?.moving) return;
     document.documentElement.removeAttribute('data-cpn-moving');
-    command(commit ? 'drag' : 'cancel-drag', commit ? 'end' : null);
+    if (action === 'commit') command('drag', 'end');
+    else if (action === 'cancel') command('cancel-drag');
   }
 
   function listen() {
@@ -227,7 +213,8 @@ export function createWorkspace() {
       const capture = handle ?? (title ? button : bar);
       pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, moving: false };
       capture.setPointerCapture(event.pointerId);
-      capture.addEventListener('lostpointercapture', () => stopDrag(false), { once: true });
+      // X11 keeps tracking the physical gesture when Chromium loses capture.
+      capture.addEventListener('lostpointercapture', () => stopDrag(), { once: true });
     }, true);
     window.addEventListener('pointermove', event => {
       if (pointer?.id !== event.pointerId || !(event.buttons & 1)) return;
@@ -235,6 +222,8 @@ export function createWorkspace() {
         if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 7) return;
         pointer.moving = suppressClick = true;
         document.documentElement.setAttribute('data-cpn-moving', '');
+        command('drag', 'move');
+        return;
       }
       if (!dragFrame) dragFrame = requestAnimationFrame(() => {
         dragFrame = 0;
@@ -242,10 +231,10 @@ export function createWorkspace() {
       });
     }, true);
     window.addEventListener('pointerup', event => {
-      if (pointer?.id === event.pointerId) stopDrag(true);
+      if (pointer?.id === event.pointerId) stopDrag('commit');
     }, true);
     window.addEventListener('pointercancel', event => {
-      if (pointer?.id === event.pointerId) stopDrag(false);
+      if (pointer?.id === event.pointerId) stopDrag();
     }, true);
     window.addEventListener('click', event => {
       if (event.detail && suppressClick) {
@@ -256,7 +245,7 @@ export function createWorkspace() {
     }, true);
     window.addEventListener('secondary-chat-cancel', () => {
       resizedDivider?.();
-      stopDrag(false);
+      stopDrag('cancel');
     });
     window.addEventListener('keydown', event => {
       if (!resizedDivider || event.key !== 'Escape') return;
@@ -281,7 +270,12 @@ export function createWorkspace() {
           setState(value);
         } else if (action === 'choose') callbacks.choose(value);
         else if (action === 'check-close') command('close-answer', callbacks.canClose());
-        else if (action === 'preview') paintPreview(value);
+        else if (action === 'drag-finished') stopDrag();
+        else if (action === 'font' && state) {
+          state.font = value;
+          applyFont(value);
+          callbacks.layout();
+        }
         else if (action === 'notice') callbacks.notice(value);
       });
       command('ready', id);
@@ -291,6 +285,8 @@ export function createWorkspace() {
     get hasPanes() { return state?.count > 1; },
     get axis() { return isSplit() ? state.axis : null; },
     get inset() { return state?.inset ?? 0; },
+    get font() { return state?.font ?? 100; },
+    setFont(value) { command('font', value); },
     get isPicking() { return !!state?.picker; },
     get otherSelected() { return isHost() && state.active !== id; },
     split(direction, selection) {

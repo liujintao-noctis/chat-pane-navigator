@@ -44,16 +44,24 @@ test('nested divider resizing preserves sibling dimensions and fits narrow windo
   assert.equal(narrow.panes[2].left + narrow.panes[2].width, 500);
 });
 
-function fixture() {
+function fixture({ globalPointer = false } = {}) {
   const session = {};
   const openRequests = [];
   const attachments = new Set();
+  const previews = [];
   let point = { x: 0, y: 0 };
+  let pointerSample;
   const controller = workspace.createWorkspaces({
     screen: { getCursorScreenPoint: () => point,
-      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 2400, height: 1200 } }) },
+      getDisplayNearestPoint: ({ x }) => x >= 1400 ? { id: 2, workArea: { x: 1400, y: -80, width: 1400, height: 980 } }
+        : { id: 1, workArea: { x: 0, y: 0, width: 1400, height: 1000 } } },
     treeModel: tree,
     available: state => !state.win.isDestroyed(),
+    preview: value => previews.push(value),
+    watchPointer: globalPointer ? sample => {
+      pointerSample = sample;
+      return { stop() { pointerSample = null; }, preview() {} };
+    } : undefined,
     preventRestore() {},
     track() {},
     attach(host, child, link, shape) {
@@ -89,7 +97,8 @@ function fixture() {
     controller.command(pane, 'drag', 'end');
     await new Promise(resolve => setImmediate(resolve));
   }
-  return { controller, state, measure, split, drag, attachments };
+  return { controller, state, measure, split, drag, attachments, previews,
+    cursor(x, y) { point = { x, y }; }, sample(released) { pointerSample(released); } };
 }
 
 test('detaching and merging panes retain their existing native window and selection', async () => {
@@ -131,4 +140,43 @@ test('moving the host pane out promotes a remaining pane without opening new win
   assert.equal(c.workspace.group.host.state, b);
   measure(b);
   assert.deepEqual([...attachments].map(link => [link.host, link.child]), [[b, c]]);
+});
+
+test('native title-bar movement can dock on the other display without a renderer pointer-up', async () => {
+  const { controller, state, measure, cursor, sample, previews } = fixture({ globalPointer: true });
+  const destination = state('destination', undefined, { x: 1500, y: -20, width: 1000, height: 800 });
+  measure(destination);
+  const source = state('source', undefined, { x: 430, y: 50, width: 650, height: 540 });
+  source.win.setBounds({ x: 520, y: 50, width: 650, height: 540 });
+  cursor(880, 64);
+  controller.nativeMove(source);
+  sample(false);
+  cursor(1590, -8);
+  sample(false);
+  assert.deepEqual(previews.at(-1), {
+    display: { id: 2, workArea: { x: 1400, y: -80, width: 1400, height: 980 } },
+    bounds: { x: 1500, y: 20, width: 1000, height: 375 }, label: '合并到上方', floating: false,
+  });
+  sample(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(source.workspace.group, destination.workspace.group);
+  assert.equal(previews.at(-1), null);
+  assert.deepEqual(tree.leaves(source.workspace.group.tree), ['source', 'destination']);
+});
+
+test('moving a pane to the second display previews its real window bounds and keeps its font level', async () => {
+  const { controller, state, measure, split, drag, previews } = fixture();
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  controller.command(child, 'font', 130);
+  controller.command(host, 'font', 85);
+  await drag(child, 1750, 200);
+  const indicator = previews.find(model => model?.floating);
+  assert.equal(indicator.display.id, 2);
+  assert.deepEqual(child.win.getNormalBounds(), indicator.bounds);
+  assert.equal(child.messages.filter(([, action]) => action === 'layout').at(-1)[2].font, 130);
+  await drag(child, 900, 350);
+  assert.equal(child.messages.filter(([, action]) => action === 'layout').at(-1)[2].font, 130);
+  assert.equal(host.messages.filter(([, action]) => action === 'layout').at(-1)[2].font, 85);
 });
