@@ -58,10 +58,15 @@ class HandoffReleaseTests(unittest.TestCase):
         source = rb"""
 import assert from 'node:assert/strict';
 const window = new EventTarget();
+let listeners = 0;
+const origAdd = window.addEventListener.bind(window);
+window.addEventListener = (type, fn, opts) => { listeners++; return origAdd(type, fn, opts); };
 let splitOpen = true;
 const document = { documentElement: { matches: () => splitOpen } };
 const cpnSidebarOverride = Symbol();
-const values = new Map();
+const cpnSidebarReset = new WeakSet();
+const P = { l: Symbol() };
+const values = new Map([[P.l, 'work'], [cpnSidebarOverride, null]]);
 const store = { get: key => values.get(key), set: (key, value) => values.set(key, value) };
 const calls = [];
 const U = { X: Symbol(), U: () => calls.push('change topic settings') };
@@ -77,10 +82,24 @@ function switchMode(currentMode, nextMode, codexLocalAccessStatus = 'allowed', o
 }
 switchMode('work', 'codex');
 assert.equal(values.get(cpnSidebarOverride), 'codex');
+assert.equal(listeners, 1);
 switchMode('codex', 'work');
+assert.equal(values.get(cpnSidebarOverride), null);
+switchMode('work', 'codex');
+assert.equal(values.get(cpnSidebarOverride), 'codex');
+assert.equal(listeners, 1);
+// Second caller (df.H) passes native mode 'work' even while override is 'codex'
+switchMode('work', 'work');
+assert.equal(values.get(cpnSidebarOverride), null);
+switchMode('work', 'codex');
 switchMode('work', 'codex', 'denied');
-assert.equal(values.get(cpnSidebarOverride), 'work');
+assert.equal(values.get(cpnSidebarOverride), 'codex');
 assert.deepEqual(calls, []);
+window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
+assert.equal(values.get(cpnSidebarOverride), null);
+switchMode('work', 'codex');
+assert.equal(values.get(cpnSidebarOverride), 'codex');
+assert.equal(listeners, 2);
 window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
 assert.equal(values.get(cpnSidebarOverride), null);
 switchMode('work', 'codex', 'allowed', true);

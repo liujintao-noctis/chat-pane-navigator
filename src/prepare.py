@@ -220,7 +220,8 @@ MODE_SWITCH_PATCH = (
     ),
     (
         b'let K=a.$(S.u,(e,t)=>e.signal$(null,null));function W(e)',
-        b'let K=a.$(S.u,(e,t)=>e.signal$(null,null)),cpnSidebarOverride=a.E(S.u,e=>e.signal$(null,null)), '
+        b'let K=a.$(S.u,(e,t)=>e.signal$(null,null)),cpnSidebarReset=new WeakSet(),'
+        b'cpnSidebarOverride=a.E(S.u,e=>e.signal$(null,null)), '
         b'cpnSidebarMode=a.l(S.u,(e,{get:t})=>e.derived$(null,()=>t(cpnSidebarOverride)??t(P.l)));function W(e)',
     ),
     (
@@ -236,9 +237,12 @@ MODE_SWITCH_PATCH = (
             b'}U.U(e)}if(r===n&&!s)',
             b'}if(!cpnKeepPanes)U.U(e)}'
             b'if(cpnKeepPanes){'
-            b'if(r!==n){if(e.get(cpnSidebarOverride)==null)window.addEventListener('
-            b'"cpn-reset-split-sidebar-mode",()=>e.set(cpnSidebarOverride,null),{once:true});'
-            b'e.set(cpnSidebarOverride,r)}return}if(r===n&&!s)',
+            b'let cpnNext=r===e.get(P.l)?null:r;'
+            b'if(cpnNext!==e.get(cpnSidebarOverride)){'
+            b'if(cpnNext!=null&&!cpnSidebarReset.has(e)){cpnSidebarReset.add(e);'
+            b'window.addEventListener("cpn-reset-split-sidebar-mode",'
+            b'()=>{cpnSidebarReset.delete(e);e.set(cpnSidebarOverride,null)},{once:true})}'
+            b'e.set(cpnSidebarOverride,cpnNext)}return}if(r===n&&!s)',
             1,
         ),
     ),
