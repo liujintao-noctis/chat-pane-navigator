@@ -126,6 +126,19 @@ async function setup(t, { stage: bounds = box(0, 52, 1000, 620), height = 850 } 
   };
 }
 
+test('an asynchronously loaded conversation gains a directory without another route or resize event', async t => {
+  const chat = await setup(t);
+  chat.stage.setAttribute('data-cpn-route-kind', 'chatgpt-thread');
+  chat.update();
+  assert.equal(chat.document.querySelector('button[aria-label="显示或收起目录"]'), null);
+
+  const loaded = chat.turn('loaded', 8, 100, 'Loaded section');
+  chat.mutate(chat.content, { addedNodes: [loaded.block] });
+  chat.update();
+  if (!chat.panel() || chat.panel().hidden) chat.activate();
+  assert.deepEqual(chat.labels(), ['Loaded section']);
+});
+
 test('a route switch recreates the directory for a reused transcript element', async t => {
   const chat = await setup(t);
   const old = chat.turn('old', 8, 80, 'Previous conversation');

@@ -44,7 +44,7 @@ test('nested divider resizing preserves sibling dimensions and fits narrow windo
   assert.equal(narrow.panes[2].left + narrow.panes[2].width, 500);
 });
 
-function fixture({ globalPointer = false, waitForDetach = () => {} } = {}) {
+function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () => {} } = {}) {
   const session = {};
   const openRequests = [];
   const attachments = new Set();
@@ -52,16 +52,18 @@ function fixture({ globalPointer = false, waitForDetach = () => {} } = {}) {
   const activations = [];
   let point = { x: 0, y: 0 };
   let pointerSample;
+  let endPointer;
   const controller = workspace.createWorkspaces({
-    screen: { getCursorScreenPoint: () => point,
+    screen: { getCursorScreenPoint: () => point, screenToDipPoint,
       getDisplayNearestPoint: ({ x }) => x >= 1400 ? { id: 2, workArea: { x: 1400, y: -80, width: 1400, height: 980 } }
         : { id: 1, workArea: { x: 0, y: 0, width: 1400, height: 1000 } } },
     treeModel: tree,
     available: state => !state.win.isDestroyed(),
     preview: value => previews.push(value),
     activatePane(host, child) { activations.push([host, child]); },
-    watchPointer: globalPointer ? sample => {
+    watchPointer: globalPointer ? (sample, end) => {
       pointerSample = sample;
+      endPointer = end;
       return { stop() { pointerSample = null; }, preview() {} };
     } : undefined,
     preventRestore() {},
@@ -104,7 +106,10 @@ function fixture({ globalPointer = false, waitForDetach = () => {} } = {}) {
     await new Promise(resolve => setImmediate(resolve));
   }
   return { controller, state, measure, split, drag, attachments, previews, openRequests, activations,
-    cursor(x, y) { point = { x, y }; }, sample(released) { pointerSample(released, point); } };
+    cursor(x, y) { point = { x, y }; },
+    sample(released, physical = point) { pointerSample(released, physical); },
+    endPointer() { endPointer(); },
+  };
 }
 
 test('detaching and merging panes retain their existing native window and selection', async () => {
@@ -208,6 +213,42 @@ test('native title-bar movement can dock on the other display without a renderer
   assert.equal(source.workspace.group, destination.workspace.group);
   assert.equal(previews.at(-1), null);
   assert.deepEqual(tree.leaves(source.workspace.group.tree), ['source', 'destination']);
+});
+
+test('drag release uses the X11 sample even if Electron and renderer report stale positions', async () => {
+  const { controller, state, measure, split, cursor, sample, previews } = fixture({
+    globalPointer: true,
+    screenToDipPoint: ({ x, y }) => ({ x: x / 2, y: y / 2 }),
+  });
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  cursor(760, 70);
+  controller.command(child, 'drag', 'move');
+  sample(false, { x: 3280, y: 600 });
+  assert.equal(previews.at(-1).display.id, 2);
+  controller.command(child, 'drag', 'end');
+  assert.equal(child.workspace.group, host.workspace.group);
+  sample(true, { x: 3280, y: 600 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.notEqual(child.workspace.group, host.workspace.group);
+  assert.ok(child.win.getBounds().x >= 1400);
+});
+
+test('a stopped X11 tracker still allows a renderer release to finish the drag', async () => {
+  const { controller, state, measure, split, cursor, endPointer } = fixture({ globalPointer: true });
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  cursor(760, 70);
+  controller.command(child, 'drag', 'move');
+  cursor(1650, 300);
+  controller.command(child, 'drag', 'end');
+  assert.equal(child.workspace.group, host.workspace.group);
+  endPointer();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.notEqual(child.workspace.group, host.workspace.group);
+  assert.ok(child.win.getBounds().x >= 1400);
 });
 
 test('detached windows can change their font independently and adopt the destination font when merged', async () => {

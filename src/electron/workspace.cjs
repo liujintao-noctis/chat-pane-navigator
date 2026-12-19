@@ -324,10 +324,14 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return true;
   }
 
+  function pointerPosition({ physical }) {
+    return (physical && screen.screenToDipPoint?.(physical)) || screen.getCursorScreenPoint();
+  }
+
   function updateDrag(released = false) {
     if (!drag || !connected(drag.source)) return;
     if (drag.resize) return updateResize(released);
-    const point = screen.getCursorScreenPoint();
+    const point = pointerPosition(drag);
     const target = hit(point, drag.source);
     drag.target = target;
     if (!released) return indicate(target, point);
@@ -358,9 +362,21 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     }, () => {
       if (drag !== capture) return;
       if (capture.native) stopDrag();
-      else capture.tracker = null;
+      else {
+        capture.tracker = null;
+        capture.physical = null;
+        if (capture.rendererReleased) updateDrag(true);
+      }
     });
     if (!capture.native) updateDrag();
+  }
+
+  function updateFromRenderer(value) {
+    const released = value === 'end';
+    if (!drag.tracker) updateDrag(released);
+    // The native tracker observes the actual release position even when the
+    // renderer reports pointer-up first or Electron still has a stale cursor.
+    else if (released) drag.rendererReleased = true;
   }
 
   function beginResize(member, value) {
@@ -554,7 +570,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       if (value === 'end' || !drag.tracker) updateDrag(value === 'end');
     } else if (action === 'drag' && !busy && !group.transition && (!drag || (drag.source === member && !drag.resize))) {
       if (!drag && value !== 'end') beginDrag(member);
-      else if (drag && (value === 'end' || !drag.tracker)) updateDrag(value === 'end');
+      else if (drag) updateFromRenderer(value);
     } else if (action === 'cancel-drag' && drag?.source === member) {
       cancelDrag();
     }

@@ -1489,7 +1489,8 @@ const changes = new MutationObserver(records => {
     if (target.closest?.('.local-chat-ui')) continue;
     if (directory?.content.contains(target) &&
         !['data-conversation-id', 'data-thread-id', 'data-cpn-route-kind'].includes(record.attributeName)) continue;
-    if (!directory && target.closest?.('.thread-scroll-container') &&
+    if (!directory && routeConversationType(observedView) !== 'chatgpt' &&
+        target.closest?.('.thread-scroll-container') &&
         !['data-conversation-id', 'data-thread-id', 'data-cpn-active-topic', 'data-cpn-route-kind']
           .includes(record.attributeName)) continue;
     if (directory && target === document.body &&
@@ -1527,6 +1528,11 @@ function observeShell(chat, codexHeader, activeView) {
     }
   }
   for (const node of shell) changes.observe(node, options);
+  if (!chat && routeConversationType(activeView) === 'chatgpt') {
+    // A restored thread can mount its turns after the shell and route. Watch
+    // the loading view until the directory can observe the transcript itself.
+    changes.observe(activeView, { ...options, subtree: true });
+  }
   const sidebar = document.getElementById('app-shell-sidebar');
   if (sidebar && !shell.has(sidebar)) {
     changes.observe(sidebar, { subtree: true, attributes: true, attributeFilter: ['data-sidebar-mode'] });
