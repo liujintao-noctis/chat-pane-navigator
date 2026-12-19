@@ -425,13 +425,20 @@ test('codex mode hides the chat directory and keeps only the split bar', async t
   assert.equal(codexTools.getAttribute('data-codex-split'), 'true');
   assert.ok(codexTools.querySelector('#secondary-chat-split'));
   assert.equal(codexTools.querySelector('button[aria-label="显示或收起目录"]'), null);
-  assert.equal(codexTools.querySelector('button[aria-label="切换全宽与标准宽度"]'), null);
+  const codexWidth = codexTools.querySelector('button[aria-label="切换全宽与标准宽度"]');
+  assert.equal(codexWidth.getAttribute('aria-pressed'), 'true');
+  assert.equal(chat.stage.hasAttribute('data-cpn-codex-wide'), true);
+  codexWidth.click();
+  assert.equal(codexWidth.getAttribute('aria-pressed'), 'false');
+  assert.equal(chat.stage.hasAttribute('data-cpn-codex-wide'), false);
+  codexWidth.click();
 
   sidebarList.setAttribute('data-sidebar-mode', 'work');
   chat.mutate(sidebarList, { type: 'attributes', attributeName: 'data-sidebar-mode' });
   chat.update();
   assert.ok(chat.panel());
   assert.equal(chat.stage.style.getPropertyValue('--cpn-native-rail-height'), '');
+  assert.equal(chat.stage.hasAttribute('data-cpn-codex-wide'), false);
   assert.equal(chat.document.getElementById('secondary-chat-tools').hasAttribute('data-codex-split'), false);
 
   chat.document.documentElement.setAttribute('data-cpn-product-mode', 'codex');

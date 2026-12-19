@@ -14,7 +14,7 @@ const turnBlocks = '[data-virtualized-turn], [data-turn-key]';
 const turnContent = '[data-virtualized-turn-content], [data-message-id]';
 const turnGap = 145;
 const menuSelector = '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
-const preferences = { docked: true, wide: true };
+const preferences = { docked: true, wide: true, codexWide: true };
 const svgPaths = {
   list: 'M8 6h13M8 12h13M8 18h13M3 6h.3M3 12h.3M3 18h.3',
   expand: 'M3 6v12M21 6v12M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3',
@@ -367,6 +367,7 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   const headerKey = [
     Math.round(headerRect.left), Math.round(headerRect.top), Math.round(headerRect.width), Math.round(headerRect.height),
     Math.round(paneRight), hasThread ? 1 : 0, isRight() ? 1 : 0, isSplit() ? 1 : 0, hasSecondaryChat() ? 1 : 0,
+    owner.widthButton?.hidden ? 1 : 0,
     ...nativeButtons.map(({ area }) => `${Math.round(area.left)},${Math.round(area.right)}`),
     quotaLabel?.getAttribute('data-cpn-quota-label') || '',
     quotaLabel?.textContent || '', quotaLabel ? Math.round(rect(quotaLabel).width) : 0,
@@ -1314,12 +1315,17 @@ class CodexSplitBar {
     this.tools.setAttribute('data-codex-split', 'true');
     this.tools.setAttribute('role', 'toolbar');
     this.tools.setAttribute('aria-label', 'Codex 分屏');
+    this.widthButton = button('切换全宽与标准宽度', () => {
+      preferences.codexWide = !preferences.codexWide;
+      this.position();
+    }, 'expand', '全宽');
+    this.widthButton.hidden = true;
     this.splitButton = splitToggle();
     this.moveButton = paneMoveButton(button('移动窗格', () => {}, null, '⠿'));
     this.closeButton = button('关闭此窗格', closeCurrentPane, null, '×');
     this.closeButton.classList.add('cpn-pane-close');
     this.moveButton.hidden = this.closeButton.hidden = true;
-    this.tools.append(this.splitButton, this.moveButton, this.closeButton);
+    this.tools.append(this.widthButton, this.splitButton, this.moveButton, this.closeButton);
     this.toast = element('div', 'local-chat-ui');
     this.toast.id = 'secondary-chat-toast';
     this.toast.setAttribute('role', 'status');
@@ -1345,8 +1351,12 @@ class CodexSplitBar {
     const railScope = paneIsCodex ? scroller?.parentElement : null;
     if (railScope !== this.railScope) {
       this.railScope?.style.removeProperty('--cpn-native-rail-height');
+      this.railScope?.removeAttribute('data-cpn-codex-wide');
       this.railScope = railScope;
     }
+    this.widthButton.hidden = !railScope || !scroller.querySelector(contentSelector);
+    pressed(this.widthButton, preferences.codexWide);
+    railScope?.toggleAttribute('data-cpn-codex-wide', !this.widthButton.hidden && preferences.codexWide);
     if (railScope) {
       const scrollBounds = rect(scroller);
       pixels(railScope, '--cpn-native-rail-height', Math.max(24, scrollBounds.height * .78 / boxZoom(scroller, scrollBounds)));
@@ -1362,6 +1372,7 @@ class CodexSplitBar {
     this.tools.remove();
     this.toast.remove();
     this.railScope?.style.removeProperty('--cpn-native-rail-height');
+    this.railScope?.removeAttribute('data-cpn-codex-wide');
     if (this.splitButton === menuOwner) closeMenu();
     this.header?.removeAttribute('data-cpn-header-cramped');
     this.titleArea?.style.removeProperty('--local-chat-toolbar-space');
