@@ -869,10 +869,15 @@ html[data-cpn-workspace][data-cpn-active-pane] :is(
 }
 .cpn-workspace-divider[aria-orientation="vertical"]::after { width: 3px; height: 27px; }
 .cpn-workspace-divider:focus-visible::after { background: var(--nav-active); }
+.cpn-window-grips {
+    /* The grip container must stack above the native titlebar. */
+    z-index: 60;
+    pointer-events: none;
+}
 .cpn-window-grip {
     --cpn-grip: 7px;
     position: fixed;
-    z-index: 60;
+    pointer-events: auto;
     touch-action: none;
     -webkit-app-region: no-drag;
 }
@@ -901,6 +906,11 @@ html[data-cpn-workspace][data-cpn-active-pane] :is(
     width: var(--cpn-grip);
     height: var(--cpn-grip);
     cursor: nesw-resize;
+}
+/* Leave the system caption controls and the native right resize edge clickable. */
+.cpn-window-grip[data-edge="topright"] {
+    top: env(titlebar-area-height, 0px);
+    right: var(--cpn-grip);
 }
 #secondary-split-menu .cpn-pane-font-options {
     padding: 6px 4px;

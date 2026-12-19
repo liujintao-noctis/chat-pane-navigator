@@ -311,6 +311,19 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return current;
   }
 
+  function cancelDrag() {
+    const { source, resize, lastBounds, bounds } = drag;
+    if (resize === 'frame' && lastBounds) source.state.win.setBounds(bounds);
+    stopDrag();
+  }
+
+  function cancelFromKeyboard(state) {
+    const member = state.workspace;
+    if (!drag || !member || !connected(member) || drag.source.state.session !== state.session) return false;
+    cancelDrag();
+    return true;
+  }
+
   function updateDrag(released = false) {
     if (!drag || !connected(drag.source)) return;
     if (drag.resize) return updateResize(released);
@@ -543,8 +556,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       if (!drag && value !== 'end') beginDrag(member);
       else if (drag && (value === 'end' || !drag.tracker)) updateDrag(value === 'end');
     } else if (action === 'cancel-drag' && drag?.source === member) {
-      if (drag.resize === 'frame' && drag.lastBounds) member.state.win.setBounds(drag.bounds);
-      stopDrag();
+      cancelDrag();
     }
   }
 
@@ -585,7 +597,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return true;
   }
 
-  return { ready, command, forget, activated, prepareClose, nativeMove, frameChanged };
+  return { ready, command, forget, activated, prepareClose, nativeMove, frameChanged, cancelFromKeyboard };
 }
 
 module.exports = { createWorkspaces };

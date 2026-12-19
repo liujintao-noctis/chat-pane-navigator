@@ -550,6 +550,12 @@ function wireWindows() {
       if (!quitting && workspaces?.prepareClose(state, () => win.close())) event.preventDefault();
     });
     win.on('focus', () => workspaces?.activated(state));
+    wc.on('before-input-event', (event, input) => {
+      // X11 may hand keyboard focus to an embedded pane during a drag.
+      if (input.type === 'keyDown' && input.key === 'Escape' && workspaces?.cancelFromKeyboard(state)) {
+        event.preventDefault();
+      }
+    });
     for (const event of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) {
       win.on(event, () => workspaces?.frameChanged(state));
     }

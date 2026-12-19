@@ -252,6 +252,29 @@ test('native divider guide moves across an embedded window while the layout wait
   assert.equal(previews.at(-1), null);
 });
 
+test('Escape in an embedded pane cancels the host divider without applying the preview', () => {
+  const { controller, state, measure, split, cursor, sample, previews } = fixture({ globalPointer: true });
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'bottom');
+  const group = host.workspace.group;
+  const initial = group.grid.dividers[0];
+  cursor(300, initial.top + 5);
+  controller.command(host, 'resize-start', { kind: 'divider', path: '' });
+  sample(false);
+  cursor(300, initial.top + 125);
+  sample(false);
+
+  assert.equal(controller.cancelFromKeyboard({ session: host.session }), false);
+  assert.equal(previews.at(-1).guide, true);
+  assert.equal(controller.cancelFromKeyboard(child), true);
+  assert.equal(previews.at(-1), null);
+  assert.equal(group.tree.ratio, .5);
+  controller.command(host, 'resize-update', 'end');
+  assert.equal(group.tree.ratio, .5);
+  assert.equal(controller.cancelFromKeyboard(child), false);
+});
+
 test('each embedded titlebar is clipped according to its own chrome height and display scale', () => {
   const { controller, state, split, attachments } = fixture();
   const host = state('host');
