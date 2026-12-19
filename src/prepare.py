@@ -39,6 +39,12 @@ HANDOFF_HOST_ASSET = ".vite/build/app-server-host-525-4e1bd219c5848b40.js"
 HANDOFF_HOST_DIGEST = "aaa34c12bb410dae44884ce863d138bdc2d188217f583444172650c833e2bbe9"
 HANDOFF_VIEW_ASSET = "318182.266fcaf111.js"
 HANDOFF_VIEW_DIGEST = "bcefb63edf4fff38f6b0140ba6ebe99b4e7f96a33f1db3e7608cee0a584ceac8"
+PANE_VIEW_PATCH = (
+    (b'"data-app-shell-shared-local-frame":!0,"data-app-shell-active-page":f,',
+     b'"data-cpn-route-kind":c?u.route.routeKind:void 0,'),
+    (b'{ref:L,className:P,"data-app-shell-active-page":I,',
+     b'"data-cpn-route-kind":I?x.route.routeKind:void 0,'),
+)
 HANDOFF_VIEW_PATCH = (
     (
         b'"data-app-shell-shared-local-frame":!0,"data-app-shell-active-page":f,children:n',
@@ -198,6 +204,22 @@ ASAR_BLOCK_SIZE = 4 * 1024 * 1024
 NATIVE_HELPERS = ("split.py", "pane_geometry.py", "x11_pane.py")
 CACHE_ARTIFACTS = (*ARCHIVES, *(f"runtime/{name}" for name in NATIVE_HELPERS))
 CACHE_VERSIONS = 3
+MODE_SWITCH_ASSET = "832345.2c90bbffe3.js"
+MODE_SWITCH_DIGEST = "1a4d27fcdc94af1e003ece90f4d293088f85aca77cbbec34df5b59c586301c8a"
+MODE_SWITCH_PATCH = (
+    (
+        b'let m=E.a(e,"work"===r?E.O:E._);if(c&&Q(e,m),s)return void a("/");'
+        b'let g=e.get(D.o);if(null!=g&&null!=u&&("work"===r||null!=F.O(g)))'
+        b'{u.state?.sidebarThreadLocationId!=null&&a(i.Hb(u),{replace:!0,state:{...u.state,sidebarThreadLocationId:null}});return}',
+        b'let m=E.a(e,"work"===r?E.O:E._);'
+        b'if(document.documentElement.dataset.cpnProductMode=r,c&&Q(e,m),s)return void a("/");',
+    ),
+    (
+        b'O=A||f?"codex":m,T="denied"!==j.status||"unsupported-surface"===j.reason,k=C||f||!1;return ',
+        b'O=A||f?"codex":m,T="denied"!==j.status||"unsupported-surface"===j.reason,k=C||f||!1;'
+        b'document.documentElement.dataset.cpnProductMode!==O&&(document.documentElement.dataset.cpnProductMode=O);return ',
+    ),
+)
 READING_ANCHOR_ASSET = "841092.457e822f90.js"
 READING_ANCHOR_DIGEST = "4bdf6d039fc4d909f1f579b8a88657ae3221a837cf6ab804d0a20db6c28aec36"
 READING_ANCHOR_ALLOWED = b'tN&&rx.current?.routeBookmark==null&&"browser"!==rb.dataset.threadReading'
@@ -532,6 +554,22 @@ def add_handoff_view_markers(data):
     return data
 
 
+def add_pane_view_markers(data):
+    if any(data.count(anchor) != 1 for anchor, _ in PANE_VIEW_PATCH):
+        raise ArchiveError("当前客户端版本无法识别分屏中的对话类型。")
+    for anchor, marker in PANE_VIEW_PATCH:
+        data = data.replace(anchor, anchor + marker, 1)
+    return data
+
+
+def isolate_product_mode(data):
+    if any(data.count(old) != 1 for old, _ in MODE_SWITCH_PATCH):
+        raise ArchiveError("当前客户端版本无法隔离 ChatGPT 与 Codex 模式视图。")
+    for old, new in MODE_SWITCH_PATCH:
+        data = data.replace(old, new, 1)
+    return data
+
+
 def mark_released_topics(data, project, status):
     old = b"delete e.passiveTurnId,e.threadRuntimeStatus=" + status + b"});"
     replacement = (
@@ -618,8 +656,8 @@ def label_quota_title(data):
         ), (
             b'let U=B??void 0;return M[6]!==z',
             b'let U=B??void 0,cpnThreadHost=s._(cpnTitleThreadStore.n9,N),'
-            b'cpnHost=window.cpnQuotaSource&&null!=N?(window.cpnQuotaSource.hostFor(N)??cpnThreadHost):null,'
-            b'cpnQuotaHost=cpnHost==="local"||cpnHost==="cpn-cli-quota"?cpnHost:null;'
+            b'cpnHost=window.cpnQuotaSource?(null!=N?(window.cpnQuotaSource.hostFor(N)??cpnThreadHost):"chatgpt"):null,'
+            b'cpnQuotaHost=cpnHost==="local"||cpnHost==="cpn-cli-quota"||cpnHost==="chatgpt"?cpnHost:null;'
             b'return M[48]!==cpnQuotaHost||M[6]!==z',
         ), (
             b'M[26]!==k?(b=null!=N?',
@@ -656,8 +694,8 @@ def label_alternate_quota_title(data):
         ), (
             b'let L=B??void 0;return C[6]!==q',
             b'let L=B??void 0,cpnThreadHost=o._(cpnTitleThreadStore.n9,S),'
-            b'cpnHost=window.cpnQuotaSource&&null!=S?(window.cpnQuotaSource.hostFor(S)??cpnThreadHost):null,'
-            b'cpnQuotaHost=cpnHost==="local"||cpnHost==="cpn-cli-quota"?cpnHost:null;'
+            b'cpnHost=window.cpnQuotaSource?(null!=S?(window.cpnQuotaSource.hostFor(S)??cpnThreadHost):"chatgpt"):null,'
+            b'cpnQuotaHost=cpnHost==="local"||cpnHost==="cpn-cli-quota"||cpnHost==="chatgpt"?cpnHost:null;'
             b'return C[48]!==cpnQuotaHost||C[6]!==q',
         ), (
             b'C[26]!==P?(v=null!=S?',
@@ -869,9 +907,17 @@ def build(source, destination, archive, assets, account_patch=None):
             data = read_entry(source, start, size, entry)
             return data if sha256(data).hexdigest() == digest else b""
 
+        mode_switch = recognized_module(MODE_SWITCH_ASSET, MODE_SWITCH_DIGEST)
+        if mode_switch:
+            register(modules, MODE_SWITCH_ASSET, isolate_product_mode(mode_switch))
+
+        view = recognized_module(HANDOFF_VIEW_ASSET, HANDOFF_VIEW_DIGEST)
         if shared_project:
-            view = recognized_module(HANDOFF_VIEW_ASSET, HANDOFF_VIEW_DIGEST)
-            register(modules, HANDOFF_VIEW_ASSET, add_handoff_view_markers(view))
+            view = add_handoff_view_markers(view)
+        if view:
+            register(modules, HANDOFF_VIEW_ASSET, add_pane_view_markers(view))
+
+        if shared_project:
             title_asset = "619901.a67f4a78c8.js"
             title = recognized_module(title_asset, "0e6c198f2ce088e190eec4b0ced9d8c13c013cb9739a993b7909a120d1e50618")
             register(modules, title_asset, label_quota_title(title))

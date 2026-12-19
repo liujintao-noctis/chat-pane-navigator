@@ -403,3 +403,175 @@ test('the directory in a short stacked pane can extend past the composer', async
   panel.querySelector('.nav-head .nav-action[aria-label="收起目录"]').click();
   assert.equal(panel.hidden, true);
 });
+
+test('codex mode hides the chat directory and keeps only the split bar', async t => {
+  const chat = await setup(t);
+  chat.turn('a', 8, 70, 'Heading');
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  const sidebarList = chat.add(sidebar, 'div', { 'data-sidebar-mode': 'work' });
+  chat.update();
+  assert.ok(chat.panel());
+  assert.ok(chat.document.getElementById('secondary-chat-tools').querySelector('button[aria-label="显示或收起目录"]'));
+  assert.equal(chat.stage.hasAttribute('data-local-chat-stage'), true);
+
+  sidebarList.setAttribute('data-sidebar-mode', 'codex');
+  chat.mutate(sidebarList, { type: 'attributes', attributeName: 'data-sidebar-mode' });
+  chat.update();
+  assert.equal(chat.panel(), null);
+  assert.equal(chat.stage.hasAttribute('data-local-chat-stage'), false);
+  assert.equal(chat.stage.hasAttribute('data-chat-wide'), false);
+  const codexTools = chat.document.getElementById('secondary-chat-tools');
+  assert.equal(codexTools.getAttribute('data-codex-split'), 'true');
+  assert.ok(codexTools.querySelector('#secondary-chat-split'));
+  assert.equal(codexTools.querySelector('button[aria-label="显示或收起目录"]'), null);
+  assert.equal(codexTools.querySelector('button[aria-label="切换全宽与标准宽度"]'), null);
+
+  sidebarList.setAttribute('data-sidebar-mode', 'work');
+  chat.mutate(sidebarList, { type: 'attributes', attributeName: 'data-sidebar-mode' });
+  chat.update();
+  assert.ok(chat.panel());
+  assert.equal(chat.document.getElementById('secondary-chat-tools').hasAttribute('data-codex-split'), false);
+
+  chat.document.documentElement.setAttribute('data-cpn-product-mode', 'codex');
+  chat.mutate(chat.document.documentElement, { type: 'attributes', attributeName: 'data-cpn-product-mode' });
+  chat.update();
+  assert.equal(chat.panel(), null);
+  assert.equal(chat.document.getElementById('secondary-chat-tools').getAttribute('data-codex-split'), 'true');
+});
+
+test('codex split bar clears a wide group of right-aligned header buttons', async t => {
+  const chat = await setup(t);
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  chat.add(sidebar, 'div', { 'data-sidebar-mode': 'codex' });
+  const header = chat.document.querySelector('header.shell-header-controls');
+  // Three right-aligned icon buttons extending ~216px from the right edge (share, diff, panel).
+  for (const left of [784, 860, 936]) {
+    const btn = chat.add(header, 'button');
+    btn.bounds = box(left, 10, 44, 32);
+  }
+  chat.update();
+  const codexTools = chat.document.getElementById('secondary-chat-tools');
+  codexTools.bounds = box(0, 0, 72, 32);
+  chat.view.dispatchEvent(new Event('resize'));
+  chat.update();
+  assert.ok(parseFloat(codexTools.style.left) + 72 <= 784);
+});
+
+test('codex split bar constrains the shared title and quota badge wrapper', async t => {
+  const chat = await setup(t);
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  chat.add(sidebar, 'div', { 'data-sidebar-mode': 'codex' });
+  const header = chat.document.querySelector('header.shell-header-controls');
+  const titleWrap = chat.add(header, 'div');
+  titleWrap.bounds = box(10, 10, 820, 32);
+  const titleBtn = chat.add(titleWrap, 'button');
+  titleBtn.textContent = 'Long Codex task title';
+  titleBtn.bounds = box(10, 10, 680, 32);
+  const quotaBadge = chat.add(titleWrap, 'span', { 'data-cpn-quota-label': 'cpn-cli-quota' });
+  quotaBadge.textContent = '主 CLI 额度';
+  quotaBadge.bounds = box(700, 10, 110, 24);
+  for (const left of [840, 900, 950]) {
+    const btn = chat.add(header, 'button');
+    btn.bounds = box(left, 10, 40, 32);
+  }
+  chat.update();
+  const codexTools = chat.document.getElementById('secondary-chat-tools');
+  codexTools.bounds = box(0, 0, 72, 32);
+  chat.view.dispatchEvent(new Event('resize'));
+  chat.update();
+  assert.equal(titleWrap.hasAttribute('data-local-chat-caption'), true);
+  assert.equal(titleBtn.hasAttribute('data-local-chat-caption'), false);
+  const maxW = parseFloat(titleWrap.style.getPropertyValue('--local-chat-toolbar-space'));
+  assert.ok(maxW <= parseFloat(codexTools.style.left) - 10);
+});
+
+test('codex sidebar task rows inside listitem receive split context menu items', async t => {
+  const chat = await setup(t);
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  chat.add(sidebar, 'div', { 'data-sidebar-mode': 'codex' });
+  const item = chat.add(sidebar, 'div', { role: 'listitem' });
+  const row = chat.add(item, 'button', { 'data-sidebar-cycle-item': '', 'data-sidebar-archive-thread-id': 'task-1' });
+  row.textContent = 'Codex task';
+  const menu = chat.add(chat.document.body, 'div', { role: 'menu', 'data-state': 'open' });
+  const openWin = chat.add(menu, 'div', { role: 'menuitem' });
+  openWin.textContent = '在新窗口中打开';
+  fire(chat.document, 'contextmenu', { target: row });
+  await Promise.resolve();
+  chat.update();
+  assert.equal(menu.querySelectorAll('.secondary-chat-command').length, 2);
+});
+
+test('local-thread panes inside ChatGPT mode hide the chat directory and mark pane kind codex', async t => {
+  const chat = await setup(t);
+  chat.turn('a', 8, 70, 'Heading');
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  chat.add(sidebar, 'div', { 'data-sidebar-mode': 'work' });
+  const header = chat.document.querySelector('header.shell-header-controls');
+  const badge = chat.add(header, 'span', { 'data-cpn-quota-label': 'chatgpt' });
+  chat.update();
+  assert.ok(chat.panel());
+  assert.equal(chat.document.documentElement.getAttribute('data-cpn-pane-kind'), 'chat');
+
+  badge.setAttribute('data-cpn-quota-label', 'local');
+  chat.mutate(badge, { type: 'attributes', attributeName: 'data-cpn-quota-label' });
+  chat.update();
+  assert.equal(chat.panel(), null);
+  assert.equal(chat.document.documentElement.getAttribute('data-cpn-pane-kind'), 'codex');
+  assert.equal(chat.document.getElementById('secondary-chat-tools').getAttribute('data-codex-split'), 'true');
+
+  badge.setAttribute('data-cpn-quota-label', 'chatgpt');
+  chat.mutate(badge, { type: 'attributes', attributeName: 'data-cpn-quota-label' });
+  chat.update();
+  assert.ok(chat.panel());
+  assert.equal(chat.document.documentElement.getAttribute('data-cpn-pane-kind'), 'chat');
+});
+
+test('an active ChatGPT thread keeps its directory when the sidebar is in Codex mode', async t => {
+  const chat = await setup(t);
+  chat.turn('a', 8, 70, 'Chat heading');
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  chat.add(sidebar, 'div', { 'data-sidebar-mode': 'codex' });
+  chat.stage.setAttribute('data-cpn-route-kind', 'chatgpt-thread');
+  chat.update();
+  assert.deepEqual(chat.labels(), ['Chat heading']);
+
+  chat.stage.setAttribute('data-cpn-route-kind', 'local-thread');
+  chat.mutate(chat.stage, { type: 'attributes', attributeName: 'data-cpn-route-kind' });
+  chat.update();
+  assert.equal(chat.panel(), null);
+  assert.equal(chat.document.documentElement.getAttribute('data-cpn-pane-kind'), 'codex');
+});
+
+test('cramped narrow header marks cramped state and keeps split controls compact', async t => {
+  const chat = await setup(t, { stage: box(0, 52, 360, 620) });
+  const header = chat.document.querySelector('header.shell-header-controls');
+  header.bounds = box(0, 8, 360, 36);
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  chat.add(sidebar, 'div', { 'data-sidebar-mode': 'codex' });
+  chat.update();
+  assert.equal(header.hasAttribute('data-cpn-header-cramped'), true);
+  assert.equal(chat.document.getElementById('secondary-chat-tools').hasAttribute('data-tiny'), true);
+});
+
+test('codex split bar clears a wider right-side action button such as Exit', async t => {
+  const chat = await setup(t, { stage: box(0, 52, 700, 620) });
+  const header = chat.document.querySelector('header.shell-header-controls');
+  header.bounds = box(0, 8, 700, 36);
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  chat.add(sidebar, 'div', { 'data-sidebar-mode': 'codex' });
+  const exitButton = chat.add(header, 'button');
+  exitButton.bounds = box(496, 12, 136, 28);
+  exitButton.textContent = '退出浏览器';
+  const panelButton = chat.add(header, 'button');
+  panelButton.bounds = box(652, 12, 32, 28);
+  chat.update();
+  const codexTools = chat.document.getElementById('secondary-chat-tools');
+  assert.ok(parseFloat(codexTools.style.left) + codexTools.bounds.width <= exitButton.bounds.left);
+  const before = parseFloat(codexTools.style.left);
+
+  exitButton.bounds = box(440, 12, 192, 28);
+  chat.mutate(exitButton, { type: 'attributes', attributeName: 'data-state' });
+  chat.update();
+  assert.ok(parseFloat(codexTools.style.left) < before);
+  assert.ok(parseFloat(codexTools.style.left) + codexTools.bounds.width <= exitButton.bounds.left);
+});

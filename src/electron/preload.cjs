@@ -150,6 +150,7 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     surfaceResize = new ResizeObserver(scheduleMeasure);
     surfaceObserver = new MutationObserver(records => {
       if (records.some(record => {
+        if (record.target.closest?.('.local-chat-ui')) return false;
         if (record.target.closest?.(surfaceSelector)) return true;
         if (record.type === 'attributes') return containsSurface(record.target);
         return Array.from(record.addedNodes).some(containsSurface) ||
