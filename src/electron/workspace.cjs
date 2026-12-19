@@ -211,6 +211,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         group.tree = replace(group.tree, request.target, id);
         group.slots.delete(request.target);
         member.slot = request.slot;
+        member.owner = group.owner;
       } else group.tree = insert(group.tree, request.target, id, request.edge);
       group.active = id;
       group.folded = false;
@@ -239,6 +240,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   function makeRestoredGroup(member, { scope, snapshot }) {
     const group = groupFor(member);
     group.owner = scope;
+    member.owner = scope;
     group.slots = new Map();
     group.font = snapshot.font;
     const ids = new Map();
@@ -310,6 +312,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
 
   function reportReference(member, ref) {
     member.ref = library.referenceOf(ref);
+    if (member.ref && !member.owner && !member.ownerCheck) {
+      member.ownerCheck = library.scope().then(scope => {
+        if (scope && connected(member)) member.owner = scope;
+      }).catch(() => {}).finally(() => { member.ownerCheck = null; });
+    }
     send(member, 'reference-ready', member.ref);
     if (member.slot && !member.slot.ref && member.ref) {
       const slot = member.slot;
@@ -357,8 +364,12 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     const sendResult = value => send(member, 'library', value);
     try {
       const scope = await library.scope();
+      await member.ownerCheck;
       if (!connected(member) || member.group !== group) return;
-      if (!scope || (group.owner && group.owner !== scope)) throw new Error('当前桌面账号尚未就绪');
+      if (!scope || (group.owner && group.owner !== scope) || (member.owner && member.owner !== scope)) {
+        throw new Error('当前窗格与已登录的桌面账号不匹配');
+      }
+      if (member.ref && member.owner !== scope) throw new Error('尚未确认当前会话归属，请重新打开会话');
       const { action, id, name, mark } = request ?? {};
       if (action === 'restore') {
         if (busy || drag || group.transition) throw new Error('请等当前窗格操作完成后再恢复');
@@ -369,10 +380,21 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       }
       if (action === 'save') {
         if (busy || drag || settling(group)) throw new Error('请等窗格连接完成后再保存');
+        const tree = group.tree;
+        const panes = members(group);
+        await Promise.all(panes.map(pane => pane.ownerCheck));
+        const confirmedScope = await library.scope();
+        if (!connected(member) || member.group !== group) return;
+        if (group.tree !== tree || busy || drag || settling(group) || confirmedScope !== scope) {
+          throw new Error('保存期间布局或账号已变化，请重试');
+        }
+        if (panes.some(pane => pane.ref && pane.owner !== scope)) {
+          throw new Error('有窗格的账号归属尚未确认，请重新打开该会话');
+        }
         library.store.save(scope, name, {
-          tree: group.tree, active: group.active, font: group.font,
+          tree, active: group.active, font: group.font,
           bounds: group.host.state.win.getNormalBounds(), maximized: group.host.state.win.isMaximized(),
-          panes: leaves(group.tree).map(key => {
+          panes: leaves(tree).map(key => {
             const pane = windows.get(key);
             return { key, ref: pane?.ref ?? pane?.slot?.ref ?? group.slots?.get(key)?.ref,
               reading: pane?.reading ?? pane?.slot?.reading ?? group.slots?.get(key)?.reading };

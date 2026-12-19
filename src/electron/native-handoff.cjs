@@ -10,8 +10,10 @@ function bindConnection(registry) {
 }
 
 async function workspacePrincipal() {
-  if (!connections || connections.cpnAccountMenuOpen || connections.cpnAccountSwitcher?.isBusy()) return null;
-  const account = await connections.getConnection('local').getAuthenticatedPrincipal();
+  const registry = connections;
+  if (!registry || registry.cpnAccountMenuOpen || registry.cpnAccountSwitcher?.isBusy()) return null;
+  const account = await registry.getConnection('local').getAuthenticatedPrincipal();
+  if (registry !== connections || registry.cpnAccountMenuOpen || registry.cpnAccountSwitcher?.isBusy()) return null;
   return account?.accountId && account.userId ? account : null;
 }
 

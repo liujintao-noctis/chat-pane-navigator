@@ -185,13 +185,31 @@ test('restoring into a new host opens only the selected conversation until anoth
 });
 
 test('the renderer gets an acknowledgement for the current conversation reference', () => {
-  const { controller, state } = fixture({ library: { referenceOf: ref => ref } });
+  const { controller, state } = fixture({ library: { referenceOf: ref => ref, scope: async () => 'account-a' } });
   const window = state('host');
   const ref = { kind: 'chat', id: '114ebe69-5738-4df1-bae9-782e865f0d47' };
   controller.command(window, 'reference', ref);
   assert.deepEqual(window.messages.at(-1), ['cpn-workspace', 'reference-ready', ref]);
   controller.command(window, 'reference', null);
   assert.deepEqual(window.messages.at(-1), ['cpn-workspace', 'reference-ready', null]);
+});
+
+test('an existing pane cannot save or bookmark its old conversation under a different desktop account', async () => {
+  let account = 'account-a';
+  let writes = 0;
+  const { controller, state } = fixture({ library: {
+    scope: async () => account, referenceOf: ref => ref,
+    store: { save() { writes++; }, bookmark() { writes++; } },
+  } });
+  const window = state('host');
+  controller.command(window, 'reference', { kind: 'chat', id: '114ebe69-5738-4df1-bae9-782e865f0d47' });
+  await new Promise(resolve => setImmediate(resolve));
+  account = 'account-b';
+  controller.command(window, 'library', { action: 'save', name: '旧账号会话' });
+  controller.command(window, 'library', { action: 'bookmark', mark: { anchor: 'turn-1' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes, 0);
+  assert.match(window.messages.at(-1)[2].message, /账号不匹配/);
 });
 
 test('a child can take the content area without rebuilding the layout and restore the prior focus', () => {
