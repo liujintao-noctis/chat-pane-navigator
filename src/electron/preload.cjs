@@ -27,9 +27,15 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
   function floatingSurfaces(pane) {
     const width = window.innerWidth;
     const height = window.innerHeight;
+    if (!(width > 0 && height > 0)) {
+      observeSurfacePositions(new Set());
+      return null;
+    }
     const surfaces = new Set();
-    const cutouts = [];
+    const modalCutouts = [];
+    const otherCutouts = [];
     let modal = false;
+    const edge = (pixel, length) => Math.round(Math.max(0, Math.min(1, pixel / length)) * 1e6) / 1e6;
     for (const element of document.querySelectorAll(surfaceSelector)) {
       const blocking = element.matches(modalSelector);
       if (element.matches('dialog:not([open]), [popover]:not(:popover-open)') ||
@@ -39,17 +45,32 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
       const { left, top, right, bottom } = surface.getBoundingClientRect();
       if (right - left < 2 || bottom - top < 2) continue;
       modal ||= blocking;
-      if (surfaces.has(surface)) continue;
+      if (surfaces.has(surface)) {
+        if (blocking && otherCutouts.length) {
+          const moved = otherCutouts.findIndex(item => item.surface === surface);
+          if (moved !== -1 && modalCutouts.length < 8) {
+            modalCutouts.push(otherCutouts.splice(moved, 1)[0]);
+          }
+        }
+        continue;
+      }
       surfaces.add(surface);
       // Send physical coverage in host viewport fractions. Preserve the full
       // popup bounds so a pane that moves under it can still expose it.
-      if (cutouts.length < 8 && right > pane[5] * width && bottom > pane[6] * height &&
+      if (right > pane[5] * width && bottom > pane[6] * height &&
           left < (pane[5] + pane[0]) * width && top < (pane[6] + pane[1]) * height) {
-        const edge = (pixel, length) => Math.round(Math.max(0, Math.min(1, pixel / length)) * 1e6) / 1e6;
-        cutouts.push([edge(left, width), edge(top, height), edge(right, width), edge(bottom, height)]);
+        const l = edge(left, width);
+        const t = edge(top, height);
+        const r = edge(right, width);
+        const b = edge(bottom, height);
+        if (l < r && t < b) {
+          const target = blocking ? modalCutouts : otherCutouts;
+          if (target.length < 8) target.push({ surface, rect: [l, t, r, b] });
+        }
       }
     }
     observeSurfacePositions(surfaces);
+    const cutouts = [...modalCutouts, ...otherCutouts].slice(0, 8).map(item => item.rect);
     return modal || cutouts.length ? [modal, cutouts] : null;
   }
 

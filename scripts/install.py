@@ -226,6 +226,7 @@ def install(source, location, *, updating_from=None):
         updated = managed_entry(stock_entry(location), root)
         release_dir = Path(tempfile.mkdtemp(prefix=f"release-{release}-", dir=root))
         payload = release_dir / "payload"
+        payload_real = payload.resolve()
         try:
             copy_release(source, payload)
             with tempfile.TemporaryDirectory(dir=root, prefix=".switch-") as temp:
@@ -236,7 +237,7 @@ def install(source, location, *, updating_from=None):
                     if updated != original:
                         publish(desktop, updated)
                 except BaseException:
-                    if current.is_symlink() and current.resolve() == payload:
+                    if current.is_symlink() and current.resolve() == payload_real:
                         if previous is None:
                             current.unlink()
                         else:
@@ -250,7 +251,7 @@ def install(source, location, *, updating_from=None):
                             publish(desktop, original)
                     raise
         except BaseException:
-            if not current.is_symlink() or current.resolve() != payload:
+            if not current.is_symlink() or current.resolve() != payload_real:
                 shutil.rmtree(release_dir)
             raise
     return release

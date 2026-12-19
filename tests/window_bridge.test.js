@@ -317,6 +317,21 @@ test('helper exit waits for the embedding acknowledgement before choosing window
   assert.equal(child.closeRequests, 0);
 });
 
+test('host close between helper exit and close waits for detachment confirmation', () => {
+  const bridge = loadBridge();
+  const { host } = paired(bridge);
+  const { worker } = bridge.helpers[0];
+  worker.emit('exit');
+  host.send('release-request', 'current');
+  const token = host.notifications.at(-1)[3];
+  host.send('release-result', { token, allowed: true });
+  assert.equal(host.closeRequests, 0);
+  assert.notEqual(host.notifications.at(-1)?.[1], 'ended');
+  worker.emit('close');
+  assert.deepEqual(host.notifications.at(-1), [pairChannel, 'ended', pairId, 'failed']);
+  assert.equal(host.closeRequests, 0);
+});
+
 test('a close check that expired does not disable dragging', () => {
   const bridge = loadBridge();
   const { host, child } = paired(bridge);
@@ -760,6 +775,44 @@ test('host popups expose only their bounds and a modal keeps the peer visible wi
   assert.deepEqual(sends.at(-1), [channel, pairId, 'host', [0.5, 0.9, 0.1, 1, 1, 0.5, 0.1]]);
   ipc.emit(pairChannel, {}, 'ended', pairId, 'closed');
   assert.equal(bridge.observer.observing, false);
+});
+
+test('preload skips degenerate cutouts and keeps modal cutouts ahead of other popups', () => {
+  const bridge = loadPreload();
+  const { ipc, window, sends, slot, surfaces } = bridge;
+  const update = () => window.dispatchEvent(new Event('secondary-chat-layout'));
+  const makeSurface = (rect, modal = false) => ({
+    nodeType: 1,
+    matches(selector) { return selector.startsWith('dialog:modal') ? modal : !selector.startsWith('dialog:not'); },
+    closest() { return null; },
+    getBoundingClientRect: () => rect,
+  });
+  ipc.emit(pairChannel, {}, 'host', pairId, randomUUID());
+  slot.dataset.selected = '1';
+  slot.dataset.rx = '0';
+  slot.dataset.ry = '0';
+  slot.dataset.rw = '1';
+  slot.dataset.rh = '1';
+  surfaces.push(makeSurface({ left: -50, top: 20, right: 0.0004, bottom: 120 }));
+  update();
+  assert.deepEqual(sends.at(-1), [channel, pairId, 'host', [1, 1, 0.1, 1, 1, 0, 0]]);
+
+  window.innerWidth = 0;
+  surfaces.splice(0, surfaces.length, makeSurface({ left: 10, top: 10, right: 100, bottom: 100 }));
+  update();
+  assert.deepEqual(sends.at(-1), [channel, pairId, 'host', [1, 1, 0.1, 1, 1, 0, 0]]);
+
+  window.innerWidth = 1000;
+  surfaces.splice(0);
+  for (let i = 0; i < 8; i++) {
+    surfaces.push(makeSurface({ left: 10 + i * 20, top: 10, right: 25 + i * 20, bottom: 60 }, false));
+  }
+  surfaces.push(makeSurface({ left: 400, top: 300, right: 600, bottom: 500 }, true));
+  update();
+  const lastShape = sends.at(-1)[3];
+  assert.equal(lastShape[7][0], true);
+  assert.equal(lastShape[7][1].length, 8);
+  assert.deepEqual(lastShape[7][1][0], [0.4, 0.375, 0.6, 0.625]);
 });
 
 test('the bridge forwards valid host cutouts and clears modal state in the peer', () => {

@@ -197,6 +197,7 @@ function wireWindows() {
       subprocess.once('exit', exited);
       // The embedding acknowledgement can still be in stdout when 'exit' arrives.
       subprocess.once('close', () => {
+        worker.closed = true;
         exited();
         failed();
       });
@@ -303,7 +304,7 @@ function wireWindows() {
       // Native beforeunload may still keep the former host as a normal window.
       host.win.close();
     };
-    if (worker && !worker.exited) {
+    if (worker && !worker.closed) {
       worker.process.once('close', () => {
         if (worker.detached) promote();
         else finishPair(pair, 'failed');

@@ -134,6 +134,25 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(desktop, self.desktop.read_text())
         self.assertEqual(1, len(list(current.parent.glob("release-*"))))
 
+    def test_failed_install_through_symlinked_data_home_rolls_back(self):
+        real_data = self.root / "real-data"
+        real_data.mkdir()
+        linked_data = self.root / "linked-data"
+        linked_data.symlink_to(real_data, target_is_directory=True)
+        install.install(ROOT, linked_data)
+        current = linked_data / install.PROJECT / "current"
+        old = current.resolve()
+        desktop_file = install.desktop_entry(linked_data)
+        desktop = desktop_file.read_text()
+        self.stock.write_text(self.stock.read_text().replace("--example", "--changed"))
+        with patch.object(install, "publish", side_effect=PermissionError("read only")):
+            with self.assertRaises(PermissionError):
+                install.install(ROOT, linked_data)
+        self.assertEqual(old, current.resolve())
+        self.assertTrue((current / "src/launch").is_file())
+        self.assertEqual(desktop, desktop_file.read_text())
+        self.assertEqual(1, len(list(current.parent.glob("release-*"))))
+
     def test_default_command_ownership_is_checked_even_when_a_plugin_action_remains(self):
         install.install(ROOT, self.data)
         current = self.data / install.PROJECT / "current"
