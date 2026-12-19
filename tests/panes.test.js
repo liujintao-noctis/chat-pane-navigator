@@ -99,6 +99,7 @@ function loadPanes() {
   const panes = runInNewContext(script, {
     window, document, BroadcastChannel: Channel, URL, Event, CustomEvent,
     KeyboardEvent: class extends Event { constructor(type, options) { super(type, options); this.key = options.key; } },
+    PointerEvent: Event,
     crypto: { randomUUID }, CSS: { escape: value => value },
     setTimeout(fn, ms) { const id = Symbol(); timers.set(id, { fn, ms }); return id; },
     clearTimeout(id) { timers.delete(id); },
@@ -169,7 +170,7 @@ test('folding cancels an in-flight sidebar lookup and leaves a new search usable
   const row = new Element();
   row.matches = () => true;
   let matching = false;
-  sidebar.querySelector = selector => matching && selector.includes('chat-1') ? row : null;
+  sidebar.querySelectorAll = selector => matching && selector.includes('chat-1') ? [row] : [];
   let clicks = 0;
   row.addEventListener('click', () => clicks++);
   const choice = { selection: { key: 'chat-1' } };
@@ -187,6 +188,73 @@ test('folding cancels an in-flight sidebar lookup and leaves a new search usable
   receive('choose', 'host', choice);
   await runTimer(150);
   assert.equal(clicks, 1);
+});
+
+test('a legacy title lookup waits for an exact match instead of opening a visible prefix', async () => {
+  const { pair, receive, document, Element, runTimer } = loadPanes();
+  pair('child', 'host', 'pair-one');
+  const sidebar = new Element();
+  sidebar.id = 'app-shell-sidebar';
+  document.body.append(sidebar);
+  const prefix = new Element();
+  prefix.textContent = 'Task';
+  const exact = new Element();
+  exact.textContent = 'Task with notes';
+  const clicks = [];
+  prefix.addEventListener('click', () => clicks.push('prefix'));
+  exact.addEventListener('click', () => clicks.push('exact'));
+  sidebar.querySelectorAll = () => [prefix];
+  receive('choose', 'host', { selection: { name: exact.textContent } });
+  assert.deepEqual(clicks, []);
+  sidebar.querySelectorAll = () => [prefix, exact];
+  await runTimer(150);
+  assert.deepEqual(clicks, ['exact']);
+});
+
+test('cross-mode selection uses the switcher menu and selects the matching Codex host', async () => {
+  const { pair, receive, document, Element, runTimer, checkNodes } = loadPanes();
+  pair('child', 'host', 'pair-one');
+  const sidebar = new Element();
+  sidebar.id = 'app-shell-sidebar';
+  const mode = new Element();
+  mode.setAttribute('data-sidebar-mode', 'work');
+  const trigger = new Element();
+  trigger.setAttribute('aria-label', 'Switch mode');
+  trigger.setAttribute('aria-controls', 'product-menu');
+  trigger.addEventListener('pointerdown', () => trigger.setAttribute('aria-expanded', 'true'));
+  const menu = new Element();
+  menu.id = 'product-menu';
+  const unrelated = new Element();
+  const unrelatedItem = new Element();
+  unrelatedItem.textContent = 'Codex settings';
+  const codex = new Element();
+  codex.textContent = 'Codex';
+  const clicks = [];
+  unrelatedItem.addEventListener('click', () => clicks.push('unrelated'));
+  codex.addEventListener('click', () => {
+    clicks.push('mode');
+    mode.setAttribute('data-sidebar-mode', 'codex');
+  });
+  unrelated.querySelectorAll = () => [unrelatedItem];
+  menu.querySelectorAll = () => [codex];
+  checkNodes(() => [unrelated, menu]);
+  document.body.append(sidebar, menu, unrelated);
+  const wrong = new Element();
+  const exact = new Element();
+  wrong.matches = exact.matches = () => true;
+  wrong.setAttribute('data-app-action-sidebar-thread-host-id', 'remote');
+  exact.setAttribute('data-app-action-sidebar-thread-host-id', 'local');
+  wrong.addEventListener('click', () => clicks.push('wrong host'));
+  exact.addEventListener('click', () => clicks.push('task'));
+  sidebar.querySelector = selector => selector === '[data-sidebar-mode]' ? mode : null;
+  sidebar.querySelectorAll = selector => selector.includes('aria-haspopup') ? [trigger] : [wrong, exact];
+  receive('choose', 'host', { selection: { mode: 'codex', key: 'task-id', hostId: 'local' } });
+  await runTimer(150);
+  await runTimer(0);
+  await runTimer(60);
+  assert.deepEqual(clicks, ['mode']);
+  await runTimer(150);
+  assert.deepEqual(clicks, ['mode', 'task']);
 });
 
 test('inactive pages protect drafts, attachments and streaming, including hidden kept-alive pages', () => {
@@ -360,12 +428,14 @@ test('picking accepts a Codex task button row and ignores nested row actions', (
   item.setAttribute('role', 'listitem');
   const row = document.createElement('button');
   row.setAttribute('data-sidebar-cycle-item', '');
+  row.setAttribute('data-sidebar-archive-thread-id', 'task-id');
+  row.setAttribute('data-app-action-sidebar-thread-host-id', 'local');
   row.textContent = '  rob nova\n  ACMMP测试优化  ';
   const menuBtn = document.createElement('button');
   menuBtn.setAttribute('aria-haspopup', 'menu');
   row.append(menuBtn);
   row.closest = selector => {
-    if (selector.includes('[data-sidebar-cycle-item]')) return row;
+    if (selector.includes('[data-sidebar-cycle-item]') || selector.includes('[data-sidebar-archive-thread-id]')) return row;
     if (selector === '#app-shell-sidebar') return sidebar;
     if (selector === '[role="listitem"]') return item;
     return null;
@@ -401,10 +471,12 @@ test('picking accepts a Codex task button row and ignores nested row actions', (
   assert.equal(document.documentElement.hasAttribute('data-local-choosing'), false);
   const chosen = messages.find(message => message.type === 'choose');
   assert.equal(chosen.selection.name, 'rob nova ACMMP测试优化');
+  assert.equal(chosen.selection.key, 'task-id');
+  assert.equal(chosen.selection.hostId, 'local');
 });
 
 test('leading columns keep header aligned after the open sidebar via --pane-start', () => {
-  const { document, panes, pair, receive, Element } = loadPanes();
+  const { document, panes, pair, receive, Element, window } = loadPanes();
   const root = new Element();
   root.rect = { left: 0, top: 0, width: 1400, height: 900, right: 1400 };
   const aside = new Element();
@@ -426,6 +498,12 @@ test('leading columns keep header aligned after the open sidebar via --pane-star
   assert.equal(root.hasAttribute('data-local-pane-leading'), true);
   assert.equal(Math.round(start - space), 260);
   assert.equal(header.style.getPropertyValue('--pane-start'), start + 'px');
+
+  window.innerWidth = 1000;
+  aside.rect = { left: 0, top: 48, width: 0, height: 852, right: 0 };
+  panes.reproportion(header, null);
+  assert.equal(document.documentElement.dataset.chatPaired, 'compact');
+  assert.equal(header.style.getPropertyValue('--pane-start'), root.style.getPropertyValue('--pane-space'));
 });
 
 test('focus-driven sidebar clicks route directly to the last clicked pane without picking mode', () => {
@@ -436,9 +514,10 @@ test('focus-driven sidebar clicks route directly to the last clicked pane withou
   item.setAttribute('role', 'listitem');
   const row = document.createElement('button');
   row.setAttribute('data-sidebar-cycle-item', '');
+  row.setAttribute('data-sidebar-archive-thread-id', 'task-id');
   row.textContent = 'Target Task';
   row.closest = selector => {
-    if (selector.includes('[data-sidebar-cycle-item]')) return row;
+    if (selector.includes('[data-sidebar-cycle-item]') || selector.includes('[data-sidebar-archive-thread-id]')) return row;
     if (selector === '#app-shell-sidebar') return sidebar;
     if (selector === '[role="listitem"]') return item;
     return null;
@@ -467,6 +546,17 @@ test('focus-driven sidebar clicks route directly to the last clicked pane withou
   document.dispatchEvent(toChild);
   assert.equal(toChild.defaultPrevented, true);
   assert.equal(messages.filter(m => m.type === 'choose').length, 1);
+
+  row.removeAttribute('data-sidebar-archive-thread-id');
+  const projectClick = Object.assign(new Event('click', { cancelable: true }), { button: 0 });
+  Object.defineProperty(projectClick, 'target', { value: row });
+  document.dispatchEvent(projectClick);
+  assert.equal(projectClick.defaultPrevented, false);
+  row.setAttribute('data-sidebar-archive-thread-id', 'task-id');
+  const modifiedClick = Object.assign(new Event('click', { cancelable: true }), { button: 0, ctrlKey: true });
+  Object.defineProperty(modifiedClick, 'target', { value: row });
+  document.dispatchEvent(modifiedClick);
+  assert.equal(modifiedClick.defaultPrevented, false);
 
   // Clicking host main switches focus back to host
   const hostDown = Object.assign(new Event('pointerdown', { cancelable: true }));

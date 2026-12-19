@@ -490,7 +490,7 @@ test('codex sidebar task rows inside listitem receive split context menu items',
   const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
   chat.add(sidebar, 'div', { 'data-sidebar-mode': 'codex' });
   const item = chat.add(sidebar, 'div', { role: 'listitem' });
-  const row = chat.add(item, 'button', { 'data-sidebar-cycle-item': '' });
+  const row = chat.add(item, 'button', { 'data-sidebar-cycle-item': '', 'data-sidebar-archive-thread-id': 'task-1' });
   row.textContent = 'Codex task';
   const menu = chat.add(chat.document.body, 'div', { role: 'menu', 'data-state': 'open' });
   const openWin = chat.add(menu, 'div', { role: 'menuitem' });
@@ -526,6 +526,22 @@ test('local-thread panes inside ChatGPT mode hide the chat directory and mark pa
   assert.equal(chat.document.documentElement.getAttribute('data-cpn-pane-kind'), 'chat');
 });
 
+test('an active ChatGPT thread keeps its directory when the sidebar is in Codex mode', async t => {
+  const chat = await setup(t);
+  chat.turn('a', 8, 70, 'Chat heading');
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  chat.add(sidebar, 'div', { 'data-sidebar-mode': 'codex' });
+  chat.stage.setAttribute('data-cpn-route-kind', 'chatgpt-thread');
+  chat.update();
+  assert.deepEqual(chat.labels(), ['Chat heading']);
+
+  chat.stage.setAttribute('data-cpn-route-kind', 'local-thread');
+  chat.mutate(chat.stage, { type: 'attributes', attributeName: 'data-cpn-route-kind' });
+  chat.update();
+  assert.equal(chat.panel(), null);
+  assert.equal(chat.document.documentElement.getAttribute('data-cpn-pane-kind'), 'codex');
+});
+
 test('cramped narrow header marks cramped state and keeps split controls compact', async t => {
   const chat = await setup(t, { stage: box(0, 52, 360, 620) });
   const header = chat.document.querySelector('header.shell-header-controls');
@@ -544,11 +560,18 @@ test('codex split bar clears a wider right-side action button such as Exit', asy
   const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
   chat.add(sidebar, 'div', { 'data-sidebar-mode': 'codex' });
   const exitButton = chat.add(header, 'button');
-  exitButton.bounds = box(540, 12, 92, 28);
+  exitButton.bounds = box(496, 12, 136, 28);
   exitButton.textContent = '退出浏览器';
   const panelButton = chat.add(header, 'button');
   panelButton.bounds = box(652, 12, 32, 28);
   chat.update();
   const codexTools = chat.document.getElementById('secondary-chat-tools');
+  assert.ok(parseFloat(codexTools.style.left) + codexTools.bounds.width <= exitButton.bounds.left);
+  const before = parseFloat(codexTools.style.left);
+
+  exitButton.bounds = box(440, 12, 192, 28);
+  chat.mutate(exitButton, { type: 'attributes', attributeName: 'data-state' });
+  chat.update();
+  assert.ok(parseFloat(codexTools.style.left) < before);
   assert.ok(parseFloat(codexTools.style.left) + codexTools.bounds.width <= exitButton.bounds.left);
 });

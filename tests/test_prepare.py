@@ -29,6 +29,14 @@ class HandoffReleaseTests(unittest.TestCase):
         with self.assertRaises(prepare.ArchiveError):
             prepare.add_handoff_view_markers(b"unknown view")
 
+    def test_mode_markers_are_published_only_by_active_views(self):
+        source = b"\n".join(target for target, _ in prepare.HANDOFF_VIEW_PATCH)
+        for view in (source, prepare.add_handoff_view_markers(source)):
+            patched = prepare.add_pane_view_markers(view)
+            self.assertIn(b'"data-cpn-route-kind":c?u.route.routeKind:void 0', patched)
+            self.assertIn(b'"data-cpn-route-kind":I?x.route.routeKind:void 0', patched)
+            self.assertEqual(patched.count(b"data-cpn-active-topic"), view.count(b"data-cpn-active-topic"))
+
     def test_native_unload_allows_the_same_project_topic_to_resume_again(self):
         source = b'updateConversationState(id,e=>{delete e.passiveTurnId,e.threadRuntimeStatus=a});'
         patched = prepare.mark_released_topics(source, b'"/work/project"', b"a")

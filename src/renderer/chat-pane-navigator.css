@@ -483,7 +483,7 @@ html[data-chat-paired] #secondary-chat-tools[data-codex-split] #secondary-chat-s
 /* Drop painting and layout for the folded child while retaining its draft. */
 html[data-local-pane-folded] body { content-visibility: hidden; }
 html[data-local-chat-child] header.shell-header-controls,
-html[data-chat-paired="compact"] [data-local-split-main] header.shell-header-controls {
+html[data-chat-paired="compact"] [data-local-split-main]:not([data-local-pane-leading]) header.shell-header-controls {
     inset-inline-start: 0 !important;
 }
 html[data-local-chat-child] [data-local-tip] {

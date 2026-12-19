@@ -816,7 +816,8 @@ test('host popups expose only their bounds and a modal keeps the peer visible wi
     getBoundingClientRect: () => ({ left: 425, top: 360, right: 575, bottom: 440 }),
   };
   surfaces.push(surface);
-  bridge.observer.callback([{ type: 'childList', target: {}, addedNodes: [surface], removedNodes: [] }]);
+  const scrollArea = { closest: selector => selector.includes('.thread-scroll-container') ? scrollArea : null };
+  bridge.observer.callback([{ type: 'childList', target: scrollArea, addedNodes: [surface], removedNodes: [] }]);
   bridge.flush();
   surface.modal = true;
   bridge.observer.callback([{ type: 'attributes', target: surface, attributeName: 'aria-modal' }]);

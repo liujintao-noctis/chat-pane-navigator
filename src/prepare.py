@@ -39,6 +39,12 @@ HANDOFF_HOST_ASSET = ".vite/build/app-server-host-525-4e1bd219c5848b40.js"
 HANDOFF_HOST_DIGEST = "aaa34c12bb410dae44884ce863d138bdc2d188217f583444172650c833e2bbe9"
 HANDOFF_VIEW_ASSET = "318182.266fcaf111.js"
 HANDOFF_VIEW_DIGEST = "bcefb63edf4fff38f6b0140ba6ebe99b4e7f96a33f1db3e7608cee0a584ceac8"
+PANE_VIEW_PATCH = (
+    (b'"data-app-shell-shared-local-frame":!0,"data-app-shell-active-page":f,',
+     b'"data-cpn-route-kind":c?u.route.routeKind:void 0,'),
+    (b'{ref:L,className:P,"data-app-shell-active-page":I,',
+     b'"data-cpn-route-kind":I?x.route.routeKind:void 0,'),
+)
 HANDOFF_VIEW_PATCH = (
     (
         b'"data-app-shell-shared-local-frame":!0,"data-app-shell-active-page":f,children:n',
@@ -548,6 +554,14 @@ def add_handoff_view_markers(data):
     return data
 
 
+def add_pane_view_markers(data):
+    if any(data.count(anchor) != 1 for anchor, _ in PANE_VIEW_PATCH):
+        raise ArchiveError("当前客户端版本无法识别分屏中的对话类型。")
+    for anchor, marker in PANE_VIEW_PATCH:
+        data = data.replace(anchor, anchor + marker, 1)
+    return data
+
+
 def isolate_product_mode(data):
     if any(data.count(old) != 1 for old, _ in MODE_SWITCH_PATCH):
         raise ArchiveError("当前客户端版本无法隔离 ChatGPT 与 Codex 模式视图。")
@@ -897,9 +911,13 @@ def build(source, destination, archive, assets, account_patch=None):
         if mode_switch:
             register(modules, MODE_SWITCH_ASSET, isolate_product_mode(mode_switch))
 
+        view = recognized_module(HANDOFF_VIEW_ASSET, HANDOFF_VIEW_DIGEST)
         if shared_project:
-            view = recognized_module(HANDOFF_VIEW_ASSET, HANDOFF_VIEW_DIGEST)
-            register(modules, HANDOFF_VIEW_ASSET, add_handoff_view_markers(view))
+            view = add_handoff_view_markers(view)
+        if view:
+            register(modules, HANDOFF_VIEW_ASSET, add_pane_view_markers(view))
+
+        if shared_project:
             title_asset = "619901.a67f4a78c8.js"
             title = recognized_module(title_asset, "0e6c198f2ce088e190eec4b0ced9d8c13c013cb9739a993b7909a120d1e50618")
             register(modules, title_asset, label_quota_title(title))

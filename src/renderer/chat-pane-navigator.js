@@ -289,7 +289,10 @@ function isLocalThreadPane() {
   return badge === 'local' || badge === 'cpn-cli-quota';
 }
 
-function isCodexPane() {
+function isCodexPane(activeView) {
+  const kind = activeView?.getAttribute('data-cpn-route-kind');
+  if (kind === 'chatgpt-thread') return false;
+  if (kind === 'local-thread' || kind === 'client-local-thread' || kind === 'remote-thread') return true;
   return isCodexMode() || isLocalThreadPane();
 }
 
@@ -305,7 +308,7 @@ function rightControlsEdge(nativeButtons, headerLeft, paneRight) {
   const minRightLeft = headerLeft + Math.max(120, usable * 0.55);
   const iconButtons = nativeButtons.map(({ area }) => area)
     .filter(r => r.right <= paneRight + 2 && r.left >= headerLeft + 90 &&
-      (r.width < 65 || (r.width < 120 && r.left >= minRightLeft)))
+      (r.width < 65 || r.right >= minRightLeft))
     .sort((a, b) => b.right - a.right);
   let right = paneRight - 6;
   for (const area of iconButtons) {
@@ -327,18 +330,23 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   const headerKey = [
     Math.round(headerRect.left), Math.round(headerRect.top), Math.round(headerRect.width), Math.round(headerRect.height),
     Math.round(paneRight), hasThread ? 1 : 0, isRight() ? 1 : 0, isSplit() ? 1 : 0, hasSecondaryChat() ? 1 : 0,
-    nativeButtons.length, quotaLabel?.getAttribute('data-cpn-quota-label') || '',
+    ...nativeButtons.map(({ area }) => `${Math.round(area.left)},${Math.round(area.right)}`),
+    quotaLabel?.getAttribute('data-cpn-quota-label') || '',
     quotaLabel?.textContent || '', quotaLabel ? Math.round(rect(quotaLabel).width) : 0,
-    titleCandidate?.node?.textContent?.length || 0,
     chooser?.firstChild?.getAttribute?.('aria-pressed') || '', chooser?.firstChild?.textContent || '',
     chooser ? Math.round(rect(chooser).width) : 0,
     Math.round(inset), window.innerWidth,
   ].join('|');
-  if (owner._lastHeaderKey === headerKey && owner.header === headerEl) {
+  if (owner._lastHeaderKey === headerKey && owner._lastHeader === headerEl &&
+      owner._lastTitleButton === titleCandidate?.node && owner._lastQuotaLabel === quotaLabel) {
     return { usable };
   }
+  if (owner._lastHeader !== headerEl) owner._lastHeader?.removeAttribute('data-cpn-header-cramped');
   owner._lastHeaderKey = headerKey;
-  let right = rightControlsEdge(nativeButtons, headerRect.left, paneRight);
+  owner._lastHeader = headerEl;
+  owner._lastTitleButton = titleCandidate?.node;
+  owner._lastQuotaLabel = quotaLabel;
+  let right = rightControlsEdge(nativeButtons.filter(({ node }) => node !== titleCandidate?.node), headerRect.left, paneRight);
   const paneControls = !!orientation() && hasSecondaryChat();
   owner.moveButton.hidden = owner.closeButton.hidden = !paneControls;
   const hasVisibleTools = Array.from(owner.tools.children).some(child =>
@@ -402,7 +410,6 @@ function inspectChat() {
   if (!content) return null;
   const header = candidate('header.shell-header-controls');
   if (!header) return null;
-  if (isCodexPane()) return null;
   if (content !== directory?.content && !content.querySelector(promptSelector) &&
       !content.querySelector('[data-virtualized-turn]')) return null;
   const thread = content.closest('[data-conversation-id], [data-thread-id]');
@@ -1322,7 +1329,9 @@ function sync() {
     directory?.watchIndex(false);
     return;
   }
-  const codex = isCodexPane();
+  const activeView = inspectAgain ? document.querySelector('[data-cpn-route-kind]') : observedView;
+  const codex = inspectAgain ? isCodexPane(activeView) : paneIsCodex;
+  paneIsCodex = codex;
   updatePaneKind(codex);
   if (codex && codexSplitBar && !inspectAgain && codexSplitBar.header.isConnected) {
     codexSplitBar.position();
@@ -1334,7 +1343,7 @@ function sync() {
     return;
   }
   inspectAgain = false;
-  const chat = inspectChat();
+  const chat = codex ? null : inspectChat();
   if (directory && (!chat || directory.content !== chat.content || directory.stage !== chat.stage ||
       directory.activePage !== chat.activePage || directory.threadId !== chat.threadId ||
       directory.route !== chat.route)) {
@@ -1369,7 +1378,7 @@ function sync() {
       updateRightControls(header, false);
     }
   }
-  observeShell(chat, codexSplitBar?.header);
+  observeShell(chat, codexSplitBar?.header, activeView);
 }
 
 function schedule() {
@@ -1386,14 +1395,17 @@ function scheduleInspection() {
 let observedContent;
 let observedHeader;
 let observedStage;
+let observedView;
+let paneIsCodex = false;
 const changes = new MutationObserver(records => {
   for (const record of records) {
     const target = record.target;
     if (target.closest?.('.local-chat-ui')) continue;
     if (directory?.content.contains(target) &&
-        !['data-conversation-id', 'data-thread-id'].includes(record.attributeName)) continue;
+        !['data-conversation-id', 'data-thread-id', 'data-cpn-route-kind'].includes(record.attributeName)) continue;
     if (!directory && target.closest?.('.thread-scroll-container') &&
-        !['data-conversation-id', 'data-thread-id', 'data-cpn-active-topic'].includes(record.attributeName)) continue;
+        !['data-conversation-id', 'data-thread-id', 'data-cpn-active-topic', 'data-cpn-route-kind']
+          .includes(record.attributeName)) continue;
     if (directory && target === document.body &&
         [...record.addedNodes, ...record.removedNodes].every(node =>
           node.nodeType === 1 && node.id !== 'root')) {
@@ -1405,23 +1417,24 @@ const changes = new MutationObserver(records => {
   }
 });
 
-function observeShell(chat, codexHeader) {
+function observeShell(chat, codexHeader, activeView) {
   const activeHeader = chat?.header ?? codexHeader;
   if (chat?.content === observedContent && activeHeader === observedHeader &&
-      chat?.stage === observedStage) return;
+      chat?.stage === observedStage && activeView === observedView) return;
   observedContent = chat?.content;
   observedHeader = activeHeader;
   observedStage = chat?.stage;
+  observedView = activeView;
   changes.disconnect();
   const options = { childList: true, attributes: true,
     attributeFilter: ['data-app-shell-active-page', 'data-conversation-id', 'data-thread-id',
-      'data-cpn-active-topic', 'data-cpn-quota-label', 'data-sidebar-mode', 'hidden'] };
+      'data-cpn-active-topic', 'data-cpn-route-kind', 'data-cpn-quota-label', 'data-sidebar-mode', 'hidden'] };
   if (!chat && !codexHeader) {
     changes.observe(document.body, { ...options, subtree: true });
     return;
   }
   const shell = new Set();
-  for (const first of [chat?.content, activeHeader?.parentElement].filter(Boolean)) {
+  for (const first of [chat?.content, activeHeader?.parentElement, activeView].filter(Boolean)) {
     for (let node = first; node; node = node.parentElement) {
       shell.add(node);
       if (node === document.body) break;
@@ -1439,7 +1452,7 @@ function observeShell(chat, codexHeader) {
 }
 
 changes.observe(document.body, { childList: true, subtree: true, attributes: true,
-  attributeFilter: ['data-app-shell-active-page', 'data-cpn-active-topic', 'data-cpn-quota-label',
+  attributeFilter: ['data-app-shell-active-page', 'data-cpn-active-topic', 'data-cpn-route-kind', 'data-cpn-quota-label',
     'data-sidebar-mode', 'hidden'] });
 new MutationObserver(scheduleInspection).observe(document.documentElement, {
   attributes: true, attributeFilter: ['data-cpn-product-mode'],

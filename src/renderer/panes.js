@@ -333,8 +333,8 @@ export function reproportion(header, stage) {
   if (bar.width < 1 || height < 1) return;
   const leftPanel = !stacked ? container.querySelector('aside.app-shell-left-panel') : null;
   const panelRect = leftPanel?.getBoundingClientRect();
-  const side = panelRect && panelRect.width > 1
-    ? Math.max(0, Math.round(panelRect.right))
+  const side = !stacked && (leftPanel || dimensions?.leftPanel)
+    ? clamp(Math.round(panelRect?.width > 1 ? panelRect.right : 0), 0, total - 1)
     : Math.max(0, bar.left - (dimensions?.stacked ? 0 : oldOffset));
   const workspace = { left: side, top, width: total - side, height };
   const { available, low, high, size } = paneSize(workspace, stacked, ratios[axis]);
@@ -364,7 +364,7 @@ export function reproportion(header, stage) {
   const [nativePane, primaryPane] = paneBoxes(workspace, stacked, leading, size);
   dimensions = { fingerprint, size, low, high, available, side, top, height, header, body, stage: upper,
     workspace, nativePane, primaryPane, tabHeight: bar.height,
-    leading, offset: (stacked ? reserve : start) * scale,
+    leading, offset: reserve * scale, leftPanel,
     total, stacked, ratio: (size + grip / 2) / available };
   publishPreviewLayout();
   const { left: paneLeft, top: paneTop, width: paneWidth, height: paneHeight } = nativePane;
@@ -915,33 +915,41 @@ export function updateRightControls(header, hasThread, headerBounds) {
 
 }
 
-const rowSelector = '.sidebar-item[role="button"], button.sidebar-item, a.sidebar-item, ' +
-  '[role="listitem"] [data-sidebar-cycle-item], [role="listitem"] a[data-interactive-row-link], ' +
-  '[role="listitem"] button[data-interactive-row-button], [role="listitem"] [role="button"]';
-const rowKeySelector = '[data-sidebar-chatgpt-conversation-key]';
+const legacyRowSelector = '.sidebar-item[role="button"], button.sidebar-item, a.sidebar-item';
+const chatRowKeys = ['data-sidebar-chatgpt-conversation-key', 'data-sidebar-archive-chatgpt-id'];
+const codexRowKey = 'data-sidebar-archive-thread-id';
+const rowKeySelector = [...chatRowKeys, codexRowKey].map(key => `[${key}]`).join(', ');
+const rowSelector = legacyRowSelector +
+  ', [data-sidebar-cycle-item], a[data-interactive-row-link], button[data-interactive-row-button], ' +
+  `:is(button, a, [role="button"]):is(${rowKeySelector})`;
 
 function normalizeRowName(text) {
   return (text || '').trim().replace(/\s+/g, ' ');
 }
 
 function reference(row) {
-  const key = row.closest(rowKeySelector)?.getAttribute('data-sidebar-chatgpt-conversation-key') ||
-    row.closest('[data-sidebar-archive-chatgpt-id]')?.getAttribute('data-sidebar-archive-chatgpt-id') ||
-    row.closest('[data-sidebar-archive-thread-id]')?.getAttribute('data-sidebar-archive-thread-id');
+  const keyed = row.closest(rowKeySelector);
+  const chatKey = chatRowKeys.map(attr => keyed?.getAttribute(attr)).find(Boolean);
+  const taskKey = keyed?.getAttribute(codexRowKey);
+  const key = chatKey || taskKey || null;
   const name = normalizeRowName(row.getAttribute('aria-label') || row.textContent);
-  const mode = key?.startsWith('chatgpt:') || row.closest('[data-sidebar-chatgpt-conversation-key], [data-sidebar-archive-chatgpt-id]')
-    ? 'work'
-    : (row.closest('#app-shell-sidebar')?.querySelector('[data-sidebar-mode]')?.getAttribute('data-sidebar-mode') || '');
-  return { key, name, mode };
+  const mode = chatKey ? 'work' : taskKey ? 'codex' :
+    (row.closest('#app-shell-sidebar')?.querySelector('[data-sidebar-mode]')?.getAttribute('data-sidebar-mode') || '');
+  const hostId = taskKey ? keyed.getAttribute('data-app-action-sidebar-thread-host-id') : null;
+  return { key, name, mode, ...(hostId ? { hostId } : {}) };
+}
+
+function conversationTarget(target) {
+  if (!target.closest?.('#app-shell-sidebar')) return null;
+  const row = target.closest(rowSelector);
+  if (!row || isNestedRowAction(target, row)) return null;
+  const result = reference(row);
+  if (!result.key && (!row.matches(legacyRowSelector) || !row.closest('[role="listitem"]') || !result.name)) return null;
+  return result;
 }
 
 export function sidebarTarget(target) {
-  if (isRight() || !target.closest?.('#app-shell-sidebar')) return null;
-  const row = target.closest(rowSelector);
-  if (!row) return null;
-  const result = reference(row);
-  if (!result.key && !row.closest('[role="listitem"]')) return null;
-  return result;
+  return isRight() ? null : conversationTarget(target);
 }
 
 function isNestedRowAction(target, row) {
@@ -956,7 +964,10 @@ function deliverSelection() {
   selectedChat = null;
 }
 
-async function switchChildProductMode(sidebar, targetMode, isCurrent) {
+const menuSelector = '[role="menu"]';
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function switchChildProductMode(sidebar, targetMode, serial) {
   const scope = sidebar?.closest?.('aside.app-shell-left-panel') || sidebar || document;
   const trigger = [...scope.querySelectorAll('button[aria-haspopup="menu"]')].find(button => {
     const label = button.getAttribute('aria-label') || '';
@@ -965,15 +976,25 @@ async function switchChildProductMode(sidebar, targetMode, isCurrent) {
   });
   if (!trigger) return false;
   const targetLabel = targetMode === 'codex' ? /^Codex$/i : /^ChatGPT(\s+Work)?$/i;
-  document.documentElement.setAttribute('data-cpn-mode-switching', '');
+  const marker = 'data-cpn-mode-switching';
+  const root = document.documentElement;
+  const existingMenus = new Set(document.querySelectorAll(menuSelector));
+  root.setAttribute(marker, String(serial));
   try {
-    trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
-    trigger.click();
+    if (trigger.getAttribute('aria-expanded') !== 'true') {
+      trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+      await wait(0);
+      if (serial !== selectionSerial) return false;
+      if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+    }
     for (let i = 0; i < 12; i++) {
-      await new Promise(resolve => setTimeout(resolve, 60));
-      if (!isCurrent()) return false;
-      const items = [...document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menu"] [role="menuitemradio"]')];
-      const item = items.find(node => targetLabel.test(normalizeRowName(node.firstElementChild?.firstElementChild?.textContent || node.textContent).split(/\s{2,}/)[0]) ||
+      await wait(60);
+      if (serial !== selectionSerial) return false;
+      const menuId = trigger.getAttribute('aria-controls');
+      const opened = [...document.querySelectorAll(menuSelector)].filter(menu => !existingMenus.has(menu));
+      const menu = menuId ? document.getElementById(menuId) : (opened.length === 1 ? opened[0] : null);
+      const items = [...(menu?.querySelectorAll('[role="menuitem"], [role="menuitemradio"]') ?? [])];
+      const item = items.find(node => targetLabel.test(normalizeRowName(node.firstElementChild?.firstElementChild?.textContent || node.textContent)) ||
         (targetMode === 'codex' ? /^\s*Codex\b/i.test(node.textContent || '') : /^\s*ChatGPT\b/i.test(node.textContent || '')));
       if (item) {
         item.click();
@@ -983,7 +1004,7 @@ async function switchChildProductMode(sidebar, targetMode, isCurrent) {
     trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     return false;
   } finally {
-    document.documentElement.removeAttribute('data-cpn-mode-switching');
+    if (root.getAttribute(marker) === String(serial)) root.removeAttribute(marker);
   }
 }
 
@@ -1002,35 +1023,32 @@ async function chooseConversation(selected) {
     } else {
       const currentMode = sidebar.querySelector('[data-sidebar-mode]')?.getAttribute('data-sidebar-mode') ||
         document.documentElement.dataset.cpnProductMode || '';
-      if (desiredMode && currentMode && currentMode !== desiredMode && !switchedMode) {
-        switchedMode = true;
-        if (await switchChildProductMode(sidebar, desiredMode, () => serial === selectionSerial)) {
+      if (desiredMode && currentMode !== desiredMode) {
+        if (currentMode && !switchedMode) {
+          switchedMode = true;
+          const switched = await switchChildProductMode(sidebar, desiredMode, serial);
+          if (serial !== selectionSerial) return;
+          if (!switched) break;
           scrollArea = null;
           searches = 0;
-          await new Promise(resolve => setTimeout(resolve, 250));
-          continue;
         }
+        await wait(150);
+        continue;
       }
       if (sidebar.querySelector(rowKeySelector) || sidebar.querySelector('[role="listitem"]')) searches++;
       let match;
       if (selected.key) {
         const key = CSS.escape(selected.key);
-        const keyed = sidebar.querySelector(
-          `[data-sidebar-chatgpt-conversation-key="${key}"], [data-sidebar-archive-chatgpt-id="${key}"], [data-sidebar-archive-thread-id="${key}"]`);
-        match = keyed?.matches(rowSelector) ? keyed : keyed?.querySelector(rowSelector);
+        const keys = desiredMode === 'codex' ? [codexRowKey] : desiredMode === 'work' ? chatRowKeys : [...chatRowKeys, codexRowKey];
+        const keyed = [...sidebar.querySelectorAll(keys.map(attr => `[${attr}="${key}"]`).join(', '))];
+        const row = keyed.find(node => !selected.hostId ||
+          node.getAttribute('data-app-action-sidebar-thread-host-id') === selected.hostId);
+        match = row?.matches(rowSelector) ? row : row?.querySelector(rowSelector);
       } else {
         const targetName = normalizeRowName(selected.name);
-        const rows = [...sidebar.querySelectorAll(rowSelector)];
+        const rows = [...sidebar.querySelectorAll(legacyRowSelector)];
         const same = rows.filter(row => reference(row).name === targetName);
-        if (same.length === 1) {
-          match = same[0];
-        } else if (targetName) {
-          const prefixed = rows.filter(row => {
-            const candidateName = reference(row).name;
-            return candidateName && (candidateName.startsWith(targetName) || targetName.startsWith(candidateName));
-          });
-          if (prefixed.length === 1) match = prefixed[0];
-        }
+        if (targetName && same.length === 1) match = same[0];
       }
       if (match) {
         match.click();
@@ -1050,7 +1068,7 @@ async function chooseConversation(selected) {
         }
       }
     }
-    await new Promise(resolve => setTimeout(resolve, 150));
+    await wait(150);
   }
   if (serial === selectionSerial) {
     showRightList(false);
@@ -1067,6 +1085,7 @@ channel.onmessage = event => {
     chooseButton(type === 'pick-on');
   } else if ((type === 'folded' || type === 'revealed') && parentId && from === parentId) {
     const folded = type === 'folded';
+    if (folded) syncActivePaneAttr('host');
     document.documentElement.toggleAttribute('data-local-pane-folded', folded);
     if (folded) {
       clearMove();
@@ -1110,23 +1129,20 @@ document.addEventListener('pointerdown', event => {
   }
 }, true);
 document.addEventListener('click', event => {
-  if (open && childId && (choosing || slot.dataset.selected === '1') && event.button === 0) {
-    const row = event.target.closest?.(rowSelector);
-    if (!isNestedRowAction(event.target, row)) {
-      const picked = sidebarTarget(event.target);
-      if (picked) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        if (choosing) setPicking(false);
-        selectedChat = picked;
-        updateFocus(true);
-        deliverSelection();
-        return;
-      }
+  if (open && childId && (choosing || slot.dataset.selected === '1') && event.button === 0 &&
+      !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    const picked = sidebarTarget(event.target);
+    if (picked) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (choosing) setPicking(false);
+      selectedChat = picked;
+      updateFocus(true);
+      deliverSelection();
+      return;
     }
   }
-  if (isRight() && event.target.closest?.('#app-shell-sidebar .sidebar-item') &&
-      !event.target.closest('[aria-haspopup="menu"]')) {
+  if (isRight() && conversationTarget(event.target)) {
     ++selectionSerial;
     setTimeout(() => showRightList(false), 120);
   }
