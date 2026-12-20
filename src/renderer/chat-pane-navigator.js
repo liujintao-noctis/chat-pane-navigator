@@ -366,14 +366,30 @@ document.addEventListener('keydown', event => {
 window.addEventListener('resize', closeMenu);
 
 let contextRequest;
+let sidebarContextMenu;
 const windowCommand = /在新窗口中打开|在新視窗中開啟|Open in (?:a )?new window/i;
 const closedMenu = '[hidden], [data-state="closed"]';
+
+function inSidebarMenu(target) {
+  if (!sidebarContextMenu?.isConnected || sidebarContextMenu.closest(closedMenu)) return false;
+  const seen = new Set();
+  let menu = target.closest?.('[role="menu"]');
+  while (menu && !seen.has(menu)) {
+    if (menu === sidebarContextMenu) return true;
+    seen.add(menu);
+    // Radix renders each submenu in its own portal and labels it with its trigger.
+    const trigger = document.getElementById(menu.getAttribute('aria-labelledby') ?? '');
+    menu = trigger?.closest('[role="menu"]');
+  }
+  return false;
+}
 
 function installSidebarCommands(menu, selection, signal) {
   if (signal.aborted || !menu?.isConnected || menu.closest(`.local-chat-ui, ${closedMenu}`)) return false;
   const target = Array.from(menu.querySelectorAll('[role="menuitem"]')).find(item =>
     windowCommand.test(item.getAttribute('aria-label')) || windowCommand.test(item.textContent));
   if (!target) return false;
+  sidebarContextMenu = menu;
   menu.querySelectorAll('.secondary-chat-command').forEach(node => node.remove());
   const commands = [
     ['columns', '在右侧打开', 'split'],
@@ -413,6 +429,7 @@ function installSidebarCommands(menu, selection, signal) {
     observer.disconnect();
     signal.removeEventListener('abort', reset);
     menu.style.translate = '';
+    if (sidebarContextMenu === menu) sidebarContextMenu = null;
   }
   const portal = menu.closest('[data-radix-popper-content-wrapper]') || menu;
   const attributes = { attributes: true, attributeFilter: ['data-state', 'hidden'] };
@@ -425,6 +442,10 @@ function installSidebarCommands(menu, selection, signal) {
 // Native context menus mount outside the transcript. Keep the observer off
 // the message tree while a long response renders or streams.
 document.addEventListener('contextmenu', event => {
+  if (inSidebarMenu(event.target)) {
+    if (!event.target.isContentEditable && !event.target.closest?.('input, textarea')) event.preventDefault();
+    return;
+  }
   contextRequest?.abort();
   const selection = sidebarTarget(event.target);
   if (!selection) return;

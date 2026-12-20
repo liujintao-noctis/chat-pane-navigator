@@ -395,6 +395,30 @@ test('a reused sidebar menu positions from its original bounds and matches Tradi
   assert.equal(menu.style.translate, '');
 });
 
+test('right-clicking a sidebar menu or its portal submenu suppresses the native editing menu', async t => {
+  const chat = await setup(t);
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  const row = chat.add(sidebar, 'button', { class: 'sidebar-item', 'data-sidebar-chatgpt-conversation-key': 'a' });
+  const menu = chat.add(chat.document.body, 'div', { role: 'menu', 'data-state': 'open' });
+  chat.add(menu, 'div', { role: 'menuitem' }).textContent = '在新窗口中打开';
+  const trigger = chat.add(menu, 'div', { role: 'menuitem', id: 'copy-actions' });
+  const submenu = chat.add(chat.document.body, 'div', { role: 'menu', 'aria-labelledby': 'copy-actions' });
+  const item = chat.add(submenu, 'span');
+  const input = chat.add(submenu, 'input');
+
+  assert.equal(fire(chat.document, 'contextmenu', { target: row }).defaultPrevented, false);
+  await Promise.resolve();
+  chat.update();
+  assert.equal(menu.querySelectorAll('.secondary-chat-command').length, 2);
+  assert.equal(fire(chat.document, 'contextmenu', { target: trigger }).defaultPrevented, true);
+  assert.equal(fire(chat.document, 'contextmenu', { target: item }).defaultPrevented, true);
+  assert.equal(fire(chat.document, 'contextmenu', { target: input }).defaultPrevented, false);
+
+  menu.setAttribute('data-state', 'closed');
+  chat.mutate(menu, { type: 'attributes', attributeName: 'data-state' });
+  assert.equal(fire(chat.document, 'contextmenu', { target: item }).defaultPrevented, false);
+});
+
 test('the directory in a short stacked pane can extend past the composer', async t => {
   const chat = await setup(t, { stage: box(0, 58, 1000, 210) });
   chat.view.innerHeight = 320;
