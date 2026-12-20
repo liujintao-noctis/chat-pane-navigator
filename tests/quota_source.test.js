@@ -114,6 +114,7 @@ test('an explicit switch back to desktop succeeds when the CLI daemon is disconn
   const preferencesFile = path.join(directory, 'codex-quota-sources.json');
   writeFileSync(preferencesFile, JSON.stringify([[threadId, 'cpn-cli-quota']]), { mode: 0o600 });
   const events = [];
+  const prompts = [];
   const owner = {
     id: 7, isDestroyed: () => false,
     webContents: { getURL: () => 'app://-/index.html', send: channel => events.push(channel) },
@@ -126,10 +127,7 @@ test('an explicit switch back to desktop succeeds when the CLI daemon is disconn
     module,
     require: name => name === 'electron' ? {
       BrowserWindow: { getAllWindows: () => [owner, thirdParty] },
-      dialog: { showMessageBox: async (_, details) => {
-        assert.equal(details.type, 'question');
-        return { response: 0 };
-      } },
+      dialog: { showMessageBox: () => assert.fail('the quota dialog must use the workspace presenter') },
     } : native(name),
     process: { getuid: process.getuid,
       env: { CODEX_HOME: path.join(directory, 'codex'), CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT: directory,
@@ -150,13 +148,20 @@ test('an explicit switch back to desktop succeeds when the CLI daemon is disconn
     ensureCli: async () => assert.fail(),
     navigate: (_, id, host) => { assert.equal(id, threadId); events.push(host); },
   });
+  module.exports.bindQuotaDialog(async (requestingWindow, options) => {
+    assert.equal(requestingWindow, owner);
+    prompts.push(options.type);
+    return { response: 0 };
+  });
   const params = { threadId, hostId: 'cpn-cli-quota' };
   const views = { windowShowsTopic: () => false, countViews: () => 1 };
   await module.exports.switchThread(registry, params, { browserWindow: owner }, views);
   assert.deepEqual(events, []);
+  assert.deepEqual(prompts, []);
   views.windowShowsTopic = (id, candidate, host) => id === owner.id && candidate === threadId && host === params.hostId;
   await module.exports.switchThread(registry, params, { browserWindow: owner }, views);
   assert.deepEqual(events, ['thread/read', 'cpn-quota-preferences', 'local']);
+  assert.deepEqual(prompts, ['question']);
   assert.deepEqual(JSON.parse(readFileSync(preferencesFile, 'utf8')), [[threadId, 'local']]);
 });
 

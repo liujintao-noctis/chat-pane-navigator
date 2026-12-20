@@ -112,6 +112,7 @@ function stopWorker(worker, keepPeerHidden = false) {
 
 function wireWindows() {
   const sessions = new WeakSet();
+  const windowStates = new WeakMap();
   const pairs = new Map();
   const workspaceLinks = new Set();
   const openingFile = new AsyncLocalStorage();
@@ -120,6 +121,13 @@ function wireWindows() {
   let workspaces;
   let quitting = false;
   app.once('before-quit', () => { quitting = true; });
+  quota?.bindQuotaDialog((win, options) => {
+    const state = windowStates.get(win);
+    const show = owner => dialog.showMessageBox(owner, options);
+    if (state?.workspace) return workspaces.showModal(state, show);
+    const host = state?.pair?.host.win;
+    return show(host && !host.isDestroyed() ? host : win);
+  });
 
   function available(state) {
     return !state.win.isDestroyed() && !state.navigation && appPages.has(appPage(state.wc.getURL()));
@@ -512,6 +520,7 @@ function wireWindows() {
     const wc = win.webContents;
     const session = wc.session;
     const state = { win, wc, session };
+    windowStates.set(win, state);
     const request = openingFile.getStore();
     if (request?.workspace && request.host.session === session && !request.child) {
       request.child = state;

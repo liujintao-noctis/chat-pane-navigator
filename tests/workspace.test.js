@@ -69,9 +69,10 @@ function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () =
     } : undefined,
     preventRestore() {},
     track() {},
-    attach(host, child, link, shape) {
+    attach(host, child, link, shape, overlay) {
       link ??= { host, child, ready: linkReady };
       link.shape = shape;
+      link.overlay = overlay;
       attachments.add(link);
       return link;
     },
@@ -213,7 +214,7 @@ test('an existing pane cannot save or bookmark its old conversation under a diff
 });
 
 test('sidebar mode and new chat follow the focused leaf of a mixed workspace', () => {
-  const { controller, state, measure, split } = fixture();
+  const { controller, state, measure, split, activations } = fixture();
   const host = state('host');
   measure(host);
   const child = split(host, 'child', 'right');
@@ -225,6 +226,7 @@ test('sidebar mode and new chat follow the focused leaf of a mixed workspace', (
   assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'new-chat', 'codex']);
   controller.command(host, 'new-chat', 'work');
   assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'new-chat', 'work']);
+  assert.deepEqual(activations.at(-1), [host, child]);
   controller.command(host, 'focus');
   assert.equal(host.messages.at(-1)[2].activeMode, 'work');
   controller.command(host, 'new-chat');
@@ -233,6 +235,45 @@ test('sidebar mode and new chat follow the focused leaf of a mixed workspace', (
   controller.command(host, 'fold');
   controller.command(host, 'new-chat');
   assert.equal(host.messages.filter(([, action]) => action === 'new-chat').length, 1);
+});
+
+test('a native dialog for a split pane stays with its host and releases the focused pane on dismissal', async () => {
+  const { controller, state, split, measure, attachments, activations } = fixture();
+  const host = state('host');
+  measure(host);
+  const right = split(host, 'right', 'right');
+  const above = split(host, 'above', 'top');
+  controller.command(right, 'focus');
+  const normalOverlay = [false, [[.1, .2, .3, .4]]];
+  controller.command(host, 'overlay', normalOverlay);
+  const rightLink = [...attachments].find(link => link.child === right);
+  assert.equal(rightLink.shape[3], 1);
+
+  let dismiss;
+  const open = controller.showModal(right, owner => {
+    assert.equal(owner, host.win);
+    return new Promise(resolve => { dismiss = resolve; });
+  });
+  for (const link of attachments) {
+    assert.deepEqual(link.overlay, [true, normalOverlay[1]]);
+    assert.equal(link.shape[3], 0);
+    assert.equal(link.shape[4], 1);
+  }
+  controller.command(above, 'focus');
+  controller.command(host, 'new-chat', 'work');
+  assert.deepEqual(activations.at(-1), [host, right]);
+  assert.ok(!right.messages.some(([, action]) => action === 'new-chat'));
+
+  dismiss({ response: 1 });
+  assert.deepEqual(await open, { response: 1 });
+  assert.deepEqual(rightLink.overlay, normalOverlay);
+  assert.equal(rightLink.shape[3], 1);
+  controller.command(host, 'new-chat', 'work');
+  assert.deepEqual(right.messages.at(-1), ['cpn-workspace', 'new-chat', 'work']);
+
+  await assert.rejects(controller.showModal(right, async () => { throw new Error('dialog unavailable'); }), /unavailable/);
+  assert.deepEqual(rightLink.overlay, normalOverlay);
+  assert.equal(rightLink.shape[3], 1);
 });
 
 test('a child can take the content area without rebuilding the layout and restore the prior focus', () => {

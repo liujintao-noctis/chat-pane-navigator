@@ -19,6 +19,7 @@ const sourceBoundMethods = new Set([
 let currentRegistry;
 let savedSources;
 let pendingConnection;
+let presentQuotaDialog;
 
 function preferenceFile() {
   const root = process.env.CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT;
@@ -209,6 +210,10 @@ async function openQuotaMenu(win, params, views) {
   if (currentRegistry) await switchThread(currentRegistry, params, { browserWindow: win }, views);
 }
 
+function bindQuotaDialog(present) {
+  presentQuotaDialog = present;
+}
+
 async function readCliUsage(threadId) {
   if (!uuid.test(threadId ?? '')) return null;
   const target = await prepareVisibleCli();
@@ -283,26 +288,28 @@ async function switchThread(registry, params, window, views) {
       !uuid.test(threadId ?? '') || !sources.includes(hostId)) return;
   const { dialog, BrowserWindow } = require('electron');
   const owner = window.browserWindow ?? BrowserWindow.fromWebContents(window.webContents);
-  if (!owner || owner.isDestroyed() || !contexts.has(registry)) return;
+  if (!owner || owner.isDestroyed() || !contexts.has(registry) ||
+      !views.windowShowsTopic(owner.id, threadId, hostId)) return;
   const context = contexts.get(registry);
   const cli = hostId === CLI_HOST;
   const cn = params.locale?.startsWith?.('zh');
   const title = cn ? 'Codex 额度来源' : 'Codex usage source';
   const localName = cn ? '独立桌面账号' : 'Independent desktop account';
   const cliName = cn ? '主 CLI 账号' : 'Main CLI account';
-  const warn = detail => dialog.showMessageBox(owner, { type: 'warning', message: title, detail });
+  const present = options => presentQuotaDialog ? presentQuotaDialog(owner, options) : dialog.showMessageBox(owner, options);
+  const warn = detail => present({ type: 'warning', message: title, detail });
   registry.cpnQuotaMenuOpen = true;
   let stage = 'source';
   let leftSource = false;
   try {
-    const reply = await dialog.showMessageBox(owner, {
+    const reply = await present({
       type: 'question', message: title,
       detail: cn ? `当前会话使用${cli ? cliName : localName}的额度。` :
         `This conversation uses ${cli ? cliName : localName}.`,
       buttons: [cli ? localName : cliName, cn ? '取消' : 'Cancel'],
       defaultId: 1, cancelId: 1, noLink: true,
     });
-    if (reply.response !== 0 || owner.isDestroyed() || !views.windowShowsTopic(owner.id, threadId, hostId)) return;
+    if (reply?.response !== 0 || owner.isDestroyed() || !views.windowShowsTopic(owner.id, threadId, hostId)) return;
     const source = registry.getMaybeConnection(hostId);
     const cliUnavailable = cli && (!controlSocket() || source?.getConnectionState() !== 'connected');
     const thread = await readThread(cliUnavailable ? registry.getConnection('local') : source, threadId);
@@ -372,5 +379,5 @@ async function switchThread(registry, params, window, views) {
 module.exports = {
   CLI_HOST, allowedRequest, bindQuotaHost, connectCli, controlSocket, guardLocal, matchesTurnSource,
   preferences, prepareVisibleCli, readCliUsage, rememberVisibleCliTopics, switchThread,
-  openWorkspaceReference, openQuotaMenu, readQuotaAccount,
+  openWorkspaceReference, openQuotaMenu, readQuotaAccount, bindQuotaDialog,
 };

@@ -227,6 +227,7 @@ test('quota label actions only accept its native main frame, visible conversatio
   };
   const quota = {
     CLI_HOST: 'cpn-cli-quota',
+    bindQuotaDialog() {},
     openQuotaMenu: async (win, params) => calls.push([win.id, params.threadId, params.hostId]),
     readQuotaAccount: async host => ({ plan: host }),
   };

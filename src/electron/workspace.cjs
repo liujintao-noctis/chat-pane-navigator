@@ -56,7 +56,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     group.grid = grid;
     const axis = typeof group.tree === 'object' ? group.tree.axis : null;
     const count = leaves(group.tree).length;
-    const modal = group.overlays?.[0] === true;
+    const overlay = group.nativeModals ? [true, group.overlays?.[1] ?? []] : group.overlays;
+    const modal = overlay?.[0] === true;
     const panes = members(group);
     for (const member of panes) {
       const box = grid?.panes.find(pane => pane.id === member.id);
@@ -69,7 +70,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       const shape = box ? [box.width / data.width, box.height / data.height, insetFraction,
         !modal && group.active === member.id ? 1 : 0, 1, box.left / data.width, box.top / data.height]
         : [0, 0, insetFraction, 0, 0, 0, 0];
-      member.link = attach(group.host.state, member.state, member.link, shape, group.overlays,
+      member.link = attach(group.host.state, member.state, member.link, shape, overlay,
         () => embedFailed(member));
     }
     const pending = settling(group);
@@ -100,6 +101,23 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
 
   function connected(member) {
     return windows.get(member.id) === member && available(member.state);
+  }
+
+  async function showModal(state, show) {
+    const group = state.workspace?.group;
+    const host = group?.host.state.win;
+    if (!host || host.isDestroyed()) return;
+    if (host === state.win && leaves(group.tree).length === 1) return show(host);
+    // X11 reparents the embedded window. Its native transient can end up
+    // underneath the workspace even though it still blocks the renderer.
+    group.nativeModals = (group.nativeModals ?? 0) + 1;
+    publish(group);
+    try {
+      return await show(host);
+    } finally {
+      group.nativeModals--;
+      publish(group);
+    }
   }
 
   async function disconnectLink(member) {
@@ -800,10 +818,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       return;
     }
     if (action === 'new-chat') {
-      if (group.host !== member || group.folded || leaves(group.tree).length < 2 || settling(group)) return;
+      if (group.host !== member || group.folded || group.nativeModals || leaves(group.tree).length < 2 || settling(group)) return;
       const target = windows.get(group.active);
       if (target && connected(target)) {
         focus(group, target);
+        activatePane(group.host.state, target.state);
         send(target, 'new-chat', value === 'work' || value === 'codex' ? value : target.mode ?? null);
       }
       return;
@@ -882,7 +901,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       group.active = member.id;
       group.picker = null;
       publish(group);
-    } else if (action === 'focus' && !group.folded && (!group.solo || group.solo === member.id) &&
+    } else if (action === 'focus' && !group.nativeModals && !group.folded && (!group.solo || group.solo === member.id) &&
         !group.transition && connected(group.host)) {
       activatePane(group.host.state, state);
       if (group.active === member.id && member.mode && leaves(group.tree).length > 1) {
@@ -1019,7 +1038,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return true;
   }
 
-  return { ready, command, forget, activated, prepareClose, nativeMove, frameChanged, displaysChanged, cancelFromKeyboard };
+  return { ready, command, forget, activated, prepareClose, nativeMove, frameChanged, displaysChanged, cancelFromKeyboard,
+    showModal };
 }
 
 module.exports = { createWorkspaces };
