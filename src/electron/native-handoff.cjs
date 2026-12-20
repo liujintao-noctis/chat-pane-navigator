@@ -1,12 +1,19 @@
 'use strict';
 
+const { execFile } = require('node:child_process');
+const { isAbsolute } = require('node:path');
+const { promisify } = require('node:util');
+
+const runGit = promisify(execFile);
 const viewers = new Map();
 const scheduled = new Map();
 const CLI_HOST = 'cpn-cli-quota';
 let connections;
+let unsubscribeInactive;
 
-function bindConnection(registry) {
+function bindConnection(registry, unsubscribe) {
   connections = registry;
+  unsubscribeInactive = unsubscribe;
 }
 
 async function workspacePrincipal() {
@@ -45,23 +52,43 @@ function scheduleRelease(id, delay = 800) {
   scheduled.set(id, timer);
 }
 
+async function sharesProjectDirectory(cwd, project) {
+  if (cwd === project) return true;
+  if (!isAbsolute(cwd || '') || !isAbsolute(project || '')) return false;
+  const readLocation = directory => runGit('git', ['--no-optional-locks', '-C', directory,
+    'rev-parse', '--path-format=absolute', '--git-common-dir', '--show-prefix'], {
+    timeout: 2000,
+    env: { ...process.env, GIT_DIR: undefined, GIT_COMMON_DIR: undefined, GIT_WORK_TREE: undefined },
+  });
+  try {
+    const [actual, configured] = await Promise.all([readLocation(cwd), readLocation(project)]);
+    // Git returns its common directory and the path within the checkout.
+    return actual.stdout === configured.stdout;
+  } catch {
+    return false;
+  }
+}
+
 async function releaseInactiveTopic(key) {
-  if (!connections || isVisible(key)) return;
+  const registry = connections;
+  if (!registry || isVisible(key)) return;
   const prefix = CLI_HOST + ':';
   const cli = key.startsWith(prefix);
   const id = cli ? key.slice(prefix.length) : key;
-  const client = connections.getConnection(cli ? CLI_HOST : 'local');
-  const home = cli ? process.env.CODEX_SQLITE_HOME : process.env.CODEX_HOME;
+  const host = cli ? CLI_HOST : 'local';
+  const client = registry.getConnection(host);
+  const home = cli ? process.env.CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME : process.env.CODEX_HOME;
   if (!home || client.hostConfig.kind !== 'local' || await client.codexHome() !== home) return;
   const { thread } = await client.sendAppServerRequest('thread/read', { threadId: id, includeTurns: false });
-  if (!thread || thread.cwd !== process.env.CHAT_PANE_NAVIGATOR_CLI_PROJECT || isVisible(key)) return;
-  if (thread.status?.type === 'active') {
+  const project = process.env.CHAT_PANE_NAVIGATOR_CLI_PROJECT;
+  const status = thread?.status?.type;
+  if (!project || !['active', 'idle', 'systemError'].includes(status) || isVisible(key) ||
+      !await sharesProjectDirectory(thread.cwd, project) || registry !== connections || isVisible(key)) return;
+  if (status === 'active') {
     scheduleRelease(key, 2500);
     return;
   }
-  if (['idle', 'systemError'].includes(thread.status?.type)) {
-    await client.sendAppServerRequest('thread/unsubscribe', { threadId: id });
-  }
+  await unsubscribeInactive(host, id);
 }
 
 function updateVisibleTopics(windowId, topics) {

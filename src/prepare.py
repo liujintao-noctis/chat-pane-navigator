@@ -25,6 +25,7 @@ ELECTRON_ENTRIES = (
     (MAIN_ENTRY, "electron/main.cjs"),
     (PRELOAD_ENTRY, "electron/preload.cjs"),
     (PLACEMENT_ENTRY, "electron/window-placement.cjs"),
+    ("shared-session-home.cjs", "electron/shared-session-home.cjs"),
     ("chat-pane-navigator-workspace.cjs", "electron/workspace.cjs"),
     ("chat-pane-navigator-pane-tree.cjs", "electron/pane-tree.cjs"),
     ("chat-pane-navigator-workspace-library.cjs", "electron/workspace-library.cjs"),
@@ -153,7 +154,10 @@ QUOTA_MAIN_PATCH = (
     (
         b'createAppServerWindow(e,t){return new bE(e,',
         b'createAppServerWindow(e,t){let registry=this.appServerConnectionRegistry;'
-        b'require("../../chat-pane-navigator-native-handoff.cjs").bindConnection(registry);'
+        b'require("../../chat-pane-navigator-native-handoff.cjs").bindConnection(registry,async(hostId,threadId)=>{'
+        b'let client=this.hostAppServerManagers.getCurrent(hostId)?.resource?.control?.openClient();'
+        b'if(!client)return;try{await client.unsubscribeInactiveConversation(threadId)}'
+        b'finally{client[Symbol.dispose]?.()}});'
         b'require("../../chat-pane-navigator-quota-source.cjs").bindQuotaHost(registry,{ensureCli:async()=>{'
         b'let id="cpn-cli-quota",client=registry.getMaybeConnection(id);'
         b'if(client?.getConnectionState()==="connected"&&this.hostAppServerManagers.getCurrent(id))return client;'
@@ -804,6 +808,27 @@ def apply_quota_patch(data, changes, component):
     return data
 
 
+def use_desktop_worktree_root(data):
+    changes = (
+        (
+            b'worktreeRoot:nC.K({agentAccess:"read-write",default:"",'
+            b'description:"Directory where Codex creates managed git worktrees",key:"git-worktree-root",',
+            b'worktreeRoot:nC.K({agentAccess:"read-write",'
+            b'default:require("../../shared-session-home.cjs").desktopWorktreeRoot(process.env),'
+            b'description:"Directory where Codex creates managed git worktrees",key:"git-worktree-root",',
+        ),
+        (
+            b'worktreesRoot:t.success?t.data:nR.worktreeRoot.default,',
+            b'worktreesRoot:t.success&&t.data.trim()?t.data:nR.worktreeRoot.default,',
+        ),
+    )
+    if any(data.count(old) != 1 for old, _ in changes):
+        raise ArchiveError("当前客户端无法为共用会话选择 Git 工作树路径。")
+    for old, new in changes:
+        data = data.replace(old, new, 1)
+    return data
+
+
 def label_quota_title(data):
     changes = (
         (
@@ -1034,12 +1059,13 @@ def build(source, destination, archive, assets, account_patch=None):
         parent = tree
         for part in BOOTSTRAP.split("/"):
             parent = directory_files(parent).get(part)
-        read_entry(source, start, size, parent)
+        bootstrap = read_entry(source, start, size, parent)
         entries = (*ELECTRON_ENTRIES, *ACCOUNT_ENTRIES) if account_patch else ELECTRON_ENTRIES
         if shared_project:
             entries = (*entries, HANDOFF_ENTRY, QUOTA_ENTRY)
             vite, build_dir, name = HANDOFF_HOST_ASSET.split("/")
             modules = directory_files(directory_files(root[vite])[build_dir])
+            register(modules, Path(BOOTSTRAP).name, use_desktop_worktree_root(bootstrap))
             data = read_entry(source, start, size, modules.get(name))
             if sha256(data).hexdigest() != HANDOFF_HOST_DIGEST:
                 raise ArchiveError("桌面后端版本无法更新会话打开状态。")

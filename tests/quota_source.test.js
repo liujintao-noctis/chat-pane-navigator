@@ -8,6 +8,8 @@ import { runInNewContext } from 'node:vm';
 import quota from '../src/electron/quota-source.cjs';
 import { composerQuotaFromCli } from '../src/renderer/quota-usage.js';
 
+const requireFromQuotaSource = createRequire(new URL('../src/electron/quota-source.cjs', import.meta.url));
+
 test('CLI-backed turns and limit reads cannot change or export the CLI login', () => {
   for (const method of ['initialize', 'initialized', 'thread/resume', 'turn/start', 'account/rateLimits/read']) {
     assert.equal(quota.allowedRequest({ method }), true, method);
@@ -30,7 +32,7 @@ test('CLI-backed turns and limit reads cannot change or export the CLI login', (
 test('quota label reads only display fields from the selected, already connected account', async () => {
   const module = { exports: {} };
   runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
-    module, require: createRequire(import.meta.url), process: { env: {} },
+    module, require: requireFromQuotaSource, process: { env: {} },
   });
   const source = module.exports;
   const hosts = [
@@ -55,7 +57,7 @@ test('quota label reads only display fields from the selected, already connected
 test('a waiting workspace reference never navigates on a replaced account registry', async () => {
   const module = { exports: {} };
   runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
-    module, require: createRequire(import.meta.url), process: { env: {} },
+    module, require: requireFromQuotaSource, process: { env: {} },
   });
   const source = module.exports;
   const { promise, resolve } = Promise.withResolvers();
@@ -136,7 +138,7 @@ test('an explicit switch back to desktop succeeds when the CLI daemon is disconn
   };
   const thirdParty = { isDestroyed: () => false,
     webContents: { getURL: () => 'https://example.invalid', send: () => assert.fail() } };
-  const native = createRequire(import.meta.url);
+  const native = requireFromQuotaSource;
   const module = { exports: {} };
   runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
     module,
@@ -195,7 +197,7 @@ test('rememberVisibleCliTopics continues after a single thread read failure', as
   await new Promise(resolve => server.listen(sockPath, resolve));
   chmodSync(sockPath, 0o600);
   t.after(() => server.close());
-  const native = createRequire(import.meta.url);
+  const native = requireFromQuotaSource;
   const module = { exports: {} };
   runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
     module,

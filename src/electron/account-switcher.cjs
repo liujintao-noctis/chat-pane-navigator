@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createAccountSwitcher } = require('./account-switcher-runtime.cjs');
+const { sharedSessionHome } = require('./shared-session-home.cjs');
 
 function privateDirectory(directory) {
   const info = fs.lstatSync(directory);
@@ -21,16 +22,19 @@ function isolatedAccountRoot(env, userData) {
 
   const codexHome = path.join(root, 'codex');
   const desktop = path.join(root, 'desktop');
-  if (env.CODEX_HOME !== codexHome || env.CODEX_ELECTRON_USER_DATA_PATH !== desktop ||
+  if (env.CODEX_ELECTRON_USER_DATA_PATH !== desktop ||
       userData !== desktop || env.CODEX_APP_SERVER_FORCE_CLI !== '1') return null;
   try {
     const mainCli = path.join(os.homedir(), '.codex');
     const mainHome = fs.existsSync(mainCli) ? fs.realpathSync(mainCli) : mainCli;
-    if (root === mainHome || root.startsWith(mainHome + path.sep)) return null;
-    if (env.CODEX_SQLITE_HOME !== undefined &&
-        (env.CODEX_SQLITE_HOME !== mainHome || shared !== mainHome ||
-         !path.isAbsolute(env.CHAT_PANE_NAVIGATOR_CLI_PROJECT || ''))) return null;
-    if (shared !== undefined && env.CODEX_SQLITE_HOME !== shared) return null;
+    if (root === mainHome || root.startsWith(mainHome + path.sep) ||
+        mainHome.startsWith(root + path.sep)) return null;
+    if (shared !== undefined) {
+      if (shared !== mainHome || !path.isAbsolute(env.CHAT_PANE_NAVIGATOR_CLI_PROJECT || '') ||
+          !sharedSessionHome(env)) return null;
+    } else if (env.CODEX_HOME !== codexHome || env.CODEX_SQLITE_HOME !== undefined) {
+      return null;
+    }
     if (![root, codexHome, desktop].every(privateDirectory)) return null;
     const auth = fs.lstatSync(path.join(codexHome, 'auth.json'), { throwIfNoEntry: false });
     return !auth || (auth.isFile() && auth.uid === process.getuid() && auth.nlink === 1 &&
@@ -51,7 +55,7 @@ function accountFileOverrides(hostConfig) {
   }
   const overrides = ['cli_auth_credentials_store="file"', 'features.secret_auth_storage=false'];
   if (shared) {
-    overrides.push(`sqlite_home=${JSON.stringify(shared)}`, 'thread_unload_delay_secs=1');
+    overrides.push(`sqlite_home=${JSON.stringify(process.env.CODEX_SQLITE_HOME)}`, 'thread_unload_delay_secs=1');
   }
   return overrides;
 }
@@ -88,7 +92,7 @@ async function openAccountMenu(connections, hostId, window, locale) {
     const client = connections.getConnection(hostId);
     const codexHome = path.join(root, 'codex');
     if (client.hostConfig.id !== 'local' || client.hostConfig.kind !== 'local' ||
-        await client.codexHome() !== codexHome) throw new Error('Unmatched local account profile.');
+        await client.codexHome() !== process.env.CODEX_HOME) throw new Error('Unmatched local account profile.');
     const handoff = process.env.CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME
       ? require('./chat-pane-navigator-native-handoff.cjs') : null;
     connections.cpnAccountSwitcher ??= createAccountSwitcher({

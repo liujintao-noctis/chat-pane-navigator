@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createConnection } = require('node:net');
 const { setTimeout: delay } = require('node:timers/promises');
+const { sharedSessionHome } = require('./shared-session-home.cjs');
 
 const CLI_HOST = 'cpn-cli-quota';
 const contexts = new WeakMap();
@@ -23,7 +24,8 @@ let presentQuotaDialog;
 
 function preferenceFile() {
   const root = process.env.CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT;
-  if (!root || process.env.CODEX_HOME !== path.join(root, 'codex')) return null;
+  if (!root || (process.env.CODEX_HOME !== path.join(root, 'codex') &&
+      !sharedSessionHome(process.env))) return null;
   const info = fs.lstatSync(root);
   if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0 ||
       fs.realpathSync(root) !== root) return null;
@@ -113,8 +115,9 @@ function publishPreferences() {
   }
 }
 
-function controlSocket(home = process.env.CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME) {
-  if (!home || home !== process.env.CODEX_SQLITE_HOME) return null;
+function controlSocket() {
+  const home = sharedSessionHome(process.env);
+  if (!home) return null;
   try {
     const directory = path.join(home, 'app-server-control');
     const link = path.join(directory, 'app-server-control.sock');

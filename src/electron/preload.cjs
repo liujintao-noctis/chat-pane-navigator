@@ -21,15 +21,19 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
   const channel = 'chat-pane-navigator-geometry-v1';
   function watchVisibleTopics() {
     if (!document.querySelector('meta[name="cpn-native-handoff"]')) return;
-    const marker = '[data-cpn-active-topic]';
+    const clientLocal = '[data-cpn-route-kind="client-local-thread"]';
+    const marker = '[data-cpn-active-topic], ' + clientLocal + ' [data-cpn-quota-thread]';
+    const topicNodes = marker + ', ' + clientLocal;
     let last = null;
     let frame = 0;
     const publish = () => {
       frame = 0;
       const ids = [...new Set([...document.querySelectorAll(marker)]
-        .filter(element => element.dataset.cpnActiveTopic)
-        .map(element => (element.dataset.cpnQuotaHost === 'cpn-cli-quota' ? 'cpn-cli-quota:' : '') +
-          element.dataset.cpnActiveTopic))].sort();
+        .flatMap(({ dataset }) => {
+          const id = dataset.cpnActiveTopic ?? dataset.cpnQuotaThread;
+          const host = dataset.cpnQuotaHost ?? dataset.cpnQuotaLabel;
+          return id ? [(host === 'cpn-cli-quota' ? 'cpn-cli-quota:' : '') + id] : [];
+        }))].sort();
       const key = ids.join(',');
       if (last === key) return;
       last = key;
@@ -39,7 +43,7 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
       }
     };
     const containsMarker = node => node.nodeType === 1 &&
-      (node.matches(marker) || !!node.querySelector(marker));
+      (node.matches(topicNodes) || !!node.querySelector(topicNodes));
     const observer = new MutationObserver(records => {
       if (!frame) {
         if (records.some(record => record.type === 'attributes' ||
@@ -51,7 +55,8 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     });
     observer.observe(document.body, {
       subtree: true, childList: true, attributes: true,
-      attributeFilter: ['data-cpn-active-topic', 'data-cpn-quota-host'],
+      attributeFilter: ['data-cpn-active-topic', 'data-cpn-quota-host', 'data-cpn-route-kind',
+        'data-cpn-quota-thread', 'data-cpn-quota-label'],
     });
     publish();
   }
