@@ -7,6 +7,10 @@ const nativeHistoryChanged = 'cpn-native-history-changed';
 const focusedHistoryChanged = 'cpn-focused-history-changed';
 const paneHistoryRequest = 'cpn-pane-history-request';
 const paneHistoryNavigate = 'cpn-pane-history-navigate';
+const nativeDestinationChanged = 'cpn-native-destination-changed';
+const focusedDestinationChanged = 'cpn-focused-destination-changed';
+const sidebarPageRequest = 'cpn-sidebar-page-request';
+const sidebarPageNavigate = 'cpn-sidebar-page-navigate';
 const historyFlags = /^[01]{2}$/;
 
 // The desktop bundle calls these hooks with its own router handlers and state.
@@ -14,15 +18,30 @@ export function requestPaneHistory(direction, navigate) {
   if (window.dispatchEvent(new CustomEvent(paneHistoryRequest, { detail: direction, cancelable: true }))) navigate();
 }
 
-export function usePaneHistoryHandler(react, goBack, goForward) {
+export function requestSidebarPage(to, options) {
+  return window.dispatchEvent(new CustomEvent(sidebarPageRequest, { detail: { to, options }, cancelable: true }));
+}
+
+export function usePaneSidebarNavigate(react, nativeNavigate) {
+  return react.useCallback((to, options) => {
+    if (requestSidebarPage(to, options)) return nativeNavigate(to, options);
+  }, [nativeNavigate]);
+}
+
+export function usePaneNavigationHandler(react, goBack, goForward, navigate) {
   react.useLayoutEffect(() => {
-    const navigate = ({ detail }) => {
+    const history = ({ detail }) => {
       if (detail === 'back') goBack();
       else if (detail === 'forward') goForward();
     };
-    window.addEventListener(paneHistoryNavigate, navigate);
-    return () => window.removeEventListener(paneHistoryNavigate, navigate);
-  }, [goBack, goForward]);
+    const page = ({ detail }) => navigate(detail.to, detail.options);
+    window.addEventListener(paneHistoryNavigate, history);
+    window.addEventListener(sidebarPageNavigate, page);
+    return () => {
+      window.removeEventListener(paneHistoryNavigate, history);
+      window.removeEventListener(sidebarPageNavigate, page);
+    };
+  }, [goBack, goForward, navigate]);
 }
 
 export function usePaneHistoryControls(react, canGoBack, canGoForward) {
@@ -41,6 +60,25 @@ export function usePaneHistoryControls(react, canGoBack, canGoForward) {
     return () => window.removeEventListener(focusedHistoryChanged, sync);
   }, [root]);
   return focused ? [focused[0] === '1', focused[1] === '1'] : [canGoBack, canGoForward];
+}
+
+export function usePaneSidebarDestinations(react, destinations) {
+  const root = document.documentElement;
+  const selected = destinations.find(entry => entry.isCurrentDestination)?.id ?? '';
+  const [focused, setFocused] = react.useState(() => root.dataset.cpnFocusedDestination);
+  react.useLayoutEffect(() => {
+    if (root.dataset.cpnNativeDestination === selected) return;
+    root.dataset.cpnNativeDestination = selected;
+    window.dispatchEvent(new Event(nativeDestinationChanged));
+  }, [root, selected]);
+  react.useLayoutEffect(() => {
+    const sync = () => setFocused(root.dataset.cpnFocusedDestination);
+    window.addEventListener(focusedDestinationChanged, sync);
+    sync();
+    return () => window.removeEventListener(focusedDestinationChanged, sync);
+  }, [root]);
+  return focused === undefined ? destinations : destinations.map(entry =>
+    ({ ...entry, isCurrentDestination: entry.id === focused }));
 }
 
 export function conversationReference(view) {
@@ -69,7 +107,9 @@ function place(node, box, scale = 1) {
 function unplace(node) {
   if (!node) return;
   node.removeAttribute('data-cpn-workspace-primary');
-  for (const property of ['x', 'y', 'width', 'height']) node.style.removeProperty(`--cpn-workspace-${property}`);
+  for (const property of ['x', 'y', 'width', 'height', 'leading-width']) {
+    node.style.removeProperty(`--cpn-workspace-${property}`);
+  }
 }
 
 function gestureAppearance() {
@@ -84,9 +124,11 @@ export function createWorkspace() {
   let state;
   let reportedMode;
   let reportedHistory;
+  let reportedDestination;
   let sidebarChoice;
   let header;
   let main;
+  let leadingSidebar;
   let heading;
   let metrics = '';
   let chrome = '';
@@ -150,6 +192,22 @@ export function createWorkspace() {
     window.dispatchEvent(new Event(focusedHistoryChanged));
   }
 
+  function reportNativeDestination() {
+    const destination = document.documentElement.dataset.cpnNativeDestination;
+    if (!state || destination === undefined || reportedDestination === destination) return;
+    reportedDestination = destination;
+    command('sidebar-destination', destination);
+  }
+
+  function showFocusedDestination(destination) {
+    const root = document.documentElement;
+    const next = destination ?? undefined;
+    if (root.dataset.cpnFocusedDestination === next) return;
+    if (next !== undefined) root.dataset.cpnFocusedDestination = next;
+    else delete root.dataset.cpnFocusedDestination;
+    window.dispatchEvent(new Event(focusedDestinationChanged));
+  }
+
   function applyFont(font) {
     const root = document.documentElement;
     root.dataset.cpnPaneFont = String(font);
@@ -164,7 +222,9 @@ export function createWorkspace() {
     state = next;
     const root = document.documentElement;
     showFocusedHistory(next.focusedHistory);
+    showFocusedDestination(next.focusedDestination);
     reportNativeHistory();
+    reportNativeDestination();
     root.setAttribute('data-cpn-workspace', '');
     root.toggleAttribute('data-cpn-workspace-pending', next.pending === true);
     if (!before || before.font !== next.font) applyFont(next.font);
@@ -264,6 +324,7 @@ export function createWorkspace() {
   function restore() {
     unplace(header);
     unplace(main);
+    unplace(leadingSidebar);
     for (const divider of dividers.values()) divider.remove();
     dividers.clear();
     if (resizedDivider) clearResize();
@@ -272,12 +333,15 @@ export function createWorkspace() {
   function update(nextHeader, stage) {
     if (!state || !nextHeader) return;
     const nextMain = stage?.closest('main') ?? nextHeader.parentElement?.querySelector('main');
-    if (header !== nextHeader || main !== nextMain) {
+    const nextLeading = nextMain?.closest('[data-app-shell-workspace-row]')
+      ?.querySelector(':scope > [data-app-shell-leading-sidebar]');
+    if (header !== nextHeader || main !== nextMain || leadingSidebar !== nextLeading) {
       restore();
       if (header) resizeObserver?.unobserve(header);
       header = nextHeader;
       main?.removeAttribute('data-cpn-slot-inert');
       main = nextMain;
+      leadingSidebar = nextLeading;
       resizeObserver?.observe(header);
       heading = null;
     }
@@ -313,7 +377,17 @@ export function createWorkspace() {
     if (isSplit() && box && main) {
       const scale = Number(header.currentCSSZoom) || 1;
       place(header, box, scale);
-      place(main, box, scale);
+      let leadingWidth = 0;
+      if (leadingSidebar) {
+        const sidebarScale = Number(leadingSidebar.currentCSSZoom) || 1;
+        const nativeWidth = leadingSidebar.style.width.endsWith('px') ? parseFloat(leadingSidebar.style.width)
+          : leadingSidebar.offsetWidth;
+        leadingWidth = Math.min(box.width * .55, nativeWidth * sidebarScale);
+        place(leadingSidebar, { ...box, width: leadingWidth }, sidebarScale);
+        leadingSidebar.setAttribute('data-cpn-workspace-primary', '');
+      }
+      pixels(header, '--cpn-workspace-leading-width', leadingWidth / scale);
+      place(main, { ...box, left: box.left + leadingWidth, width: box.width - leadingWidth }, scale);
       header.setAttribute('data-cpn-workspace-primary', '');
       main.setAttribute('data-cpn-workspace-primary', '');
       renderDividers(state.dividers);
@@ -528,6 +602,12 @@ export function createWorkspace() {
       id = viewId;
       callbacks = handlers;
       window.addEventListener(nativeHistoryChanged, reportNativeHistory);
+      window.addEventListener(nativeDestinationChanged, reportNativeDestination);
+      window.addEventListener(sidebarPageRequest, event => {
+        if (!isHost() || !isSplit() || state.active === id) return;
+        event.preventDefault();
+        command('navigate-sidebar', event.detail);
+      });
       window.addEventListener(paneHistoryRequest, event => {
         if (!isHost() || !isSplit()) return;
         const index = event.detail === 'back' ? 0 : event.detail === 'forward' ? 1 : -1;
@@ -570,7 +650,9 @@ export function createWorkspace() {
         else if (action === 'library') libraryUi.receive(value);
         else if (action === 'new-chat') window.dispatchEvent(new CustomEvent('cpn-pane-new-chat', { detail: value }));
         else if (action === 'navigate-history') window.dispatchEvent(new CustomEvent(paneHistoryNavigate, { detail: value }));
+        else if (action === 'navigate-sidebar') window.dispatchEvent(new CustomEvent(sidebarPageNavigate, { detail: value }));
         else if (action === 'focused-history') showFocusedHistory(value);
+        else if (action === 'focused-destination') showFocusedDestination(value);
         else if (action === 'reading') window.dispatchEvent(new CustomEvent('cpn-reading-restore', { detail: value }));
         else if (action === 'reference-ready' && referenceKey(value) === lastReference) clearTimeout(referenceTimer);
       });

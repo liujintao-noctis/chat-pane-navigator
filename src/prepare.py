@@ -342,8 +342,9 @@ PANE_NAVIGATION_PATCH = (
     ),
     (b'R.y(ts.V).status;o[0]!==u', b'R.y(ts.V).status;cpnWorkspaceNavigation(c,d,g,u==="/"?p?.cpnPaneHomeMode:null);o[0]!==u'),
 )
-PANE_HISTORY_IMPORT = (
-    b'import { requestPaneHistory, usePaneHistoryHandler, usePaneHistoryControls } '
+PANE_NAVIGATION_IMPORT = (
+    b'import { requestPaneHistory, requestSidebarPage, usePaneNavigationHandler, usePaneHistoryControls, '
+    b'usePaneSidebarNavigate, usePaneSidebarDestinations } '
     b'from "../chat-pane-navigator/workspace.js";\n'
 )
 PANE_HISTORY_PATCH = (
@@ -353,11 +354,31 @@ PANE_HISTORY_PATCH = (
     ),
     (
         b'sV.J("navigate-forward",x),',
-        b'sV.J("navigate-forward",()=>requestPaneHistory("forward",x)),usePaneHistoryHandler(p,b,x),',
+        b'sV.J("navigate-forward",()=>requestPaneHistory("forward",x)),usePaneNavigationHandler(p,b,x,P),',
     ),
     (
         b'g=tR.L(s.W(tD.R,-1)),v=tR.L(s.W(tD.R,1)),y=c._(tM.X,"navigateBack")',
         b'[g,v]=usePaneHistoryControls(d,tR.L(s.W(tD.R,-1)),tR.L(s.W(tD.R,1))),y=c._(tM.X,"navigateBack")',
+    ),
+)
+PANE_SIDEBAR_PATCH = (
+    (
+        b'let{destinations:D,returningHealth:F,shortcutAccessPending:U}=function({destinationDiscoveryEnabled:e,sidebarMode:t})',
+        b'let{destinations:cpnDestinations,returningHealth:F,shortcutAccessPending:U}='
+        b'function({destinationDiscoveryEnabled:e,sidebarMode:t})',
+    ),
+    (
+        b'h=c.y(rr.n),f=s.g(p.u),m=u.Ic(),g=u.YW(),{pathname:v}=g,',
+        b'h=c.y(rr.n),f=s.g(p.u),m=usePaneSidebarNavigate(d,u.Ic()),g=u.YW(),{pathname:v}=g,',
+    ),
+    (b'}(t),B=O?D:D.filter(({id:e})=>e===tz.Q',
+     b'}(t),D=usePaneSidebarDestinations(d,cpnDestinations),B=O?D:D.filter(({id:e})=>e===tz.Q'),
+    (
+        b'onSelect:e=>{u?rU.o(g,o,{state:{...e,sidebarPrimaryContent:!0,entrypoint:"global",'
+        b'mcpAppDeepLink:{path:[],query:[]}}}):rU.o(g,o,{state:{...e,sidebarPrimaryContent:!0}})},quickAction:a,',
+        b'onSelect:e=>{let t={state:{...e,sidebarPrimaryContent:!0,...u?'
+        b'{entrypoint:"global",mcpAppDeepLink:{path:[],query:[]}}:{}}};'
+        b'if(requestSidebarPage(o,t))rU.o(g,o,t)},quickAction:a,',
     ),
 )
 READING_ANCHOR_ASSET = "841092.457e822f90.js"
@@ -1058,7 +1079,8 @@ def build(source, destination, archive, assets, account_patch=None):
             updated_mode_switch = isolate_product_mode(mode_switch)
             if scoped_home_mode:
                 updated_mode_switch = isolate_product_mode(updated_mode_switch, PANE_NAVIGATION_PATCH)
-                updated_mode_switch = PANE_HISTORY_IMPORT + isolate_product_mode(updated_mode_switch, PANE_HISTORY_PATCH)
+                updated_mode_switch = isolate_product_mode(updated_mode_switch, PANE_HISTORY_PATCH)
+                updated_mode_switch = PANE_NAVIGATION_IMPORT + isolate_product_mode(updated_mode_switch, PANE_SIDEBAR_PATCH)
                 register(modules, HOME_COMPOSER_ASSET, isolate_product_mode(home_composer, HOME_COMPOSER_PATCH))
             register(modules, MODE_SWITCH_ASSET, updated_mode_switch)
 

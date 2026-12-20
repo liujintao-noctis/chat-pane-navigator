@@ -1196,7 +1196,8 @@ document.addEventListener('pointerdown', event => {
     // Focusing first clears the picker before its click can toggle it off.
     const historyControl = event.target.closest?.('[data-app-shell-sidebar-history]') &&
       document.documentElement.hasAttribute('data-cpn-native-history');
-    if (isSplit() && !historyControl && !event.target.closest?.('[data-cpn-choose-conversation]') &&
+    const resizeControl = event.target.closest?.('.cpn-workspace-divider, .cpn-window-grip');
+    if (isSplit() && !historyControl && !resizeControl && !event.target.closest?.('[data-cpn-choose-conversation]') &&
         !isSidebarInput(event.target)) workspace.focus();
     return;
   }

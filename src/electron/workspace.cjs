@@ -10,6 +10,12 @@ const fontSizes = new Set([85, 100, 115, 130, 150]);
 const dockLabels = { left: '合并到左侧', right: '合并到右侧', top: '合并到上方', bottom: '合并到下方', center: '交换窗格' };
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
+function sidebarPath(value) {
+  const path = typeof value?.to === 'string' ? value.to : value?.to?.pathname;
+  return typeof path === 'string' && path.startsWith('/') && !path.startsWith('//') && !path.includes('\\') &&
+    !/[\u0000-\u0020\u007f]/.test(path);
+}
+
 function createWorkspaces({ screen, available, preventRestore, track, attach, detach, openWindow, treeModel,
   preview = () => {}, watchPointer, activatePane = () => {}, fitBounds, library, darkTheme = () => true }) {
   const { contains, dropEdge, exchange, insert, layout, leaves, replace, resize } = treeModel;
@@ -47,7 +53,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return !win.isMaximized() && !win.isFullScreen?.() && win.isResizable?.() !== false;
   }
 
-  function historyTarget(group) {
+  function activeEmbeddedPane(group) {
     const peer = windows.get(group.active);
     return !group.folded && peer && peer !== group.host && peer.group === group && connected(peer) ? peer : null;
   }
@@ -90,7 +96,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     group.sentModal = modal;
     const pending = settling(group);
     const activeMode = windows.get(group.active)?.mode ?? null;
-    const history = historyTarget(group);
+    const activeChild = activeEmbeddedPane(group);
     for (const member of panes) {
       member.state.workspaceFont = group.font;
       const box = grid?.panes.find(pane => pane.id === member.id);
@@ -98,7 +104,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       const inset = member.chrome?.top ?? data?.top ?? 0;
       const hidden = !host && !!(group.folded || (group.solo && group.solo !== member.id));
       send(member, 'layout', { host: group.host.id, active: group.active, activeMode, picker: group.picker,
-        focusedHistory: host && history ? history.history ?? '00' : null,
+        focusedHistory: host && activeChild ? activeChild.history ?? '00' : null,
+        focusedDestination: host && activeChild ? activeChild.destination ?? '' : null,
         axis, count, folded: !!group.folded, hidden, solo: !!group.solo,
         hidePrimary: host && !!group.solo && group.solo !== member.id,
         modal: !host && modal, inset, font: group.font,
@@ -1022,17 +1029,27 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (action === 'history-state') {
       if (typeof value === 'string' && historyFlags.test(value) && member.history !== value) {
         member.history = value;
-        if (historyTarget(group) === member) send(group.host, 'focused-history', value);
+        if (activeEmbeddedPane(group) === member) send(group.host, 'focused-history', value);
       }
       return;
     }
-    if (action === 'navigate-history') {
+    if (action === 'sidebar-destination') {
+      if (typeof value === 'string' && value !== member.destination) {
+        member.destination = value;
+        if (activeEmbeddedPane(group) === member) send(group.host, 'focused-destination', value);
+      }
+      return;
+    }
+    if (action === 'navigate-history' || action === 'navigate-sidebar') {
       if (group.host !== member || busy || drag || group.nativeModals || group.overlays?.[0] || settling(group)) return;
-      const index = value === 'back' ? 0 : value === 'forward' ? 1 : -1;
-      const target = historyTarget(group);
-      if (!target || target.history?.[index] !== '1') return;
+      const target = activeEmbeddedPane(group);
+      if (!target) return;
+      if (action === 'navigate-history') {
+        const index = value === 'back' ? 0 : value === 'forward' ? 1 : -1;
+        if (target.history?.[index] !== '1') return;
+      } else if (!sidebarPath(value)) return;
       activatePane(member.state, target.state);
-      send(target, 'navigate-history', value);
+      send(target, action, value);
       return;
     }
     if (action === 'new-chat') {

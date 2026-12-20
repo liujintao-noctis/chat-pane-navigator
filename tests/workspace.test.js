@@ -301,6 +301,43 @@ test('toolbar history follows the active embedded pane and its native availabili
   assert.equal(count(right), 2);
 });
 
+test('sidebar pages and their selection follow only the focused embedded pane', () => {
+  const { controller, state, measure, split, activations } = fixture();
+  const host = state('host');
+  measure(host);
+  const right = split(host, 'right', 'right');
+  const bottom = split(right, 'bottom', 'bottom');
+  const selected = () => host.messages.findLast(([, action]) => action === 'layout')[2].focusedDestination;
+  const navigations = pane => pane.messages.filter(([, action]) => action === 'navigate-sidebar');
+  const review = { to: '/code-review', options: { state: { sidebarPrimaryContent: true } } };
+  controller.command(right, 'sidebar-destination', 'builtin:space');
+  controller.command(right, 'focus');
+  assert.equal(selected(), 'builtin:space');
+  controller.command(host, 'navigate-sidebar', review);
+  assert.deepEqual(navigations(right), [['cpn-workspace', 'navigate-sidebar', review]]);
+  assert.deepEqual(activations.at(-1), [host, right]);
+  controller.command(right, 'sidebar-destination', 'builtin:pull-requests');
+  assert.deepEqual(host.messages.at(-1), ['cpn-workspace', 'focused-destination', 'builtin:pull-requests']);
+
+  controller.command(right, 'sidebar-destination', '');
+  assert.deepEqual(host.messages.at(-1), ['cpn-workspace', 'focused-destination', '']);
+  controller.command(bottom, 'focus');
+  assert.equal(selected(), '');
+  const scheduled = { to: { pathname: '/scheduled', search: '?view=all' } };
+  controller.command(host, 'navigate-sidebar', scheduled);
+  assert.deepEqual(navigations(bottom), [['cpn-workspace', 'navigate-sidebar', scheduled]]);
+  for (const to of ['//example.test', 'https://example.test/page', '/\\example.test', 1]) {
+    controller.command(host, 'navigate-sidebar', { to });
+  }
+  controller.command(right, 'navigate-sidebar', review);
+  controller.command(host, 'focus');
+  assert.equal(selected(), null);
+  controller.command(host, 'navigate-sidebar', review);
+  assert.equal(navigations(right).length, 1);
+  assert.equal(navigations(bottom).length, 1);
+  assert.equal(navigations(host).length, 0);
+});
+
 test('model popup cutouts update the native clip without republishing the composer layout', () => {
   const { controller, state, measure, split, attachments } = fixture({ linkReady: true });
   const host = state('host');

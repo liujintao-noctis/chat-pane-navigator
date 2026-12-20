@@ -897,7 +897,7 @@ html[data-cpn-workspace] [data-app-shell-frame][data-app-shell-application-menu-
 }
 html[data-cpn-workspace][data-local-chat-child] #secondary-chat-split { display: inline-flex; }
 html[data-cpn-workspace] #secondary-pane-actions > :not(:first-child) { display: none; }
-html[data-cpn-workspace] :is(main, header.shell-header-controls)[data-cpn-workspace-primary] {
+html[data-cpn-workspace] [data-cpn-workspace-primary] {
     position: fixed !important;
     inset: auto !important;
     left: var(--cpn-workspace-x) !important;
@@ -907,11 +907,37 @@ html[data-cpn-workspace] :is(main, header.shell-header-controls)[data-cpn-worksp
     max-width: none !important;
     margin: 0 !important;
 }
-main[data-cpn-workspace-primary] {
+:is(main, [data-app-shell-leading-sidebar])[data-cpn-workspace-primary] {
     height: var(--cpn-workspace-height) !important;
     min-height: 0 !important;
     max-height: none !important;
     overflow: clip;
+}
+/* Reserve a complete pane toolbar without moving the window's titlebar. */
+html[data-cpn-workspace][data-cpn-active-pane] [data-app-shell-frame]:has(
+    [data-app-shell-inline-page-header="true"], [data-app-shell-leading-sidebar]
+) header.shell-header-controls {
+    height: var(--height-toolbar);
+    --app-shell-page-header-offset: 0px;
+}
+html[data-cpn-workspace][data-cpn-active-pane] [data-app-shell-frame]:has(
+    [data-app-shell-inline-page-header="true"], [data-app-shell-leading-sidebar]
+) main[data-app-shell-main-surface] {
+    padding-block-start: var(--height-toolbar);
+}
+html[data-cpn-workspace][data-cpn-active-pane] [data-app-shell-leading-sidebar] {
+    --app-shell-titlebar-height: var(--height-toolbar);
+}
+html[data-cpn-workspace][data-cpn-active-pane] [data-app-shell-leading-sidebar] > aside {
+    max-inline-size: 100%;
+}
+header[data-cpn-workspace-primary] > [data-app-shell-leading-sidebar-spacer] {
+    width: var(--cpn-workspace-leading-width) !important;
+}
+html[data-cpn-workspace][data-local-chat-child] :is(
+    [data-app-shell-leading-sidebar], [data-app-shell-leading-sidebar-spacer]
+) {
+    max-inline-size: 55%;
 }
 /* Native tabs can keep a frame width measured before the navigator split. */
 html[data-cpn-workspace][data-cpn-active-pane]
@@ -1087,7 +1113,7 @@ html[data-cpn-workspace-pending] .cpn-pane-move {
 #secondary-chat-tools[data-tiny] .cpn-pane-readiness {
     display: none;
 }
-html[data-cpn-hide-primary] :is(main, header.shell-header-controls, #secondary-chat-tools, .cpn-grouped-tools) {
+html[data-cpn-hide-primary] :is(main, [data-app-shell-leading-sidebar], header.shell-header-controls, #secondary-chat-tools, .cpn-grouped-tools) {
     visibility: hidden;
 }
 html[data-cpn-slot-waiting] main[data-cpn-slot-inert] {

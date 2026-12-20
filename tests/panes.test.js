@@ -613,6 +613,24 @@ test('focus-driven sidebar clicks route directly to the last clicked pane withou
   assert.equal(document.documentElement.hasAttribute('data-cpn-active-pane'), false);
 });
 
+test('workspace dividers and window resize grips leave the selected pane focused', () => {
+  const { panes, document } = loadPanes();
+  let focusChanges = 0;
+  panes.useWorkspace({ enabled: true, isSplit: () => true, start() {}, focus() { focusChanges++; } });
+
+  function press(control) {
+    const target = { closest: selector => control && selector.includes(control) ? target : null };
+    const event = new Event('pointerdown');
+    Object.defineProperty(event, 'target', { value: target });
+    document.dispatchEvent(event);
+  }
+  press('.cpn-workspace-divider');
+  press('.cpn-window-grip');
+  assert.equal(focusChanges, 0);
+  press(null);
+  assert.equal(focusChanges, 1);
+});
+
 test('clicking the child chooser again can cancel picking without refocusing first', () => {
   const { panes, document, Element } = loadPanes();
   let picking = true;

@@ -90,8 +90,15 @@ assert.equal(calls.length, 2);
         updated = prepare.isolate_product_mode(source, prepare.PANE_HISTORY_PATCH)
         self.assertIn(b'requestPaneHistory("back",b)', updated)
         self.assertIn(b'requestPaneHistory("forward",x)', updated)
-        self.assertIn(b'usePaneHistoryHandler(p,b,x)', updated)
+        self.assertIn(b'usePaneNavigationHandler(p,b,x,P)', updated)
         self.assertIn(b'[g,v]=usePaneHistoryControls(d,tR.L(s.W(tD.R,-1)),tR.L(s.W(tD.R,1)))', updated)
+
+    def test_workspace_sidebar_patch_keeps_destinations_wired_to_native_router(self):
+        source = b"\n".join(target for target, _ in prepare.PANE_SIDEBAR_PATCH)
+        updated = prepare.isolate_product_mode(source, prepare.PANE_SIDEBAR_PATCH)
+        self.assertIn(b'm=usePaneSidebarNavigate(d,u.Ic())', updated)
+        self.assertIn(b'D=usePaneSidebarDestinations(d,cpnDestinations)', updated)
+        self.assertIn(b'if(requestSidebarPage(o,t))rU.o(g,o,t)', updated)
 
     def test_split_mode_switch_changes_sidebar_without_changing_native_mode_or_route(self):
         original, handler = next(pair for pair in prepare.MODE_SWITCH_PATCH
