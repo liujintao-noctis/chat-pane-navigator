@@ -114,7 +114,9 @@ function createLibrary(directory) {
       fs.renameSync(temp, file);
       created = false;
     } finally {
-      if (created) fs.unlinkSync(temp);
+      if (created) {
+        try { fs.unlinkSync(temp); } catch {}
+      }
     }
   }
 

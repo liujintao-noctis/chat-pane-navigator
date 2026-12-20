@@ -834,3 +834,60 @@ test('dropEdge handles zero-sized boxes safely and cross-window merge rechecks p
   assert.equal(tree.leaves(destination.workspace.group.tree).length, 8);
   assert.notEqual(source.workspace.group, destination.workspace.group);
 });
+
+test('closing the other pane while in solo mode exits solo so the remaining pane can split', async () => {
+  const { controller, state, measure, split, openRequests } = fixture();
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  controller.command(host, 'solo');
+  assert.equal(host.workspace.group.solo, 'host');
+  controller.forget(child);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.workspace.group.solo, null);
+  assert.equal(host.messages.findLast(([, action]) => action === 'layout')[2].solo, false);
+  controller.command(host, 'split', { edge: 'right' });
+  assert.equal(openRequests.length, 1);
+});
+
+test('removing the last empty restored slot clears paused, folded, and solo flags', async () => {
+  const first = { kind: 'chat', id: '114ebe69-5738-4df1-bae9-782e865f0d47' };
+  const snapshot = {
+    tree: { axis: 'columns', ratio: .5, first: 'left', second: 'right' }, active: 'left',
+    panes: [{ key: 'left', ref: first }, { key: 'right', ref: null }], font: 100,
+  };
+  const { controller, state, measure, openRequests } = fixture({ library: {
+    scope: async () => 'account-a', newId: () => 'empty-slot', store: { get: () => snapshot },
+    referenceOf: value => value, async navigate() {},
+  } });
+  const original = state('original');
+  controller.command(original, 'library', { action: 'restore', id: 'saved' });
+  await new Promise(resolve => setImmediate(resolve));
+  const reopened = state('restored', openRequests.shift());
+  measure(reopened);
+  controller.command(reopened, 'pause-restore');
+  controller.command(reopened, 'solo');
+  assert.equal(reopened.workspace.group.paused, true);
+  assert.equal(reopened.workspace.group.solo, 'restored');
+  controller.command(reopened, 'remove-empty-slot', 'empty-slot');
+  assert.equal(reopened.workspace.group.paused, false);
+  assert.equal(reopened.workspace.group.folded, false);
+  assert.equal(reopened.workspace.group.solo, null);
+  controller.command(reopened, 'split', { edge: 'right' });
+  assert.equal(openRequests.length, 1);
+});
+
+test('disconnecting during standalone bounds confirmation does not record a stale undo entry', async () => {
+  const { controller, state, measure, split, drag } = fixture();
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  child.win.on = () => {};
+  const move = drag(child, 1750, 240);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  controller.forget(child);
+  await move;
+  await new Promise(resolve => setTimeout(resolve, 40));
+  controller.command(host, 'undo');
+  assert.match(host.messages.at(-1)[2], /没有可撤销/);
+});

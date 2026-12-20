@@ -2,7 +2,7 @@
 
 from ctypes import CDLL, POINTER, c_char_p, c_int, c_uint, c_ulong, c_void_p
 import json
-from math import ceil, floor, pi
+from math import ceil, floor, isfinite, pi
 import os
 import signal
 from time import monotonic
@@ -225,7 +225,10 @@ class Drag:
     def receive(self, fd, condition):
         if condition & (GLib.IO_HUP | GLib.IO_ERR):
             return self.stop()
-        data = os.read(fd, 8192)
+        try:
+            data = os.read(fd, 8192)
+        except OSError:
+            return self.stop()
         if not data:
             return self.stop()
         *lines, self.buffer = (self.buffer + data).split(b"\n")
@@ -267,18 +270,37 @@ class Drag:
         if frame is None:
             self.clear()
             return
-        if not isinstance(frame, dict) or frame.get("sequence", 0) <= self.sequence:
+        if not isinstance(frame, dict):
             return
-        self.sequence = frame["sequence"]
-        self.reduced = frame["reduceMotion"] or not Gtk.Settings.get_default().get_property("gtk-enable-animations")
-        boards = {board["id"]: board for board in frame["boards"]}
+        sequence = frame.get("sequence", 0)
+        if isinstance(sequence, bool) or not isinstance(sequence, (int, float)) or not isfinite(sequence) or sequence <= self.sequence:
+            return
+        boards_list = frame.get("boards")
+        if not isinstance(boards_list, list):
+            return
+        try:
+            boards = {}
+            for board in boards_list:
+                if not isinstance(board, dict) or not board.get("rectangles"):
+                    return
+                boards[board["id"]] = board
+            reduced = bool(frame["reduceMotion"]) or not Gtk.Settings.get_default().get_property("gtk-enable-animations")
+            dark = bool(frame["dark"])
+            animate = bool(frame["animate"]) and not reduced
+        except (KeyError, TypeError, ValueError):
+            return
+        self.sequence = sequence
+        self.reduced = reduced
         for identifier in self.previews.keys() - boards.keys():
             self.previews.pop(identifier).destroy()
         for identifier, board in boards.items():
             preview = self.previews.get(identifier)
             if preview is None:
                 preview = self.previews[identifier] = Preview()
-            preview.set_frame(board, frame["dark"], frame["animate"] and not self.reduced)
+            try:
+                preview.set_frame(board, dark, animate)
+            except (KeyError, TypeError, ValueError, IndexError):
+                continue
 
     def finish(self):
         if self.reduced or not self.previews:

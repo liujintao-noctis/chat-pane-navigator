@@ -229,7 +229,7 @@ export function createWorkspace() {
     root.toggleAttribute('data-cpn-workspace-pending', next.pending === true);
     if (!before || before.font !== next.font) applyFont(next.font);
     renderFrameGrips(next.resizable);
-    root.toggleAttribute('data-local-pane-folded', isEmbedded() && (next.hidden ?? next.folded));
+    root.toggleAttribute('data-local-pane-folded', Boolean(isEmbedded() && (next.hidden ?? next.folded)));
     root.toggleAttribute('data-cpn-hide-primary', next.hidePrimary === true);
     root.toggleAttribute('data-cpn-slot-waiting', !!next.waiting);
     main?.toggleAttribute('data-cpn-slot-inert', !!next.waiting);
@@ -275,10 +275,11 @@ export function createWorkspace() {
         control = document.createElement('button');
         control.type = 'button';
         control.className = 'cpn-restored-slot local-chat-ui';
-        control.addEventListener('click', () => command(item.empty ? 'remove-empty-slot' : 'load-slot', item.id));
+        control.addEventListener('click', () => command(control.cpnSlot.empty ? 'remove-empty-slot' : 'load-slot', control.cpnSlot.id));
         document.body.append(control);
         placeholders.set(item.id, control);
       }
+      control.cpnSlot = item;
       control.textContent = item.empty ? '移除此空窗格' : state.paused ? '继续恢复会话' : '加载会话';
       control.disabled = !!state.pending || !!state.opening;
       place(control, item);
@@ -697,7 +698,7 @@ export function createWorkspace() {
       publishReference();
       libraryUi.editBookmark({ ...mark, bookmarkId: crypto.randomUUID() });
     },
-    layoutAction(action) { command(action); },
+    layoutAction(action, value) { command(action, value); },
     setFont(value) { command('font', value); },
     get isPicking() { return !!state?.picker; },
     get otherSelected() { return isHost() && state.active !== id; },

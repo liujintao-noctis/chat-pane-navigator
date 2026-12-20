@@ -1613,6 +1613,9 @@ class CodexSplitBar {
   notice(message) {
     this.toast.textContent = message;
     this.toast.hidden = false;
+    const bounds = rect(this.groupedTools.hidden ? this.tools : this.groupedTools);
+    pixels(this.toast, 'top', bounds.bottom + 10);
+    pixels(this.toast, 'left', Math.max(10, bounds.right - rect(this.toast).width));
     clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => { this.toast.hidden = true; }, 3200);
   }
@@ -1781,10 +1784,10 @@ const changes = new MutationObserver(records => {
     if (target.closest?.('.local-chat-ui')) continue;
     if (target.closest?.('[contenteditable]')) continue;
     if (directory?.content.contains(target) &&
-        !['data-conversation-id', 'data-thread-id', 'data-cpn-route-kind'].includes(record.attributeName)) continue;
+        !['data-conversation-id', 'data-thread-id', 'data-cpn-route-kind', 'data-cpn-conversation-id'].includes(record.attributeName)) continue;
     if (!directory && routeConversationType(observedView) !== 'chatgpt' &&
         target.closest?.('.thread-scroll-container') &&
-        !['data-conversation-id', 'data-thread-id', 'data-cpn-active-topic', 'data-cpn-route-kind']
+        !['data-conversation-id', 'data-thread-id', 'data-cpn-active-topic', 'data-cpn-route-kind', 'data-cpn-conversation-id']
           .includes(record.attributeName)) continue;
     if (directory && target === document.body &&
         [...record.addedNodes, ...record.removedNodes].every(node =>
@@ -1808,7 +1811,8 @@ function observeShell(chat, codexHeader, activeView) {
   changes.disconnect();
   const options = { childList: true, attributes: true,
     attributeFilter: ['data-app-shell-active-page', 'data-conversation-id', 'data-thread-id',
-      'data-cpn-active-topic', 'data-cpn-route-kind', 'data-cpn-quota-label', 'data-sidebar-mode', 'hidden'] };
+      'data-cpn-active-topic', 'data-cpn-route-kind', 'data-cpn-conversation-id', 'data-cpn-quota-label',
+      'data-sidebar-mode', 'hidden'] };
   if (!chat && !codexHeader) {
     changes.observe(document.body, { ...options, subtree: true });
     return;
@@ -1837,8 +1841,8 @@ function observeShell(chat, codexHeader, activeView) {
 }
 
 changes.observe(document.body, { childList: true, subtree: true, attributes: true,
-  attributeFilter: ['data-app-shell-active-page', 'data-cpn-active-topic', 'data-cpn-route-kind', 'data-cpn-quota-label',
-    'data-sidebar-mode', 'hidden'] });
+  attributeFilter: ['data-app-shell-active-page', 'data-cpn-active-topic', 'data-cpn-route-kind',
+    'data-cpn-conversation-id', 'data-cpn-quota-label', 'data-sidebar-mode', 'hidden'] });
 new MutationObserver(scheduleInspection).observe(document.documentElement, {
   attributes: true, attributeFilter: ['data-cpn-product-mode', 'data-cpn-home-mode'],
 });

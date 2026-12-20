@@ -675,3 +675,45 @@ test('codex split bar clears a wider right-side action button such as Exit', asy
   assert.ok(parseFloat(codexTools.style.left) < before);
   assert.ok(parseFloat(codexTools.style.left) + codexTools.bounds.width <= exitButton.bounds.left);
 });
+
+test('reading preference changes forward values to workspace and conversation id switches update references', async t => {
+  const chat = await setup(t);
+  const commands = [];
+  chat.view.addEventListener('cpn-workspace-command', event => commands.push(event.detail));
+  const ready = commands.find(item => item.action === 'ready')?.value ?? 'view-1';
+  fire(chat.view, 'cpn-workspace-event', { detail: { action: 'layout', value: {
+    host: ready, active: ready, count: 1, font: 100, inset: 36, folded: false, hidden: false, library: true,
+  } } });
+
+  const firstId = '114ebe69-5738-4df1-bae9-782e865f0d47';
+  const secondId = '214ebe69-5738-4df1-bae9-782e865f0d47';
+  chat.stage.setAttribute('data-cpn-route-kind', 'chatgpt-thread');
+  chat.stage.setAttribute('data-cpn-conversation-id', firstId);
+  chat.turn('a', 8, 70, 'First heading');
+  chat.update();
+  assert.deepEqual(commands.findLast(item => item.action === 'reference')?.value, { kind: 'chat', id: firstId });
+
+  chat.document.querySelector('#secondary-chat-tools button[aria-label="切换全宽与标准宽度"]').click();
+  assert.deepEqual(commands.findLast(item => item.action === 'reading')?.value, {
+    wrap: false, reply: false, width: 'standard',
+  });
+
+  chat.stage.setAttribute('data-cpn-conversation-id', secondId);
+  chat.mutate(chat.stage, { type: 'attributes', attributeName: 'data-cpn-conversation-id' });
+  chat.update();
+  assert.deepEqual(commands.findLast(item => item.action === 'reference')?.value, { kind: 'chat', id: secondId });
+});
+
+test('codex split bar notice positions the toast below the active toolbar', async t => {
+  const chat = await setup(t, { stage: box(0, 52, 700, 620) });
+  const header = chat.document.querySelector('header.shell-header-controls');
+  header.bounds = box(0, 8, 700, 36);
+  chat.stage.setAttribute('data-cpn-route-kind', 'local-thread');
+  chat.update();
+  fire(chat.view, 'cpn-workspace-event', { detail: { action: 'notice', value: '已保存书签' } });
+  const toast = chat.document.getElementById('secondary-chat-toast');
+  assert.equal(toast.hidden, false);
+  assert.equal(toast.textContent, '已保存书签');
+  assert.match(toast.style.top, /^\d+px$/);
+  assert.match(toast.style.left, /^\d+px$/);
+});

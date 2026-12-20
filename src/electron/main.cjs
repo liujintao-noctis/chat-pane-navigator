@@ -419,10 +419,22 @@ function wireWindows() {
     }
     let pointerWorker;
     let pointerGesture = 0;
+    app.once('before-quit', () => {
+      try { pointerWorker?.worker.stdin?.end(); } catch {}
+    });
 
     function startPointerWorker() {
-      const worker = spawn('/usr/bin/python3', ['-EsB', path.join(source, 'pane_drag.py')],
-        { stdio: ['pipe', 'pipe', 'inherit'] });
+      let worker;
+      try {
+        worker = spawn('/usr/bin/python3', ['-EsB', path.join(source, 'pane_drag.py')],
+          { stdio: ['pipe', 'pipe', 'inherit'] });
+      } catch {
+        return null;
+      }
+      if (!worker?.stdin || !worker?.stdout) {
+        try { worker?.kill(); } catch {}
+        return null;
+      }
       const connection = { worker, active: null, blocked: false, pending: null };
       const end = () => {
         if (pointerWorker !== connection) return;
@@ -458,6 +470,10 @@ function wireWindows() {
 
     function watchPointer(onSample, onEnd) {
       const connection = pointerWorker ??= startPointerWorker();
+      if (!connection) {
+        queueMicrotask(onEnd);
+        return { stop() {}, finish() {}, preview() {} };
+      }
       const id = ++pointerGesture;
       connection.active = { id, onSample, onEnd };
       connection.pending = null;

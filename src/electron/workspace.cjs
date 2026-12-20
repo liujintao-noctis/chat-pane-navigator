@@ -174,7 +174,10 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (group.active === member.id) group.active = members(group)[0]?.id;
     if (group.solo === member.id) group.solo = null;
     if (group.picker === member.id) group.picker = null;
-    if (leaves(group.tree).length <= 1) group.folded = false;
+    if (leaves(group.tree).length <= 1) {
+      group.folded = false;
+      group.solo = null;
+    }
     if (!members(group).length) groups.delete(group);
   }
 
@@ -340,6 +343,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   async function openReference(member) {
     const slot = member.slot;
     if (!slot || slot.status === 'loading') return;
+    clearTimeout(slot.timer);
+    slot.timer = null;
     const group = member.group;
     if (!slot.ref) {
       slot.status = '未保存会话，请从侧栏选择';
@@ -429,6 +434,12 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (member !== group.host || !group.slots?.has(id) || group.slots.get(id).ref || settling(group)) return;
     group.slots.delete(id);
     group.tree = replace(group.tree, id, null);
+    if (group.active === id) group.active = members(group)[0]?.id;
+    if (!group.slots.size) group.paused = false;
+    if (leaves(group.tree).length <= 1) {
+      group.folded = false;
+      group.solo = null;
+    }
     publish(group);
   }
 
@@ -934,6 +945,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       return true;
     } else {
       const placed = await showStandalone(source, bounds ?? fallback);
+      if (!connected(source)) return false;
       rememberUndo(before.slice(0, 1), [previous, source.group]);
       if (target) send(source, 'notice', '目标布局已变化，窗格已恢复为独立窗口');
       return !target && placed;
