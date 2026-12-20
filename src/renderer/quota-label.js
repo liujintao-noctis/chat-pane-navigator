@@ -7,7 +7,7 @@ function topic(button) {
   return visible ? { hostId, threadId } : null;
 }
 
-export function enableQuotaLabel() {
+export function enableQuotaLabel(opening) {
   const api = window.cpnQuotaSource;
   if (!api?.openMenu || !api.readAccount) return;
   let active;
@@ -78,9 +78,13 @@ export function enableQuotaLabel() {
     event.stopPropagation();
     hide();
     const ref = topic(button);
-    if (ref) api.openMenu(ref.threadId, ref.hostId, document.documentElement.lang).catch(() => {});
+    if (ref) {
+      opening?.(button);
+      api.openMenu(ref.threadId, ref.hostId, document.documentElement.lang).catch(() => {});
+    }
   }, true);
   window.addEventListener('cpn-reading-reference', hide);
   window.addEventListener('blur', hide);
   window.addEventListener('resize', hide);
+  return hide;
 }

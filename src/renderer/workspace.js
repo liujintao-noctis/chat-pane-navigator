@@ -38,6 +38,7 @@ export function createWorkspace() {
   let callbacks;
   let state;
   let reportedMode;
+  let sidebarChoice;
   let header;
   let main;
   let heading;
@@ -76,6 +77,7 @@ export function createWorkspace() {
   function isSplit() { return !!state && state.count > 1 && !state.folded; }
 
   function syncSidebarMode() {
+    sidebarChoice = null;
     if (!isHost() || !isSplit() || !state.activeMode) return;
     document.documentElement.dataset.cpnFocusedMode = state.activeMode;
     window.dispatchEvent(new Event('cpn-focus-sidebar-mode'));
@@ -107,6 +109,7 @@ export function createWorkspace() {
     if (isSplit()) root.dataset.cpnActivePane = String(state.active === id);
     else root.removeAttribute('data-cpn-active-pane');
     if (wasSplit && (!isSplit() || before?.host === id && !isHost())) {
+      sidebarChoice = null;
       delete root.dataset.cpnFocusedMode;
       window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
     }
@@ -423,6 +426,11 @@ export function createWorkspace() {
     start(viewId, handlers) {
       id = viewId;
       callbacks = handlers;
+      window.addEventListener('cpn-sidebar-mode-selected', event => {
+        if (isHost() && isSplit() && (event.detail === 'work' || event.detail === 'codex')) {
+          sidebarChoice = event.detail;
+        }
+      });
       window.addEventListener('cpn-workspace-event', event => {
         const { action, value } = event.detail;
         if (action === 'layout') {
@@ -467,8 +475,8 @@ export function createWorkspace() {
     },
     newChat() {
       if (!isHost() || !isSplit()) return false;
-      syncSidebarMode();
-      command('new-chat');
+      if (!sidebarChoice) syncSidebarMode();
+      command('new-chat', sidebarChoice);
       return true;
     },
     openLibrary(kind) {

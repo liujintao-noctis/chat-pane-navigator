@@ -240,6 +240,18 @@ html[data-chat-paired] #secondary-chat-tools[data-codex-split] #secondary-chat-s
 #secondary-chat-tools[data-tiny] button { min-width: 23px; padding-inline: 3px; }
 #secondary-chat-tools[data-tiny] .nav-symbol { width: 14px; height: 14px; }
 #secondary-chat-tools button:hover { color: var(--nav-fg); background: var(--nav-line); }
+.local-chat-ui[data-cpn-overflowed] { visibility: hidden; }
+.cpn-grouped-tools.local-chat-ui { z-index: 40; }
+.cpn-grouped-tools button {
+    width: 28px;
+    height: 28px;
+    color: var(--nav-muted);
+    background: var(--nav-hover);
+}
+.cpn-grouped-tools button[aria-expanded="true"] {
+    color: var(--nav-active);
+    background: var(--nav-selected);
+}
 #secondary-chat-directory {
     contain: layout paint style;
     display: flex;
@@ -757,6 +769,13 @@ html[data-chat-paired] #secondary-chat-tools button { min-width: 25px; padding-i
 #secondary-split-menu button[aria-checked="true"] { background: var(--nav-selected); color: var(--nav-active); }
 #secondary-split-menu button[aria-checked="true"]::after { content: '✓'; margin-left: auto; }
 #secondary-split-menu .nav-leave { margin-top: 4px; color: var(--nav-muted); }
+#secondary-split-menu .cpn-menu-context {
+    padding: 4px 11px;
+    color: var(--nav-muted);
+    font-size: 12px;
+}
+#secondary-split-menu[aria-label="窗格工具"] { width: 220px; }
+#secondary-split-menu .cpn-pane-move { touch-action: none; }
 html[data-chat-paired] #secondary-chat-tools:not([data-small]) #secondary-chat-split .nav-caption { display: inline; }
 #secondary-chat-tools[data-tiny] { gap: 1px; padding: 0; }
 #secondary-chat-tools[data-tiny] #secondary-chat-split .nav-symbol:last-child { display: none; }
@@ -1009,7 +1028,6 @@ html[data-cpn-workspace][data-cpn-active-pane] aside[data-app-shell-focus-area="
     html[data-local-chat-child] #secondary-pane-actions button:first-child { font-size: 11px; }
 }
 #secondary-split-menu {
-    max-height: max(80px, calc(100vh - var(--cpn-menu-top, 56px) - 12px));
     overflow-y: auto;
 }
 html[data-cpn-workspace-pending] .cpn-pane-move {
@@ -1023,7 +1041,7 @@ html[data-cpn-workspace-pending] .cpn-pane-move {
 #secondary-chat-tools[data-tiny] .cpn-pane-readiness {
     display: none;
 }
-html[data-cpn-hide-primary] :is(main, header.shell-header-controls, #secondary-chat-tools) {
+html[data-cpn-hide-primary] :is(main, header.shell-header-controls, #secondary-chat-tools, .cpn-grouped-tools) {
     visibility: hidden;
 }
 html[data-cpn-slot-waiting] main[data-cpn-slot-inert] {

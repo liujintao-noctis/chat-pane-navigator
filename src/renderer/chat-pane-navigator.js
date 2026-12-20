@@ -39,6 +39,7 @@ const svgPaths = {
   single: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2',
   locate: 'M12 2v4m0 12v4M2 12h4m12 0h4M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
   fold: 'm14 5-7 7 7 7', search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15.5 15.5 21 21',
+  more: 'M5 12h.1M12 12h.1M19 12h.1',
   down: 'm6 9 6 6 6-6', up: 'm6 15 6-6 6 6',
 };
 
@@ -90,20 +91,98 @@ splitMenu.setAttribute('role', 'menu');
 splitMenu.setAttribute('aria-label', '分屏方向');
 splitMenu.hidden = true;
 let menuOwner;
+let hoverOpen;
+let hoverClose;
+let hoverMenu = false;
 
 function closeMenu() {
+  clearTimeout(hoverOpen);
+  clearTimeout(hoverClose);
   splitMenu.hidden = true;
   menuOwner?.setAttribute('aria-expanded', 'false');
   menuOwner = undefined;
+  hoverMenu = false;
+  hideQuotaTooltip?.();
 }
 
-function showMenu(buttonNode) {
-  if (!splitMenu.hidden) {
+function addMenuAction(label, handler, { icon, checked } = {}) {
+  const item = button(label, () => { closeMenu(); handler(); }, icon, label);
+  item.setAttribute('role', checked === undefined ? 'menuitem' : 'menuitemcheckbox');
+  if (checked !== undefined) item.setAttribute('aria-checked', checked);
+  splitMenu.append(item);
+  return item;
+}
+
+function addGroupedTools(owner) {
+  if (owner.conversationBadge) {
+    splitMenu.append(element('div', 'cpn-menu-context', owner.conversationBadge.textContent));
+  }
+  const quota = owner.quotaLabel;
+  if (quota?.isConnected) {
+    const source = quota.getAttribute('data-cpn-quota-label');
+    const thread = quota.getAttribute('data-cpn-quota-thread');
+    if (quota.tagName === 'BUTTON' && thread) {
+      const entry = button(quota.textContent, () => {}, null, quota.textContent);
+      entry.setAttribute('role', 'menuitem');
+      entry.setAttribute('aria-haspopup', 'dialog');
+      entry.setAttribute('data-cpn-quota-label', source);
+      entry.setAttribute('data-cpn-quota-thread', thread);
+      splitMenu.append(entry);
+    } else splitMenu.append(element('div', 'cpn-menu-context', quota.textContent));
+  }
+  for (const [control, label, icon] of [
+    [owner.openButton, '对话目录', 'list'],
+    [owner.widthButton, '全宽显示', 'expand'],
+    [owner.chooser?.firstElementChild, '选择对话', null],
+  ]) {
+    if (!control || control.hidden || control.parentElement?.hidden) continue;
+    const item = addMenuAction(label, () => control.click(), {
+      icon, checked: control.getAttribute('aria-pressed') ?? undefined,
+    });
+    if (control.hasAttribute('data-cpn-choose-conversation')) item.setAttribute('data-cpn-choose-conversation', '');
+  }
+  if (!owner.moveButton.hidden) {
+    const move = paneMoveButton(button('拖动窗格', () => {}, null, '拖动窗格'));
+    move.setAttribute('role', 'menuitem');
+    // Keep the drag handle mounted while it has pointer capture.
+    move.addEventListener('pointerdown', () => { hoverMenu = false; });
+    splitMenu.append(move);
+  }
+  if (!owner.closeButton.hidden) addMenuAction('关闭此窗格', closeCurrentPane);
+}
+
+function positionMenu() {
+  if (splitMenu.hidden || !menuOwner) return;
+  const anchor = rect(menuOwner);
+  const availableBelow = window.innerHeight - anchor.bottom - 12;
+  const availableAbove = anchor.top - 12;
+  const above = availableBelow < 210 && availableAbove > availableBelow;
+  pixels(splitMenu, 'left', Math.max(4, Math.min(anchor.right, window.innerWidth - 4) - splitMenu.offsetWidth));
+  pixels(splitMenu, 'max-height', Math.max(0, above ? availableAbove : availableBelow));
+  if (above) {
+    splitMenu.style.removeProperty('top');
+    pixels(splitMenu, 'bottom', window.innerHeight - anchor.top + 5);
+  } else {
+    splitMenu.style.removeProperty('bottom');
+    pixels(splitMenu, 'top', anchor.bottom + 5);
+  }
+}
+
+function showMenu(buttonNode, grouped, hover = false) {
+  if (menuOwner === buttonNode) {
+    if (!hover && hoverMenu) {
+      clearTimeout(hoverClose);
+      hoverMenu = false;
+      return;
+    }
     closeMenu();
     return;
   }
+  closeMenu();
   menuOwner = buttonNode;
+  hoverMenu = hover;
   menuOwner.setAttribute('aria-expanded', 'true');
+  splitMenu.setAttribute('aria-label', grouped ? '窗格工具' : '分屏方向');
   const current = orientation();
   const workspace = usesWorkspace();
   const choices = workspace
@@ -113,6 +192,7 @@ function showMenu(buttonNode) {
     choices.push([null, current ? '收起分屏' : '恢复分屏', 'single']);
   }
   splitMenu.replaceChildren();
+  if (grouped) addGroupedTools(grouped);
   for (const [direction, label, icon] of choices) {
     const item = button(label, () => {
       closeMenu();
@@ -142,11 +222,7 @@ function showMenu(buttonNode) {
   }
   if (workspace) {
     const features = workspaceFeatures();
-    const addAction = (label, handler) => {
-      const action = button(label, () => { closeMenu(); handler(); }, null, label);
-      action.setAttribute('role', 'menuitem');
-      splitMenu.append(action);
-    };
+    const addAction = addMenuAction;
     if (hasSecondaryChat()) {
       addAction(features.solo ? '恢复原分屏' : '专注当前窗格', () => features.layoutAction('solo'));
     }
@@ -199,10 +275,7 @@ function showMenu(buttonNode) {
   splitMenu.append(manage);
   if (!splitMenu.isConnected) document.body.append(splitMenu);
   splitMenu.hidden = false;
-  const anchor = buttonNode.getBoundingClientRect();
-  pixels(splitMenu, 'left', Math.max(4, anchor.right - splitMenu.offsetWidth));
-  pixels(splitMenu, 'top', anchor.bottom + 5);
-  pixels(splitMenu, '--cpn-menu-top', anchor.bottom + 5);
+  positionMenu();
 }
 
 function splitToggle() {
@@ -214,12 +287,54 @@ function splitToggle() {
   return control;
 }
 
+function closeHoveredMenu(event) {
+  clearTimeout(hoverOpen);
+  if (!hoverMenu || menuOwner?.contains(event.relatedTarget) || splitMenu.contains(event.relatedTarget)) return;
+  clearTimeout(hoverClose);
+  hoverClose = setTimeout(closeMenu, 210);
+}
+
+function buildGroupedTools(owner) {
+  const bar = element('div', 'local-chat-ui cpn-grouped-tools');
+  bar.hidden = true;
+  const trigger = button('窗格工具', event => {
+    showMenu(trigger, owner);
+    if (event.detail === 0 && menuOwner === trigger) splitMenu.querySelector('button')?.focus();
+  }, 'more');
+  trigger.removeAttribute('title');
+  trigger.setAttribute('aria-haspopup', 'menu');
+  trigger.setAttribute('aria-controls', splitMenu.id);
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.addEventListener('pointerenter', event => {
+    clearTimeout(hoverClose);
+    if (event.pointerType === 'touch' || menuOwner === trigger) return;
+    hoverOpen = setTimeout(() => { if (trigger.isConnected && !bar.hidden) showMenu(trigger, owner, true); }, 180);
+  });
+  trigger.addEventListener('pointerleave', closeHoveredMenu);
+  bar.append(trigger);
+  owner.groupedTools = bar;
+  document.body.append(bar);
+}
+
+splitMenu.addEventListener('pointerenter', () => clearTimeout(hoverClose));
+splitMenu.addEventListener('pointerleave', closeHoveredMenu);
+splitMenu.addEventListener('keydown', event => {
+  if (event.defaultPrevented || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+  const items = Array.from(splitMenu.querySelectorAll('button'));
+  if (!items.length) return;
+  const index = items.indexOf(document.activeElement);
+  const next = index < 0 ? 0 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  event.preventDefault();
+  items[next].focus();
+});
 document.addEventListener('pointerdown', event => {
   if (!splitMenu.hidden && !menuOwner?.contains(event.target) && !splitMenu.contains(event.target)) closeMenu();
 }, true);
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !splitMenu.hidden) {
+    const returnFocus = splitMenu.contains(document.activeElement) ? menuOwner : null;
     closeMenu();
+    returnFocus?.focus({ preventScroll: true });
     event.stopPropagation();
   }
 }, true);
@@ -455,7 +570,8 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   owner._lastTitleButton = titleCandidate?.node;
   titleCandidate?.node.setAttribute('data-cpn-pane-title', '');
   owner._lastQuotaLabel = quotaLabel;
-  let right = rightControlsEdge(nativeButtons.filter(({ node }) => node !== titleCandidate?.node), headerRect.left, paneRight);
+  const nativeRight = rightControlsEdge(nativeButtons.filter(({ node }) => node !== titleCandidate?.node), headerRect.left, paneRight);
+  let right = nativeRight;
   const paneControls = !!orientation() && hasSecondaryChat();
   owner.moveButton.hidden = !paneControls && !usesWorkspace();
   owner.closeButton.hidden = !paneControls;
@@ -463,31 +579,48 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
     !child.hidden && !(isRight() && child === owner.splitButton && !usesWorkspace()));
   owner.tools.hidden = !hasVisibleTools;
   updateRightControls(headerEl, hasThread || (!isRight() && hasVisibleTools), headerRect);
-  if (isRight()) {
-    const activeChooser = chooser ?? document.getElementById('secondary-pane-actions');
-    if (activeChooser) {
-      activeChooser.toggleAttribute('data-compact', usable < 760);
-      activeChooser.style.removeProperty('left');
-      pixels(activeChooser, 'right', window.innerWidth - right);
-      const chooserSize = rect(activeChooser);
-      const centered = headerRect.top + (headerRect.height - chooserSize.height) / 2;
-      pixels(activeChooser, 'top', Math.max(centered, inset > 0 ? inset + 6 : 0));
-      right -= chooserSize.width + 5;
-    }
+  const activeChooser = isRight() ? chooser ?? document.getElementById('secondary-pane-actions') : null;
+  if (owner.chooser && owner.chooser !== activeChooser) {
+    owner.chooser.removeAttribute('data-cpn-overflowed');
+    owner.chooser.removeAttribute('inert');
+  }
+  owner.chooser = activeChooser;
+  owner.quotaLabel = quotaLabel;
+  if (activeChooser && !activeChooser.hidden) {
+    activeChooser.toggleAttribute('data-compact', usable < 760);
+    activeChooser.style.removeProperty('left');
+    pixels(activeChooser, 'right', window.innerWidth - right);
+    const chooserSize = rect(activeChooser);
+    const centered = headerRect.top + (headerRect.height - chooserSize.height) / 2;
+    pixels(activeChooser, 'top', Math.max(centered, inset > 0 ? inset + 6 : 0));
+    right -= chooserSize.width + 5;
   }
   const tip = isSplit() ? '切换分屏方向或收起分屏' : '左右分屏或上下分屏';
   if (owner.splitButton.title !== tip) owner.splitButton.title = tip;
   pressed(owner.splitButton, isSplit());
   owner.tools.toggleAttribute('data-small', usable < 650);
   owner.tools.toggleAttribute('data-tiny', usable < 460);
-  const toolsSize = hasVisibleTools ? rect(owner.tools) : { width: 0, height: 0 };
-  const toolsLeft = Math.max(headerRect.left + 4, right - toolsSize.width);
-  if (hasVisibleTools) {
-    pixels(owner.tools, 'left', toolsLeft);
-    pixels(owner.tools, 'top', headerRect.top + (headerRect.height - toolsSize.height) / 2);
-  }
   const shellScale = boxZoom(headerEl, headerRect);
-  headerEl.toggleAttribute('data-cpn-header-cramped', usable < 420 || (toolsLeft - headerRect.left) / shellScale < 165);
+  const inlineWidth = hasVisibleTools ? rect(owner.tools).width : 0;
+  const grouped = hasVisibleTools && (usable / shellScale < 420 ||
+    (right - inlineWidth - headerRect.left) / shellScale < (quotaLabel ? 165 : 100));
+  const trigger = owner.groupedTools.firstElementChild;
+  if (grouped ? menuOwner === owner.splitButton : menuOwner === trigger) closeMenu();
+  // Keep the original toolbar measurable across the breakpoint.
+  for (const control of [owner.tools, activeChooser].filter(Boolean)) {
+    control.toggleAttribute('data-cpn-overflowed', grouped);
+    control.toggleAttribute('inert', grouped);
+  }
+  owner.groupedTools.hidden = !grouped;
+  const shownTools = grouped ? owner.groupedTools : owner.tools;
+  const toolsSize = hasVisibleTools ? rect(shownTools) : { width: 0, height: 0 };
+  const toolsLeft = Math.max(headerRect.left + 4, (grouped ? nativeRight : right) - toolsSize.width);
+  if (hasVisibleTools) {
+    pixels(shownTools, 'left', toolsLeft);
+    pixels(shownTools, 'top', headerRect.top + (headerRect.height - toolsSize.height) / 2);
+  }
+  headerEl.toggleAttribute('data-cpn-header-cramped', grouped);
+  if (menuOwner === trigger || menuOwner === owner.splitButton) positionMenu();
   const title = titleCandidate;
   let captionTarget = title?.node ?? null;
   if (captionTarget && quotaLabel) {
@@ -511,6 +644,14 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
     }
   }
   return { usable, toolsWidth: toolsSize.width, right };
+}
+
+function removeToolbar(owner) {
+  if (menuOwner === owner.splitButton || owner.groupedTools.contains(menuOwner)) closeMenu();
+  owner.chooser?.removeAttribute('data-cpn-overflowed');
+  owner.chooser?.removeAttribute('inert');
+  owner.groupedTools.remove();
+  owner.tools.remove();
 }
 
 function inspectChat() {
@@ -731,7 +872,8 @@ class Directory {
 
     document.addEventListener('pointerdown', event => {
       if (this.floating && this.popup && !this.panel?.contains(event.target) &&
-          !this.tools.contains(event.target)) this.show(false);
+          !this.tools.contains(event.target) && !this.groupedTools.contains(event.target) &&
+          !(this.groupedTools.contains(menuOwner) && splitMenu.contains(event.target))) this.show(false);
     }, { capture: true, signal: this.signal });
     this.position();
   }
@@ -794,10 +936,9 @@ class Directory {
     clearTimeout(this.followTimer);
     cancelAnimationFrame(this.revealFrame);
     clearTimeout(this.toastTimer);
-    this.tools.remove();
+    removeToolbar(this);
     this.panel?.remove();
     this.toast.remove();
-    if (this.splitButton === menuOwner) closeMenu();
     if (this.stage !== next?.stage) {
       this.stage.removeAttribute('data-local-chat-stage');
       this.stage.removeAttribute('data-chat-wide');
@@ -827,6 +968,7 @@ class Directory {
     this.toast.setAttribute('role', 'status');
     this.toast.hidden = true;
     document.body.append(this.tools, this.toast);
+    buildGroupedTools(this);
   }
 
   buildPanel() {
@@ -975,7 +1117,7 @@ class Directory {
   notice(message) {
     this.toast.textContent = message;
     this.toast.hidden = false;
-    const bounds = rect(this.tools);
+    const bounds = rect(this.groupedTools.hidden ? this.tools : this.groupedTools);
     pixels(this.toast, 'top', bounds.bottom + 10);
     pixels(this.toast, 'left', Math.max(10, bounds.right - rect(this.toast).width));
     clearTimeout(this.toastTimer);
@@ -1400,6 +1542,9 @@ class CodexSplitBar {
     this.toast.hidden = true;
     this.toastTimer = 0;
     document.body.append(this.tools, this.toast);
+    buildGroupedTools(this);
+    this.resize = new ResizeObserver(schedule);
+    this.resize.observe(header);
     this.position();
   }
 
@@ -1446,19 +1591,25 @@ class CodexSplitBar {
       const scrollBounds = rect(scroller);
       pixels(railScope, '--cpn-native-rail-height', Math.max(24, scrollBounds.height * .78 / boxZoom(scroller, scrollBounds)));
     }
-    const column = scroller?.parentElement ? rect(scroller.parentElement) : header;
-    const paneRight = column.width > 0 && column.right > header.left + 120
+    const columnNode = scroller?.parentElement ?? candidate('main [data-app-shell-main-pane]');
+    if (this.columnNode !== columnNode) {
+      if (this.columnNode) this.resize.unobserve(this.columnNode);
+      this.columnNode = columnNode;
+      if (columnNode) this.resize.observe(columnNode);
+    }
+    const column = columnNode ? rect(columnNode) : header;
+    const paneRight = column.width > 0 && column.right > header.left
       ? Math.min(column.right, header.right) : header.right;
     positionHeaderControls(this, this.header, header, paneRight, !!scroller);
   }
 
   destroy() {
     clearTimeout(this.toastTimer);
-    this.tools.remove();
+    this.resize.disconnect();
+    removeToolbar(this);
     this.toast.remove();
     this.railScope?.style.removeProperty('--cpn-native-rail-height');
     this.railScope?.removeAttribute('data-cpn-codex-wide');
-    if (this.splitButton === menuOwner) closeMenu();
     this.header?.removeAttribute('data-cpn-header-cramped');
     this.titleArea?.style.removeProperty('--local-chat-toolbar-space');
     this.titleArea?.removeAttribute('data-local-chat-caption');
@@ -1635,7 +1786,9 @@ document.addEventListener('transitionend', event => {
 
 usePanes(scheduleInspection, message => (directory ?? codexSplitBar)?.notice(message));
 useWorkspace(createWorkspace());
-enableQuotaLabel();
+const hideQuotaTooltip = enableQuotaLabel(control => {
+  if (splitMenu.contains(control)) closeMenu();
+});
 window.addEventListener('cpn-bookmark-jump', event => {
   if (typeof event.detail?.anchor !== 'string') return;
   if (directory?.filling || directory?.navigating) directory.cancelAutoScroll();
@@ -1643,6 +1796,7 @@ window.addEventListener('cpn-bookmark-jump', event => {
 });
 window.addEventListener('cpn-reading-restore', event => reading.apply(event.detail));
 window.addEventListener('cpn-reading-reference', () => {
+  closeMenu();
   reading.cancelJump();
   workspaceFeatures()?.layoutAction('reading', reading.preferences);
 });

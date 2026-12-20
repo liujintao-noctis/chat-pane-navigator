@@ -223,11 +223,13 @@ test('sidebar mode and new chat follow the focused leaf of a mixed workspace', (
   assert.equal(host.messages.findLast(([, action]) => action === 'layout')[2].activeMode, 'codex');
   controller.command(host, 'new-chat');
   assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'new-chat', 'codex']);
+  controller.command(host, 'new-chat', 'work');
+  assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'new-chat', 'work']);
   controller.command(host, 'focus');
   assert.equal(host.messages.at(-1)[2].activeMode, 'work');
   controller.command(host, 'new-chat');
   assert.deepEqual(host.messages.at(-1), ['cpn-workspace', 'new-chat', 'work']);
-  assert.equal(child.messages.filter(([, action]) => action === 'new-chat').length, 1);
+  assert.equal(child.messages.filter(([, action]) => action === 'new-chat').length, 2);
   controller.command(host, 'fold');
   controller.command(host, 'new-chat');
   assert.equal(host.messages.filter(([, action]) => action === 'new-chat').length, 1);

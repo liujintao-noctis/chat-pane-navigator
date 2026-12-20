@@ -276,7 +276,8 @@ MODE_SWITCH_PATCH = (
             b'if(cpnNext!=null&&!cpnSidebarReset.has(e)){cpnSidebarReset.add(e);'
             b'window.addEventListener("cpn-reset-split-sidebar-mode",'
             b'()=>{cpnSidebarReset.delete(e);e.set(cpnSidebarOverride,null)},{once:true})}'
-            b'e.set(cpnSidebarOverride,cpnNext)}return}if(r===n&&!s)',
+            b'e.set(cpnSidebarOverride,cpnNext)}'
+            b'window.dispatchEvent(new CustomEvent("cpn-sidebar-mode-selected",{detail:r}));return}if(r===n&&!s)',
             1,
         ),
     ),

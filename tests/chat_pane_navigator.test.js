@@ -588,6 +588,46 @@ test('cramped narrow header marks cramped state and keeps split controls compact
   assert.equal(chat.document.getElementById('secondary-chat-tools').hasAttribute('data-tiny'), true);
 });
 
+test('a narrow conversation column groups its toolbar and the live quota action', async t => {
+  const chat = await setup(t, { stage: box(0, 52, 252, 620) });
+  chat.stage.setAttribute('data-cpn-route-kind', 'local-thread');
+  const header = chat.document.querySelector('header.shell-header-controls');
+  header.bounds = box(0, 8, 1000, 36);
+  const badge = chat.add(header, 'button', { 'data-cpn-quota-label': 'local', 'data-cpn-quota-thread': 'active' });
+  badge.textContent = '独立账号额度';
+  chat.update();
+  const tools = chat.document.getElementById('secondary-chat-tools');
+  const trigger = chat.document.querySelector('button[aria-label="窗格工具"]');
+  assert.equal(tools.hasAttribute('inert'), true);
+  assert.equal(trigger.parentElement.hidden, false);
+
+  fire(trigger, 'pointerenter', { pointerType: 'mouse' });
+  chat.update();
+  const menu = chat.document.getElementById('secondary-split-menu');
+  assert.equal(menu.hidden, false);
+  const quota = () => menu.querySelector('button[data-cpn-quota-label]');
+  assert.equal(quota().textContent, '独立账号额度');
+  assert.equal(quota().getAttribute('data-cpn-quota-thread'), 'active');
+  trigger.click();
+  fire(trigger, 'pointerleave', { relatedTarget: chat.document.body });
+  t.mock.timers.tick(260);
+  assert.equal(menu.hidden, false);
+  trigger.click();
+  assert.equal(menu.hidden, true);
+
+  badge.setAttribute('data-cpn-quota-label', 'cpn-cli-quota');
+  badge.textContent = '主 CLI 额度';
+  trigger.click();
+  assert.equal(quota().getAttribute('data-cpn-quota-label'), 'cpn-cli-quota');
+  assert.equal(quota().textContent, '主 CLI 额度');
+  chat.stage.bounds = chat.scroller.bounds = box(0, 52, 1000, 620);
+  chat.view.dispatchEvent(new Event('resize'));
+  chat.update();
+  assert.equal(menu.hidden, true);
+  assert.equal(trigger.parentElement.hidden, true);
+  assert.equal(tools.hasAttribute('inert'), false);
+});
+
 test('codex split bar clears a wider right-side action button such as Exit', async t => {
   const chat = await setup(t, { stage: box(0, 52, 700, 620) });
   const header = chat.document.querySelector('header.shell-header-controls');

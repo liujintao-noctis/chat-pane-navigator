@@ -804,7 +804,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       const target = windows.get(group.active);
       if (target && connected(target)) {
         focus(group, target);
-        send(target, 'new-chat', target.mode ?? null);
+        send(target, 'new-chat', value === 'work' || value === 'codex' ? value : target.mode ?? null);
       }
       return;
     }
