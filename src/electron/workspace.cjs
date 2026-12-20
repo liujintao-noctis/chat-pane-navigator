@@ -5,6 +5,7 @@ const frameEdges = /^(top|bottom)?(?:left|right)?$/;
 const resizeBorder = 7;
 const maxPanes = 8;
 const dragReleaseGraceMs = 300;
+const historyFlags = /^[01]{2}$/;
 const fontSizes = new Set([85, 100, 115, 130, 150]);
 const dockLabels = { left: '合并到左侧', right: '合并到右侧', top: '合并到上方', bottom: '合并到下方', center: '交换窗格' };
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -46,6 +47,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     return !win.isMaximized() && !win.isFullScreen?.() && win.isResizable?.() !== false;
   }
 
+  function historyTarget(group) {
+    const peer = windows.get(group.active);
+    return !group.folded && peer && peer !== group.host && peer.group === group && connected(peer) ? peer : null;
+  }
+
   function layoutArea(group, data) {
     const border = canResize(group.host.state.win) ? resizeBorder : 0;
     const left = Math.max(data.left, border);
@@ -84,6 +90,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     group.sentModal = modal;
     const pending = settling(group);
     const activeMode = windows.get(group.active)?.mode ?? null;
+    const history = historyTarget(group);
     for (const member of panes) {
       member.state.workspaceFont = group.font;
       const box = grid?.panes.find(pane => pane.id === member.id);
@@ -91,6 +98,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       const inset = member.chrome?.top ?? data?.top ?? 0;
       const hidden = !host && !!(group.folded || (group.solo && group.solo !== member.id));
       send(member, 'layout', { host: group.host.id, active: group.active, activeMode, picker: group.picker,
+        focusedHistory: host && history ? history.history ?? '00' : null,
         axis, count, folded: !!group.folded, hidden, solo: !!group.solo,
         hidePrimary: host && !!group.solo && group.solo !== member.id,
         modal: !host && modal, inset, font: group.font,
@@ -1009,6 +1017,22 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         member.mode = value;
         if (group.active === member.id) publish(group);
       }
+      return;
+    }
+    if (action === 'history-state') {
+      if (typeof value === 'string' && historyFlags.test(value) && member.history !== value) {
+        member.history = value;
+        if (historyTarget(group) === member) send(group.host, 'focused-history', value);
+      }
+      return;
+    }
+    if (action === 'navigate-history') {
+      if (group.host !== member || busy || drag || group.nativeModals || group.overlays?.[0] || settling(group)) return;
+      const index = value === 'back' ? 0 : value === 'forward' ? 1 : -1;
+      const target = historyTarget(group);
+      if (!target || target.history?.[index] !== '1') return;
+      activatePane(member.state, target.state);
+      send(target, 'navigate-history', value);
       return;
     }
     if (action === 'new-chat') {

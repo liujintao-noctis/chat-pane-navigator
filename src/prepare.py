@@ -342,6 +342,24 @@ PANE_NAVIGATION_PATCH = (
     ),
     (b'R.y(ts.V).status;o[0]!==u', b'R.y(ts.V).status;cpnWorkspaceNavigation(c,d,g,u==="/"?p?.cpnPaneHomeMode:null);o[0]!==u'),
 )
+PANE_HISTORY_IMPORT = (
+    b'import { requestPaneHistory, usePaneHistoryHandler, usePaneHistoryControls } '
+    b'from "../chat-pane-navigator/workspace.js";\n'
+)
+PANE_HISTORY_PATCH = (
+    (
+        b'sV.J("navigate-back",b),',
+        b'sV.J("navigate-back",()=>requestPaneHistory("back",b)),',
+    ),
+    (
+        b'sV.J("navigate-forward",x),',
+        b'sV.J("navigate-forward",()=>requestPaneHistory("forward",x)),usePaneHistoryHandler(p,b,x),',
+    ),
+    (
+        b'g=tR.L(s.W(tD.R,-1)),v=tR.L(s.W(tD.R,1)),y=c._(tM.X,"navigateBack")',
+        b'[g,v]=usePaneHistoryControls(d,tR.L(s.W(tD.R,-1)),tR.L(s.W(tD.R,1))),y=c._(tM.X,"navigateBack")',
+    ),
+)
 READING_ANCHOR_ASSET = "841092.457e822f90.js"
 READING_ANCHOR_DIGEST = "4bdf6d039fc4d909f1f579b8a88657ae3221a837cf6ab804d0a20db6c28aec36"
 READING_ANCHOR_ALLOWED = b'tN&&rx.current?.routeBookmark==null&&"browser"!==rb.dataset.threadReading'
@@ -1040,6 +1058,7 @@ def build(source, destination, archive, assets, account_patch=None):
             updated_mode_switch = isolate_product_mode(mode_switch)
             if scoped_home_mode:
                 updated_mode_switch = isolate_product_mode(updated_mode_switch, PANE_NAVIGATION_PATCH)
+                updated_mode_switch = PANE_HISTORY_IMPORT + isolate_product_mode(updated_mode_switch, PANE_HISTORY_PATCH)
                 register(modules, HOME_COMPOSER_ASSET, isolate_product_mode(home_composer, HOME_COMPOSER_PATCH))
             register(modules, MODE_SWITCH_ASSET, updated_mode_switch)
 

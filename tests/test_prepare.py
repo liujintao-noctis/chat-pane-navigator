@@ -85,6 +85,14 @@ assert.equal(calls.length, 2);
 """
         subprocess.run(["node", "--input-type=module"], input=source, check=True)
 
+    def test_workspace_history_patch_wraps_both_native_handlers_and_toolbar_flags(self):
+        source = b"\n".join(target for target, _ in prepare.PANE_HISTORY_PATCH)
+        updated = prepare.isolate_product_mode(source, prepare.PANE_HISTORY_PATCH)
+        self.assertIn(b'requestPaneHistory("back",b)', updated)
+        self.assertIn(b'requestPaneHistory("forward",x)', updated)
+        self.assertIn(b'usePaneHistoryHandler(p,b,x)', updated)
+        self.assertIn(b'[g,v]=usePaneHistoryControls(d,tR.L(s.W(tD.R,-1)),tR.L(s.W(tD.R,1)))', updated)
+
     def test_split_mode_switch_changes_sidebar_without_changing_native_mode_or_route(self):
         original, handler = next(pair for pair in prepare.MODE_SWITCH_PATCH
                                  if pair[0] == prepare.MODE_SWITCH_HANDLER)

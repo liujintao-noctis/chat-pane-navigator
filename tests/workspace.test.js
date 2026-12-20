@@ -263,6 +263,44 @@ test('sidebar mode and new chat follow the focused leaf of a mixed workspace', (
   assert.equal(host.messages.filter(([, action]) => action === 'new-chat').length, 1);
 });
 
+test('toolbar history follows the active embedded pane and its native availability', () => {
+  const { controller, state, measure, split, activations } = fixture();
+  const host = state('host');
+  measure(host);
+  const right = split(host, 'right', 'right');
+  const lower = split(right, 'lower', 'bottom');
+  const count = pane => pane.messages.filter(([, action]) => action === 'navigate-history').length;
+  const history = () => host.messages.findLast(([, action]) => action === 'layout')[2].focusedHistory;
+
+  controller.command(host, 'history-state', '01');
+  controller.command(right, 'history-state', '10');
+  assert.equal(history(), '00');
+  controller.command(host, 'navigate-history', 'back');
+  assert.equal(count(lower), 0);
+
+  controller.command(right, 'focus');
+  assert.equal(history(), '10');
+  controller.command(host, 'navigate-history', 'forward');
+  assert.equal(count(right), 0);
+  controller.command(host, 'navigate-history', 'back');
+  assert.deepEqual(right.messages.at(-1), ['cpn-workspace', 'navigate-history', 'back']);
+  assert.deepEqual(activations.at(-1), [host, right]);
+  assert.equal(count(host), 0);
+  assert.equal(count(lower), 0);
+
+  controller.command(right, 'history-state', '01');
+  assert.deepEqual(host.messages.at(-1), ['cpn-workspace', 'focused-history', '01']);
+  controller.command(host, 'navigate-history', 'forward');
+  assert.deepEqual(right.messages.at(-1), ['cpn-workspace', 'navigate-history', 'forward']);
+
+  controller.command(host, 'focus');
+  assert.equal(history(), null);
+  controller.command(host, 'navigate-history', 'forward');
+  controller.command(lower, 'navigate-history', 'forward');
+  assert.equal(count(host), 0);
+  assert.equal(count(right), 2);
+});
+
 test('model popup cutouts update the native clip without republishing the composer layout', () => {
   const { controller, state, measure, split, attachments } = fixture({ linkReady: true });
   const host = state('host');

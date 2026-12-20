@@ -1194,7 +1194,9 @@ window.addEventListener('cpn-sidebar-new-chat', event => {
 document.addEventListener('pointerdown', event => {
   if (workspace?.enabled) {
     // Focusing first clears the picker before its click can toggle it off.
-    if (isSplit() && !event.target.closest?.('[data-cpn-choose-conversation]') &&
+    const historyControl = event.target.closest?.('[data-app-shell-sidebar-history]') &&
+      document.documentElement.hasAttribute('data-cpn-native-history');
+    if (isSplit() && !historyControl && !event.target.closest?.('[data-cpn-choose-conversation]') &&
         !isSidebarInput(event.target)) workspace.focus();
     return;
   }

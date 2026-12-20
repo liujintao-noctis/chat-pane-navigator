@@ -3,6 +3,45 @@ import { createLibraryUi } from './workspace-library-ui.js';
 const headerSelector = 'header.shell-header-controls';
 const controls = 'button, a, input, select, textarea, [role="button"], [role="menu"], [contenteditable]';
 const edgeKeys = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom' };
+const nativeHistoryChanged = 'cpn-native-history-changed';
+const focusedHistoryChanged = 'cpn-focused-history-changed';
+const paneHistoryRequest = 'cpn-pane-history-request';
+const paneHistoryNavigate = 'cpn-pane-history-navigate';
+const historyFlags = /^[01]{2}$/;
+
+// The desktop bundle calls these hooks with its own router handlers and state.
+export function requestPaneHistory(direction, navigate) {
+  if (window.dispatchEvent(new CustomEvent(paneHistoryRequest, { detail: direction, cancelable: true }))) navigate();
+}
+
+export function usePaneHistoryHandler(react, goBack, goForward) {
+  react.useLayoutEffect(() => {
+    const navigate = ({ detail }) => {
+      if (detail === 'back') goBack();
+      else if (detail === 'forward') goForward();
+    };
+    window.addEventListener(paneHistoryNavigate, navigate);
+    return () => window.removeEventListener(paneHistoryNavigate, navigate);
+  }, [goBack, goForward]);
+}
+
+export function usePaneHistoryControls(react, canGoBack, canGoForward) {
+  const root = document.documentElement;
+  const flags = (canGoBack ? '1' : '0') + (canGoForward ? '1' : '0');
+  const [focused, setFocused] = react.useState(() => root.dataset.cpnFocusedHistory);
+  react.useLayoutEffect(() => {
+    if (root.dataset.cpnNativeHistory === flags) return;
+    root.dataset.cpnNativeHistory = flags;
+    window.dispatchEvent(new Event(nativeHistoryChanged));
+  }, [root, flags]);
+  react.useLayoutEffect(() => {
+    const sync = () => setFocused(root.dataset.cpnFocusedHistory);
+    window.addEventListener(focusedHistoryChanged, sync);
+    sync();
+    return () => window.removeEventListener(focusedHistoryChanged, sync);
+  }, [root]);
+  return focused ? [focused[0] === '1', focused[1] === '1'] : [canGoBack, canGoForward];
+}
 
 export function conversationReference(view) {
   const kind = view?.getAttribute('data-cpn-route-kind');
@@ -44,6 +83,7 @@ export function createWorkspace() {
   let callbacks;
   let state;
   let reportedMode;
+  let reportedHistory;
   let sidebarChoice;
   let header;
   let main;
@@ -94,6 +134,22 @@ export function createWorkspace() {
     window.dispatchEvent(new Event('cpn-focus-sidebar-mode'));
   }
 
+  function reportNativeHistory() {
+    const flags = document.documentElement.dataset.cpnNativeHistory;
+    if (!state || !historyFlags.test(flags) || reportedHistory === flags) return;
+    reportedHistory = flags;
+    command('history-state', flags);
+  }
+
+  function showFocusedHistory(flags) {
+    const root = document.documentElement;
+    const next = historyFlags.test(flags) ? flags : undefined;
+    if (root.dataset.cpnFocusedHistory === next) return;
+    if (next) root.dataset.cpnFocusedHistory = next;
+    else delete root.dataset.cpnFocusedHistory;
+    window.dispatchEvent(new Event(focusedHistoryChanged));
+  }
+
   function applyFont(font) {
     const root = document.documentElement;
     root.dataset.cpnPaneFont = String(font);
@@ -107,6 +163,8 @@ export function createWorkspace() {
     const before = state;
     state = next;
     const root = document.documentElement;
+    showFocusedHistory(next.focusedHistory);
+    reportNativeHistory();
     root.setAttribute('data-cpn-workspace', '');
     root.toggleAttribute('data-cpn-workspace-pending', next.pending === true);
     if (!before || before.font !== next.font) applyFont(next.font);
@@ -469,6 +527,19 @@ export function createWorkspace() {
     start(viewId, handlers) {
       id = viewId;
       callbacks = handlers;
+      window.addEventListener(nativeHistoryChanged, reportNativeHistory);
+      window.addEventListener(paneHistoryRequest, event => {
+        if (!isHost() || !isSplit()) return;
+        const index = event.detail === 'back' ? 0 : event.detail === 'forward' ? 1 : -1;
+        const embeddedActive = state.active !== id;
+        const { cpnNativeHistory, cpnFocusedHistory } = document.documentElement.dataset;
+        const flags = embeddedActive ? cpnFocusedHistory : cpnNativeHistory;
+        // History returns the sidebar to the selected pane after a manual mode choice.
+        if (sidebarChoice && flags?.[index] === '1') syncSidebarMode();
+        if (!embeddedActive) return;
+        event.preventDefault();
+        command('navigate-history', event.detail);
+      });
       window.addEventListener('cpn-sidebar-mode-selected', event => {
         if (isHost() && isSplit() && (event.detail === 'work' || event.detail === 'codex')) {
           sidebarChoice = event.detail;
@@ -498,6 +569,8 @@ export function createWorkspace() {
         else if (action === 'focus-sidebar' && state?.activeMode === value) syncSidebarMode();
         else if (action === 'library') libraryUi.receive(value);
         else if (action === 'new-chat') window.dispatchEvent(new CustomEvent('cpn-pane-new-chat', { detail: value }));
+        else if (action === 'navigate-history') window.dispatchEvent(new CustomEvent(paneHistoryNavigate, { detail: value }));
+        else if (action === 'focused-history') showFocusedHistory(value);
         else if (action === 'reading') window.dispatchEvent(new CustomEvent('cpn-reading-restore', { detail: value }));
         else if (action === 'reference-ready' && referenceKey(value) === lastReference) clearTimeout(referenceTimer);
       });
