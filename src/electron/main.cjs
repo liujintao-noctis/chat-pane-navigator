@@ -3,7 +3,7 @@
 // Load the packaged application before registering integration for its windows.
 require('./.vite/build/early-bootstrap.js');
 
-const { app, dialog, Menu, screen } = require('electron');
+const { app, dialog, Menu, nativeTheme, screen } = require('electron');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
@@ -273,6 +273,7 @@ function wireWindows() {
     if (pair.workspace) {
       const clips = [...workspaceLinks].filter(link => link.host === pair.host && link.clip).map(link => link.clip);
       pair.worker.pending = [...pair.shape.slice(0, 7), null, overlay ?? [false, []], clips];
+      if (pair.placement) pair.worker.pending.push(pair.placement);
     } else if (overlay) pair.worker.pending = [...pair.shape.slice(0, 7), pair.move?.token ?? null, overlay];
     else pair.worker.pending = pair.move ? [...pair.shape, pair.move.token] : pair.shape;
     writeShape(pair);
@@ -301,7 +302,15 @@ function wireWindows() {
       worker.embedded = true;
       clearTimeout(pair.openDeadline);
       pair.openDeadline = null;
-      if (pair.workspace) workspaces.frameChanged(pair.host);
+      if (pair.workspace) {
+        workspaces.frameChanged(pair.host);
+        workspaces.nativePlaced(pair.host);
+      }
+      return;
+    }
+    if (pair.workspace && Array.isArray(sample) && sample[0] === 'placed' && sample[1] === pair.placement) {
+      pair.placed = sample[1];
+      workspaces.nativePlaced(pair.host);
       return;
     }
     if (pair.workspace && Array.isArray(sample) && sample[0] === 'clip' &&
@@ -408,39 +417,70 @@ function wireWindows() {
         stopWorker(worker, hide);
       });
     }
-    function watchPointer(onSample, onEnd) {
+    let pointerWorker;
+    let pointerGesture = 0;
+
+    function startPointerWorker() {
       const worker = spawn('/usr/bin/python3', ['-EsB', path.join(source, 'pane_drag.py')],
-        { stdio: ['pipe', 'pipe', 'ignore'] });
-      let done = false;
-      let pending;
-      let blocked = false;
+        { stdio: ['pipe', 'pipe', 'inherit'] });
+      const connection = { worker, active: null, blocked: false, pending: null };
       const end = () => {
-        if (done) return;
-        done = true;
-        onEnd();
+        if (pointerWorker !== connection) return;
+        pointerWorker = null;
+        connection.active?.onEnd();
       };
-      const flush = () => {
-        if (done || blocked || pending === undefined || !worker.stdin.writable) return;
-        try {
-          blocked = !worker.stdin.write(JSON.stringify(pending) + '\n');
-          pending = undefined;
-        } catch { end(); }
+      connection.send = message => {
+        if (pointerWorker !== connection || !worker.stdin.writable) return;
+        try { connection.blocked = !worker.stdin.write(JSON.stringify(message) + '\n'); }
+        catch { end(); }
       };
       worker.once('error', end);
       worker.once('close', end);
       worker.stdin.on('error', end);
-      worker.stdin.on('drain', () => { blocked = false; flush(); });
-      createInterface({ input: worker.stdout }).on('line', line => {
-        const [x, y, released] = line.split(' ').map(Number);
-        if (!done && Number.isFinite(x) && Number.isFinite(y) && (released === 0 || released === 1)) {
-          onSample(released === 1, { x, y });
+      worker.stdin.on('drain', () => {
+        connection.blocked = false;
+        if (connection.pending) {
+          const frame = connection.pending;
+          connection.pending = null;
+          connection.send(frame);
         }
       });
+      createInterface({ input: worker.stdout }).on('line', line => {
+        const [id, x, y, released] = line.split(' ').map(Number);
+        const active = connection.active;
+        if (pointerWorker === connection && active?.id === id &&
+            Number.isFinite(x) && Number.isFinite(y) && (released === 0 || released === 1)) {
+          active.onSample(released === 1, { x, y });
+        }
+      });
+      return connection;
+    }
+
+    function watchPointer(onSample, onEnd) {
+      const connection = pointerWorker ??= startPointerWorker();
+      const id = ++pointerGesture;
+      connection.active = { id, onSample, onEnd };
+      connection.pending = null;
+      connection.send({ action: 'start', id });
+      function finish(action) {
+        if (connection.active?.id !== id) return;
+        if (action === 'finish' && connection.pending) connection.send(connection.pending);
+        connection.pending = null;
+        connection.active = null;
+        connection.send({ action, id });
+      }
       return {
-        stop() { done = true; worker.stdin.end(); },
-        preview(model) { pending = model; flush(); },
+        stop() { finish('stop'); },
+        finish() { finish('finish'); },
+        preview(frame) {
+          if (connection.active?.id !== id) return;
+          const message = { action: 'preview', id, frame };
+          if (connection.blocked) connection.pending = message;
+          else connection.send(message);
+        },
       };
     }
+
 
     const treeModel = require('./chat-pane-navigator-pane-tree.cjs');
     let library;
@@ -459,9 +499,10 @@ function wireWindows() {
       };
     }
     const controller = createWorkspaces({ screen, available, treeModel, watchPointer,
+      darkTheme: () => nativeTheme?.shouldUseDarkColors ?? true,
       library, fitBounds: bounds => restoreBounds(bounds, screen.getDisplayMatching(bounds).workArea),
       activatePane(host, pane) {
-        if (host.win.isMinimized() || !host.win.isVisible()) return;
+        if (host.win.isMinimized() || !host.win.isVisible() || pane.wc.isDestroyed() || pane.wc.isFocused()) return;
         if (!host.win.isFocused()) host.win.focus();
         if (!pane.wc.isDestroyed() && !pane.wc.isFocused()) pane.wc.focus();
       },
@@ -476,7 +517,7 @@ function wireWindows() {
           if (!state.win.isDestroyed()) state.win.destroy();
         });
       },
-      attach(host, child, link, shape, overlay, failed) {
+      attach(host, child, link, shape, overlay, failed, placement) {
         if (host.session !== child.session) return null;
         if (!link) {
           link = { host, child, workspace: true, confirmed: true, failed };
@@ -484,6 +525,8 @@ function wireWindows() {
           workspaceLinks.add(link);
         }
         link.shape = overlay ? [...shape, overlay] : shape;
+        if (link.placement !== placement) link.placed = null;
+        link.placement = placement;
         resizePair(link);
         return link;
       },

@@ -9,11 +9,14 @@ const dockLabels = { left: '合并到左侧', right: '合并到右侧', top: '�
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
 function createWorkspaces({ screen, available, preventRestore, track, attach, detach, openWindow, treeModel,
-  preview = () => {}, watchPointer, activatePane = () => {}, fitBounds, library }) {
+  preview = () => {}, watchPointer, activatePane = () => {}, fitBounds, library, darkTheme = () => true }) {
   const { contains, dropEdge, exchange, insert, layout, leaves, replace, resize } = treeModel;
   const windows = new Map();
   const groups = new Set();
   let drag;
+  let placing;
+  let dividerHover;
+  let nextPlacement = 0;
   let busy = false;
   let order = 0;
   let undoEntry;
@@ -49,10 +52,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       height: Math.max(1, data.height - data.top - border) };
   }
 
-  function publish(group) {
+  function publish(group, overlayOnly = false) {
     if (group.transition || !groups.has(group) || !connected(group.host)) return;
     const data = group.metrics;
-    const grid = data && layout(group.folded ? group.host.id : group.solo ?? group.tree, layoutArea(group, data));
+    const grid = overlayOnly && group.grid ? group.grid :
+      data && layout(group.folded ? group.host.id : group.solo ?? group.tree, layoutArea(group, data));
     group.grid = grid;
     const axis = typeof group.tree === 'object' ? group.tree.axis : null;
     const count = leaves(group.tree).length;
@@ -71,8 +75,12 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         !modal && group.active === member.id ? 1 : 0, 1, box.left / data.width, box.top / data.height]
         : [0, 0, insetFraction, 0, 0, 0, 0];
       member.link = attach(group.host.state, member.state, member.link, shape, overlay,
-        () => embedFailed(member));
+        () => embedFailed(member), placing?.group === group ? placing.ticket : null);
     }
+    // A model menu or tooltip moves the X11 cutout, without changing the
+    // workspace published to the composers and sidebars.
+    if (overlayOnly && group.sentModal === modal) return;
+    group.sentModal = modal;
     const pending = settling(group);
     const activeMode = windows.get(group.active)?.mode ?? null;
     for (const member of panes) {
@@ -86,6 +94,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         hidePrimary: host && !!group.solo && group.solo !== member.id,
         modal: !host && modal, inset, font: group.font,
         resizable: host && !modal && canResize(member.state.win),
+        placement: host && placing?.group === group ? placing.ticket : null,
         primary: host && count > 1 && !group.folded && box ? box : null,
         dividers: host && count > 1 ? grid?.dividers ?? [] : [], opening: !!group.opening, pending,
         library: !!library,
@@ -107,6 +116,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     const group = state.workspace?.group;
     const host = group?.host.state.win;
     if (!host || host.isDestroyed()) return;
+    if (drag && (drag.source.group === group || drag.target?.group === group)) cancelDrag();
+    if (placing?.group === group) finishPlacement();
     if (host === state.win && leaves(group.tree).length === 1) return show(host);
     // X11 reparents the embedded window. Its native transient can end up
     // underneath the workspace even though it still blocks the renderer.
@@ -190,16 +201,40 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   function showStandalone(member, bounds) {
     if (!connected(member)) return;
     const win = member.state.win;
-    if (bounds) {
-      member.suppressNativeUntil = Date.now() + 500;
-      if (win.isMaximized()) win.unmaximize();
-      win.setBounds(bounds);
-    }
+    if (bounds) member.suppressNativeUntil = Date.now() + 500;
     const group = groupFor(member);
     win.show();
+    const place = () => {
+      if (win.isMaximized()) win.unmaximize();
+      win.setBounds(bounds);
+    };
+    if (bounds) place();
     win.focus();
     track(member.state);
+    if (bounds && typeof win.on === 'function') {
+      // A reparented X11 window can inherit a stale maximized state on remap.
+      // Confirm normal bounds after the window manager has processed the map.
+      return new Promise(resolve => {
+        let checked = 0;
+        let matched = 0;
+        const confirm = () => {
+          if (!connected(member) || member.group !== group) return resolve();
+          const actual = win.getBounds();
+          const exact = !win.isMaximized() && Object.keys(bounds).every(key => Math.abs(actual[key] - bounds[key]) <= 1);
+          matched = exact ? matched + 1 : 0;
+          if (++checked < 5 && matched < 2) {
+            if (!exact) place();
+            setTimeout(confirm, 24);
+          } else {
+            publish(group);
+            resolve(exact);
+          }
+        };
+        setTimeout(confirm, 24);
+      });
+    }
     publish(group);
+    return true;
   }
 
   function embedFailed(member) {
@@ -473,11 +508,20 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     const current = geometry(source.group);
     const box = current.grid.panes.find(pane => pane.id === source.id);
     const normal = box && source.group.tree !== source.id ? screenBox(box, current) : source.state.win.getNormalBounds();
-    const width = Math.min(workArea.width, Math.max(580, normal.width));
-    const height = Math.min(workArea.height, Math.max(460, normal.height));
+    const [minWidth, minHeight] = source.state.win.getMinimumSize();
+    const width = Math.min(workArea.width, Math.max(580, minWidth, normal.width));
+    const height = Math.min(workArea.height, Math.max(460, minHeight, normal.height));
     const x = clamp(Math.round(point.x - width * anchor), workArea.x, workArea.x + workArea.width - width);
     const y = clamp(Math.round(point.y - 29), workArea.y, workArea.y + workArea.height - height);
     return { display, bounds: { x, y, width, height }, floating: true, label: '释放以移到独立窗口' };
+  }
+
+  function blocked(group, source) {
+    if (group.nativeModals || group.overlays?.[0]) return '请先关闭目标窗口中的对话框';
+    if (group.opening || settling(group)) return '目标窗口正在连接窗格';
+    if (group.folded || group.solo) return '请先恢复目标窗口的分屏';
+    if (group !== source.group && leaves(group.tree).length >= maxPanes) return '目标窗口已满（8 个窗格）';
+    return '';
   }
 
   function hit(point, source) {
@@ -505,8 +549,9 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
           distance = offset;
         }
       }
-      if (!box || box.id === source.id || group.opening || settling(group) || group.folded || group.solo ||
-          (group !== source.group && leaves(group.tree).length >= maxPanes)) return { group };
+      if (!box || box.id === source.id) return { group };
+      const reason = blocked(group, source);
+      if (reason) return { group, reason, area: screenBox(box, geometry(group)) };
       const edge = dropEdge(box, left, top);
       return { group, box, edge: group !== source.group && edge === 'center' ? 'right' : edge };
     }
@@ -520,38 +565,104 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       target.box.id, source.id, target.edge);
   }
 
-  function indicate(target, point) {
-    let model = null;
+  function dropPlan(gesture, target, point) {
+    const { source } = gesture;
     if (target?.box) {
       const current = geometry(target.group);
-      const box = layout(nextTree(drag.source, target), current.area).panes.find(p => p.id === drag.source.id);
+      const tree = nextTree(source, target);
+      const grid = layout(tree, current.area);
+      const panes = grid.panes.map(pane => ({ ...screenBox(pane, current),
+        highlighted: pane.id === source.id || (target.edge === 'center' && pane.id === target.box.id) }));
+      const box = grid.panes.find(pane => pane.id === source.id);
       const display = screen.getDisplayNearestPoint(point);
-      model = { display, bounds: screenBox(box, current), floating: false, label: dockLabels[target.edge] };
-    } else if (!target && !drag.native) {
-      model = floatingBounds(drag.source, point, drag.anchor);
+      return { target, tree, model: { display, bounds: screenBox(box, current), floating: false,
+        label: dockLabels[target.edge], panes, dividers: grid.dividers.map(divider => screenBox(divider, current)) } };
     }
-    showPreview(model, point, drag.physical);
+    if (target?.reason) return { target, model: { display: screen.getDisplayNearestPoint(point),
+      bounds: target.area, blocked: true, label: target.reason } };
+    if (!target && !gesture.native) {
+      const model = floatingBounds(source, point, gesture.anchor);
+      return { bounds: model.bounds, model };
+    }
+    return { target, model: null };
   }
 
-  function showPreview(model, point, physical) {
+  function showPreview(gesture, model, point) {
     preview(model);
-    if (!physical) return;
-    if (!model) return drag.tracker?.preview(null);
-    const scale = model.display.scaleFactor ?? 1;
-    const { bounds, floating, label, guide } = model;
-    drag.tracker?.preview({ x: Math.round(physical.x + (bounds.x - point.x) * scale),
-      y: Math.round(physical.y + (bounds.y - point.y) * scale), width: Math.round(bounds.width * scale),
-      height: Math.round(bounds.height * scale), floating: !!floating, label: label ?? '', guide: !!guide });
+    if (!gesture.physical || !gesture.tracker) return;
+    if (!model) return gesture.tracker.preview(null);
+    const { bounds, display, label, floating, guide, blocked: unavailable, panes, dividers } = model;
+    const boxes = panes ? [
+      ...panes.map(pane => ({ ...pane, kind: pane.highlighted ? 'selected' : 'pane' })),
+      ...dividers.map(divider => ({ ...divider, kind: 'divider' })),
+    ] : [{ ...bounds, kind: guide ? 'guide' : floating ? 'floating' : 'blocked' }];
+    const boards = (screen.getAllDisplays?.() ?? [display]).flatMap(output => {
+      const area = output.bounds ?? output.workArea;
+      const scale = output.scaleFactor ?? 1;
+      const current = output.id === display.id;
+      const origin = current ? { x: gesture.physical.x - point.x * scale, y: gesture.physical.y - point.y * scale } :
+        (() => {
+          const sample = { x: area.x + 1, y: area.y + 1 };
+          const raw = screen.dipToScreenPoint?.(sample) ?? sample;
+          return { x: raw.x - sample.x * scale, y: raw.y - sample.y * scale };
+        })();
+      const toPhysical = point => ({ x: Math.round(origin.x + point.x * scale), y: Math.round(origin.y + point.y * scale) });
+      const clip = rect => {
+        const start = toPhysical({ x: Math.max(area.x, rect.x), y: Math.max(area.y, rect.y) });
+        const end = toPhysical({ x: Math.min(area.x + area.width, rect.x + rect.width),
+          y: Math.min(area.y + area.height, rect.y + rect.height) });
+        const width = end.x - start.x;
+        const height = end.y - start.y;
+        return width > 0 && height > 0 ? { ...start, width, height, kind: rect.kind } : null;
+      };
+      const rectangles = boxes.map(clip).filter(Boolean);
+      if (!rectangles.length) return [];
+      const labelBox = current && label ? clip(bounds) ?? rectangles[0] : null;
+      const screenBounds = clip(area);
+      return [{ id: output.id, rectangles, label: labelBox ? label : '', labelBox, screen: screenBounds,
+        point: guide && current ? gesture.physical : null }];
+    });
+    gesture.tracker.preview({ sequence: ++gesture.sequence, boards, dark: gesture.dark,
+      reduceMotion: gesture.reduceMotion, animate: !floating && !guide && !unavailable });
   }
 
-  function stopDrag() {
+  function stopDrag(keepPreview = false) {
     if (!drag) return;
     const current = drag;
     drag = null;
-    current.tracker?.stop();
-    preview(null);
+    if (!keepPreview) {
+      current.tracker?.stop();
+      preview(null);
+    }
     send(current.source, 'drag-finished');
     return current;
+  }
+
+  function finishPlacement(animate = false) {
+    if (!placing) return;
+    const { tracker, timeout } = placing;
+    placing = null;
+    clearTimeout(timeout);
+    if (animate) tracker.finish();
+    else tracker.stop();
+    preview(null);
+  }
+
+  function checkPlacement(group) {
+    if (placing?.group !== group || !placing.rendered || !group.host.state.win.isVisible()) return;
+    if (members(group).every(pane => pane === group.host || !group.grid?.panes.some(box => box.id === pane.id) ||
+        (pane.link?.ready && pane.link.placed === placing.ticket))) finishPlacement(true);
+  }
+
+  function beginPlacement(gesture) {
+    const pending = placing = { source: gesture.source, tracker: gesture.tracker, ticket: ++nextPlacement };
+    pending.timeout = setTimeout(() => {
+      if (placing !== pending) return;
+      if (!pending.group || settling(pending.group)) send(gesture.source, 'notice', '正在放置窗格…');
+      finishPlacement();
+    }, 350);
+    pending.timeout.unref();
+    return pending;
   }
 
   function cancelDrag() {
@@ -582,16 +693,28 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     drag.origin = null;
     const target = hit(point, drag.source);
     drag.target = target;
-    if (!released) return indicate(target, point);
-    const current = stopDrag();
-    if (!current.held || (current.native && !target?.box) || (target && !target.box)) return;
-    const bounds = !target ? floatingBounds(current.source, point, current.anchor).bounds : null;
+    const plan = dropPlan(drag, target, point);
+    if (!released) return showPreview(drag, plan.model, point);
+    if (!drag.held || (drag.native && !target?.box) || (target && !target.box)) return stopDrag();
+    const keepPreview = !!(drag.physical && drag.tracker?.finish && plan.model);
+    if (keepPreview) showPreview(drag, plan.model, point);
+    const current = stopDrag(keepPreview);
+    const pending = keepPreview ? beginPlacement(current) : null;
+    const fallback = target ? floatingBounds(current.source, point, current.anchor).bounds : null;
     busy = true;
-    move(current.source, target, bounds).catch(() => send(current.source, 'notice', '无法移动窗格，请重试'))
+    move(current.source, target, plan.bounds, plan.tree, fallback).then(placed => {
+      if (!pending || placing !== pending) return;
+      if (!placed || !connected(current.source)) return finishPlacement();
+      pending.group = current.source.group;
+      publish(pending.group);
+    }).catch(() => {
+      if (pending && placing === pending) finishPlacement();
+      send(current.source, 'notice', '无法移动窗格，请重试');
+    })
       .finally(() => { busy = false; });
   }
 
-  function beginDrag(member, native = false, press) {
+  function beginDrag(member, native = false, press, appearance = press) {
     const current = geometry(member.group);
     const box = current.grid.panes.find(pane => pane.id === member.id);
     const frame = box ? screenBox(box, current) : current.content;
@@ -600,11 +723,17 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       contains({ left: frame.x, top: frame.y - 44, width: frame.width, height: frame.height + 44 }, press.x, press.y)
       ? { x: press.x, y: press.y } : press ? pointer : null;
     trackGesture({ source: member, native, held: !native,
-      origin, anchor: clamp(((origin ?? pointer).x - frame.x) / Math.max(1, frame.width), .14, .86) });
+      origin, dark: appearance?.dark, reduceMotion: appearance?.reduceMotion,
+      anchor: clamp(((origin ?? pointer).x - frame.x) / Math.max(1, frame.width), .14, .86) });
   }
 
   function trackGesture(capture) {
+    finishPlacement();
+    clearDividerHover();
     drag = capture;
+    capture.sequence = 0;
+    capture.dark = typeof capture.dark === 'boolean' ? capture.dark : darkTheme();
+    capture.reduceMotion = capture.reduceMotion === true;
     capture.tracker = watchPointer?.((released, physical) => {
       if (drag !== capture) return;
       if (!released) capture.held = true;
@@ -612,7 +741,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       updateDrag(released);
     }, () => {
       if (drag !== capture) return;
-      if (capture.native) stopDrag();
+      if (capture.native || (capture.resize && !capture.rendererReleased)) cancelDrag();
       else {
         capture.tracker = null;
         capture.physical = null;
@@ -630,9 +759,43 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     else if (released) drag.rendererReleased = true;
   }
 
+  function clearDividerHover() {
+    if (!dividerHover) return;
+    const { member, path, timer } = dividerHover;
+    dividerHover = null;
+    clearInterval(timer);
+    send(member, 'divider-hover-ended', path);
+  }
+
+  function watchDividerHover(member, path) {
+    const group = member.group;
+    if (group.host !== member) return;
+    if (path === null) {
+      if (dividerHover?.member === member) clearDividerHover();
+      return;
+    }
+    if (drag || typeof path !== 'string' || !group.grid?.dividers.some(divider => divider.path === path) ||
+        (dividerHover?.member === member && dividerHover.path === path)) return;
+    clearDividerHover();
+    // X11 can enter a reparented sibling while Chromium still considers the
+    // host's divider hovered. Watch the physical pointer only during hover.
+    const timer = setInterval(() => {
+      if (!connected(member) || member.group !== group || group.host !== member) return clearDividerHover();
+      const current = geometry(group);
+      const box = current.grid.dividers.find(divider => divider.path === path);
+      if (!box) return clearDividerHover();
+      const point = screen.getCursorScreenPoint();
+      const { x, y, width, height } = screenBox(box, current);
+      if (!contains({ left: x, top: y, width, height }, point.x, point.y)) clearDividerHover();
+    }, 55);
+    timer.unref();
+    dividerHover = { member, path, timer };
+  }
+
   function beginResize(member, value) {
     if (busy || drag || member.group.transition || member !== member.group.host || member.group.overlays?.[0]) return;
-    const capture = { source: member, resize: value?.kind, origin: screen.getCursorScreenPoint() };
+    const capture = { source: member, resize: value?.kind, origin: screen.getCursorScreenPoint(),
+      dark: value?.dark, reduceMotion: value?.reduceMotion };
     if (capture.resize === 'divider') {
       if (member.group.folded) return;
       capture.divider = member.group.grid?.dividers.find(d => d.path === value.path);
@@ -649,7 +812,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   function updateResize(released) {
     const capture = drag;
     const { source, origin, physical } = capture;
-    const point = screen.getCursorScreenPoint();
+    const point = pointerPosition(capture);
     const dx = point.x - origin.x;
     const dy = point.y - origin.y;
     if (capture.resize === 'divider') {
@@ -665,10 +828,12 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         }
       } else if (physical && position !== capture.position) {
         capture.position = position;
-        const guide = vertical ? { ...divider, left: divider.start + position + divider.width / 2, width: 2 }
-          : { ...divider, top: divider.start + position + divider.height / 2, height: 2 };
+        const guide = vertical ? { ...divider, left: divider.start + position + divider.width / 2 - 1, width: 2 }
+          : { ...divider, top: divider.start + position + divider.height / 2 - 1, height: 2 };
         const display = screen.getDisplayNearestPoint(point);
-        showPreview({ display, bounds: screenBox(guide, current), guide: true }, point, physical);
+        const ratio = Math.round(100 * position / divider.available);
+        showPreview(capture, { display, bounds: screenBox(guide, current), guide: true,
+          label: ratio + '% / ' + (100 - ratio) + '%' }, point);
       }
       return;
     }
@@ -707,34 +872,36 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     }
   }
 
-  async function move(source, target, bounds) {
+  async function move(source, target, bounds, planned = target?.box ? nextTree(source, target) : null, fallback) {
     const previous = source.group;
     const before = [snapshot(previous)];
-    const planned = target?.box ? nextTree(source, target) : null;
+    const targetTree = target?.group.tree;
     if (target?.box && target.group === previous) {
-      if (previous.folded) return;
+      if (blocked(previous, source)) return false;
       previous.tree = planned;
       previous.active = source.id;
       rememberUndo(before, [previous]);
       publish(previous);
-      return;
+      return true;
     }
     if (target && !target.box) return;
     if (target) before.push(snapshot(target.group));
     if (!await removeFromGroup(source) || !connected(source)) return;
-    if (target && groups.has(target.group) && !settling(target.group) && !target.group.folded &&
-        connected(target.group.host) && leaves(target.group.tree).length < maxPanes &&
-        leaves(target.group.tree).includes(target.box.id)) {
+    if (target && groups.has(target.group) && target.group.tree === targetTree &&
+        !blocked(target.group, source) && connected(target.group.host)) {
       const group = target.group;
-      group.tree = nextTree(source, target);
+      group.tree = planned;
       group.active = source.id;
       source.group = group;
       preventRestore(source.state);
       rememberUndo(before, [previous, group]);
       publish(group);
+      return true;
     } else {
-      showStandalone(source, bounds);
+      const placed = await showStandalone(source, bounds ?? fallback);
       rememberUndo(before.slice(0, 1), [previous, source.group]);
+      if (target) send(source, 'notice', '目标布局已变化，窗格已恢复为独立窗口');
+      return !target && placed;
     }
   }
 
@@ -810,6 +977,13 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (!member || !connected(member)) return;
     const group = member.group;
     if (!leaves(group.tree).includes(member.id)) return;
+    if (action === 'layout-applied') {
+      if (placing?.group === group && group.host === member && value === placing.ticket) {
+        placing.rendered = true;
+        checkPlacement(group);
+      }
+      return;
+    }
     if (action === 'pane-mode') {
       if ((value === 'work' || value === 'codex') && member.mode !== value) {
         member.mode = value;
@@ -893,7 +1067,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     } else if (action === 'overlay' && member === group.host) {
       if (JSON.stringify(group.overlays) === JSON.stringify(value)) return;
       group.overlays = value;
-      publish(group);
+      publish(group, true);
     } else if (action === 'split') {
       split(member, value);
     } else if (action === 'fold' && member === group.host && leaves(group.tree).length > 1) {
@@ -926,6 +1100,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       if (divider && Number.isFinite(value.ratio)) {
         resizeLayout(group, divider.path, value.ratio);
       }
+    } else if (action === 'divider-hover') {
+      watchDividerHover(member, value);
     } else if (action === 'close') {
       const other = members(group).find(peer => peer !== member && peer.id === group.active) ??
         members(group).find(peer => peer !== member);
@@ -972,10 +1148,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     } else if (action === 'arm-drag' && watchPointer && !busy && !drag) {
       beginDrag(member, false, value);
     } else if (action === 'drag' && !busy && !group.transition && (!drag || (drag.source === member && !drag.resize))) {
-      if (!drag && value !== 'end') beginDrag(member);
+      const phase = typeof value === 'object' ? value?.phase : value;
+      if (!drag && phase === 'move') beginDrag(member, false, null, value);
       else if (drag) {
-        if (value === 'move') drag.origin = null;
-        updateFromRenderer(value);
+        if (phase === 'move') drag.origin = null;
+        updateFromRenderer(phase);
       }
     } else if (action === 'cancel-drag' && drag?.source === member) {
       cancelDrag();
@@ -988,6 +1165,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (undoEntry?.before.some(item => item.live.includes(member)) || undoEntry?.extra === member) undoEntry = null;
     clearTimeout(member.slot?.timer);
     if (drag?.source === member || drag?.target?.group === member.group) stopDrag();
+    if (placing?.source === member || placing?.group === member.group) finishPlacement();
+    if (dividerHover?.member === member) clearDividerHover();
     state.workspace = null;
     windows.delete(member.id);
     removeFromGroup(member).catch(() => {});
@@ -1004,6 +1183,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
 
   function displaysChanged(removed = false) {
     if (drag) cancelDrag();
+    finishPlacement();
+    clearDividerHover();
     for (const group of groups) {
       if (!connected(group.host)) continue;
       const win = group.host.state.win;
@@ -1039,7 +1220,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   }
 
   return { ready, command, forget, activated, prepareClose, nativeMove, frameChanged, displaysChanged, cancelFromKeyboard,
-    showModal };
+    showModal, nativePlaced(state) { if (state.workspace) checkPlacement(state.workspace.group); } };
 }
 
 module.exports = { createWorkspaces };

@@ -2,6 +2,7 @@
 
 from ctypes import CDLL, POINTER, c_char_p, c_int, c_uint, c_ulong, c_void_p
 import json
+from math import ceil, floor, pi
 import os
 import signal
 from time import monotonic
@@ -15,6 +16,16 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo
 
 from x11_pane import bind
+
+
+def rectangle(context, x, y, width, height, radius):
+    radius = min(radius, width / 2, height / 2)
+    context.new_sub_path()
+    context.arc(x + width - radius, y + radius, radius, -pi / 2, 0)
+    context.arc(x + width - radius, y + height - radius, radius, 0, pi / 2)
+    context.arc(x + radius, y + height - radius, radius, pi / 2, pi)
+    context.arc(x + radius, y + radius, radius, pi, 3 * pi / 2)
+    context.close_path()
 
 
 class Preview:
@@ -31,85 +42,147 @@ class Preview:
         window.realize()
         window.get_window().set_pass_through(True)
         self.window = window
-        self.start = self.current = self.target = None
-        self.started = 0
+        self.board = None
         self.timer = None
-        self.label = ""
-        self.floating = False
-        self.guide = False
+        self.fade = None
+        self.started = 0
+        self.dark = True
+        self.label = None
+        self.window.connect("notify::scale-factor", self.scale_changed)
 
-    def set_target(self, model):
-        if model is None:
-            self.window.hide()
-            self.current = self.target = None
+    def scale_changed(self, *_):
+        if self.board is not None:
+            self.place()
+
+    def set_frame(self, board, dark, animate):
+        old = self.board
+        if old == board and self.dark == dark:
             return
-        target = tuple(model[key] for key in ("x", "y", "width", "height"))
-        guide = model.get("guide", False)
-        if target == self.target and self.label == model["label"] and self.floating == model["floating"] and self.guide == guide:
-            return
-        self.label = model["label"]
-        self.floating = model["floating"]
-        self.guide = guide
-        self.start = self.current
-        self.target = target
-        self.started = monotonic()
-        if self.start is None or self.floating or self.guide or abs(self.start[0] - target[0]) > 900:
-            self.start = target
-            self.place(target)
-        if not self.timer:
-            self.timer = GLib.timeout_add(16, self.animate)
+        changed = not old or (old["rectangles"], old["label"]) != (board["rectangles"], board["label"])
+        self.board = board
+        self.dark = dark
+        self.fade = None
+        if changed:
+            self.started = monotonic() if animate else 0
+            if self.started and not self.timer:
+                self.timer = GLib.timeout_add(16, self.tick)
+        self.place()
         self.window.show()
 
-    def place(self, bounds):
-        self.current = bounds
+    def label_bounds(self, scale):
+        area = self.board["labelBox"]
+        if not area:
+            return None
+        screen = self.board["screen"]
+        guide = self.board["rectangles"][0]["kind"] == "guide"
+        point = self.board["point"]
+        x, y = (point["x"] + 14 * scale, point["y"] + 12 * scale) if guide and point else (
+            area["x"] + 10 * scale, area["y"] + 10 * scale)
+        available = screen["width"] if guide else min(area["width"], screen["width"])
+        if available < 76 * scale:
+            return None
+        layout = self.window.create_pango_layout(self.board["label"])
+        layout.set_font_description(Pango.FontDescription("Sans Semi-Bold 10"))
+        layout.set_ellipsize(Pango.EllipsizeMode.END)
+        layout.set_width(int(min(215, available / scale - 32)) * Pango.SCALE)
+        text_width, text_height = layout.get_pixel_size()
+        width, height = (text_width + 18) * scale, (text_height + 10) * scale
+        x = max(screen["x"], min(x, screen["x"] + screen["width"] - width))
+        y = max(screen["y"], min(y, screen["y"] + screen["height"] - height))
+        return x, y, width, height, layout
+
+    def place(self):
         scale = max(1, self.window.get_scale_factor())
-        x, y, width, height = (round(value / scale) for value in bounds)
-        self.window.move(x, y)
-        self.window.resize(max(1, width), max(1, height))
+        self.label = self.label_bounds(scale)
+        areas = [(rect["x"], rect["y"], rect["width"], rect["height"]) for rect in self.board["rectangles"]]
+        if self.label:
+            areas.append(self.label[:4])
+        left = floor(min(x for x, _, _, _ in areas) / scale)
+        top = floor(min(y for _, y, _, _ in areas) / scale)
+        right = ceil(max(x + width for x, _, width, _ in areas) / scale)
+        bottom = ceil(max(y + height for _, y, _, height in areas) / scale)
+        bounds = left, top, max(1, right - left), max(1, bottom - top)
+        if getattr(self, "bounds", None) != bounds:
+            self.bounds = bounds
+            self.window.move(left, top)
+            self.window.resize(*bounds[2:])
         self.window.queue_draw()
 
-    def animate(self):
-        if self.target is None:
+    def tick(self):
+        self.window.queue_draw()
+        if self.fade is None and monotonic() - self.started >= .12:
             self.timer = None
             return GLib.SOURCE_REMOVE
-        progress = min(1, (monotonic() - self.started) / .12)
-        eased = 1 - (1 - progress) ** 3
-        self.place(tuple(a + (b - a) * eased for a, b in zip(self.start, self.target)))
-        if progress < 1:
-            return GLib.SOURCE_CONTINUE
-        self.timer = None
-        return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
 
-    def draw(self, window, context):
-        width, height = window.get_size()
+    def finish(self):
+        self.fade = monotonic()
+        if not self.timer:
+            self.timer = GLib.timeout_add(16, self.tick)
+        self.window.queue_draw()
+
+    def destroy(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+        self.window.destroy()
+
+    def draw(self, _window, context):
         context.set_operator(cairo.OPERATOR_SOURCE)
         context.set_source_rgba(0, 0, 0, 0)
         context.paint()
         context.set_operator(cairo.OPERATOR_OVER)
-        if self.guide:
-            context.set_source_rgba(.38, .76, 1, .95)
-            context.rectangle(0, 0, width, height)
-            context.fill()
+        if not self.board:
             return False
-        context.rectangle(1, 1, max(0, width - 2), max(0, height - 2))
-        context.set_source_rgba(.22, .53, .93, .19 if self.floating else .29)
-        context.fill_preserve()
-        context.set_source_rgba(.38, .68, 1, .95)
-        context.set_line_width(2)
-        context.stroke()
-        if width > 48 and height > 34:
-            label = PangoCairo.create_layout(context)
-            label.set_font_description(Pango.FontDescription("Sans Semi-Bold 10"))
-            label.set_text(self.label, -1)
-            label.set_ellipsize(Pango.EllipsizeMode.END)
-            label.set_width(min(width - 29, 220) * Pango.SCALE)
-            w, h = label.get_pixel_size()
-            context.rectangle(10, 10, w + 16, h + 10)
-            context.set_source_rgba(.10, .17, .27, .96)
-            context.fill()
-            context.set_source_rgb(.94, .97, 1)
-            context.move_to(18, 15)
-            PangoCairo.show_layout(context, label)
+        if self.fade is not None:
+            context.push_group()
+        scale = max(1, self.window.get_scale_factor())
+        left, top = self.bounds[:2]
+        blue = (.54, .72, 1) if self.dark else (.14, .36, .70)
+        neutral = (.76, .82, .93) if self.dark else (.23, .29, .37)
+        progress = min(1, (monotonic() - self.started) / .12)
+        emphasis = 1 - (1 - progress) ** 3
+        for rect in self.board["rectangles"]:
+            kind = rect["kind"]
+            x, y = rect["x"] / scale - left, rect["y"] / scale - top
+            width, height = rect["width"] / scale, rect["height"] / scale
+            if kind in ("divider", "guide"):
+                if kind == "divider":
+                    if width < height:
+                        x, width = x + (width - 1) / 2, 1
+                    else:
+                        y, height = y + (height - 1) / 2, 1
+                context.set_source_rgba(*(blue if kind == "guide" else neutral), .95 if kind == "guide" else .50)
+                context.rectangle(x, y, width, height)
+                context.fill()
+                continue
+            if min(width, height) < 4:
+                continue
+            selected = kind in ("selected", "floating")
+            stroke = 1.5 if selected else 1
+            inset = stroke / 2
+            rectangle(context, x + inset, y + inset, width - stroke, height - stroke, 8 if selected else 5)
+            if selected:
+                opacity = .13 if kind == "floating" else .12 + .09 * emphasis
+                context.set_source_rgba(*blue, opacity)
+                context.fill_preserve()
+            context.set_source_rgba(*(blue if selected else neutral), .98 if selected else .55)
+            context.set_line_width(stroke)
+            context.stroke()
+        if self.label:
+            x, y, width, height, layout = self.label
+            x, y = x / scale - left, y / scale - top
+            rectangle(context, x, y, width / scale, height / scale, 7)
+            context.set_source_rgba(*((.12, .14, .18) if self.dark else (.98, .98, .99)), .86 + .13 * emphasis)
+            context.fill_preserve()
+            context.set_source_rgba(*neutral, .35)
+            context.set_line_width(1)
+            context.stroke()
+            context.set_source_rgb(*((.96, .97, .99) if self.dark else (.11, .14, .18)))
+            context.move_to(x + 9, y + 5)
+            PangoCairo.show_layout(context, layout)
+        if self.fade is not None:
+            context.pop_group_to_source()
+            context.paint_with_alpha(max(0, 1 - (monotonic() - self.fade) / .08))
         return False
 
 
@@ -124,7 +197,11 @@ class Drag:
                           POINTER(c_int), POINTER(c_int), POINTER(c_uint))
         self.display = self.open_display(None)
         self.root = self.root_window(self.display) if self.display else None
-        self.preview = None
+        self.previews = {}
+        self.sequence = 0
+        self.reduced = False
+        self.gesture = None
+        self.sampling = self.deadline = self.fading = None
         self.buffer = b""
         self.previous = None
 
@@ -138,9 +215,11 @@ class Drag:
         released = not modifiers.value & (1 << 8)
         point = (x.value, y.value)
         if released or point != self.previous:
-            print(*point, int(released), flush=True)
+            print(self.gesture, *point, int(released), flush=True)
             self.previous = point
         # Send the last sample once and let the parent commit the drop.
+        if released:
+            self.sampling = None
         return not released
 
     def receive(self, fd, condition):
@@ -152,18 +231,84 @@ class Drag:
         *lines, self.buffer = (self.buffer + data).split(b"\n")
         if len(self.buffer) > 8192:
             return self.stop()
-        if lines:
-            model = json.loads(lines[-1])
-            if model is not None and self.preview is None:
-                self.preview = Preview()
-            if self.preview is not None:
-                self.preview.set_target(model)
+        for line in lines:
+            try:
+                message = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(message, dict):
+                continue
+            action, gesture = message.get("action"), message.get("id")
+            if action == "start":
+                self.start(gesture)
+            elif self.gesture is not None and self.gesture == gesture:
+                if action == "preview":
+                    self.render(message.get("frame"))
+                elif action == "finish":
+                    self.finish()
+                elif action == "stop":
+                    self.reset()
         return GLib.SOURCE_CONTINUE
 
+    def start(self, gesture):
+        self.reset()
+        self.gesture = gesture
+        self.sequence = 0
+        self.previous = None
+        self.deadline = GLib.timeout_add_seconds(60, self.expired)
+        if self.sample():
+            self.sampling = GLib.timeout_add(10, self.sample)
+
+    def expired(self):
+        self.deadline = None
+        return self.stop()
+
+    def render(self, frame):
+        if frame is None:
+            self.clear()
+            return
+        if not isinstance(frame, dict) or frame.get("sequence", 0) <= self.sequence:
+            return
+        self.sequence = frame["sequence"]
+        self.reduced = frame["reduceMotion"] or not Gtk.Settings.get_default().get_property("gtk-enable-animations")
+        boards = {board["id"]: board for board in frame["boards"]}
+        for identifier in self.previews.keys() - boards.keys():
+            self.previews.pop(identifier).destroy()
+        for identifier, board in boards.items():
+            preview = self.previews.get(identifier)
+            if preview is None:
+                preview = self.previews[identifier] = Preview()
+            preview.set_frame(board, frame["dark"], frame["animate"] and not self.reduced)
+
+    def finish(self):
+        if self.reduced or not self.previews:
+            self.reset()
+            return
+        for preview in self.previews.values():
+            preview.finish()
+        self.fading = GLib.timeout_add(80, self.finish_fade)
+
+    def finish_fade(self):
+        self.fading = None
+        self.reset()
+        return GLib.SOURCE_REMOVE
+
+    def clear(self):
+        for preview in self.previews.values():
+            preview.destroy()
+        self.previews.clear()
+
+    def reset(self):
+        for attr in ("sampling", "deadline", "fading"):
+            timer = getattr(self, attr)
+            if timer:
+                GLib.source_remove(timer)
+                setattr(self, attr, None)
+        self.gesture = None
+        self.clear()
+
     def stop(self):
-        if self.preview:
-            self.preview.window.destroy()
-            self.preview = None
+        self.reset()
         Gtk.main_quit()
         return GLib.SOURCE_REMOVE
 
@@ -172,8 +317,6 @@ if __name__ == "__main__":
     drag = Drag()
     try:
         GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, drag.receive)
-        GLib.timeout_add(12, drag.sample)
-        GLib.timeout_add_seconds(60, drag.stop)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, drag.stop)
         Gtk.main()
     except BrokenPipeError:

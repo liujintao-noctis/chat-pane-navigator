@@ -199,6 +199,8 @@ export function createReading({ changed, notice, indexedScrollTop }) {
             const before = container.scrollTop;
             if (Math.abs(delta) > 2) move(before + delta);
             if (Math.abs(container.scrollTop - before) < 2 && bounds.bottom > viewport.top && bounds.top < viewport.bottom) {
+              target.setAttribute('data-cpn-bookmark-highlight', '');
+              setTimeout(() => target.removeAttribute('data-cpn-bookmark-highlight'), 1200);
               return notice('已定位到书签');
             }
           }
@@ -278,6 +280,7 @@ export function createReading({ changed, notice, indexedScrollTop }) {
     search.placeholder = '搜索已加载的正文';
     search.setAttribute('aria-label', '搜索已加载的正文');
     const list = node('div');
+    list.className = 'cpn-reading-results';
     const count = node('p');
     count.setAttribute('role', 'status');
     const render = () => {

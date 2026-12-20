@@ -44,17 +44,19 @@ test('nested divider resizing preserves sibling dimensions and fits narrow windo
   assert.equal(narrow.panes[2].left + narrow.panes[2].width, 500);
 });
 
-function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () => {}, linkReady, library, fitBounds } = {}) {
+function fixture({ globalPointer = false, screenToDipPoint, getAllDisplays, dipToScreenPoint,
+  waitForDetach = () => {}, linkReady, library, fitBounds, retainedPreview = false } = {}) {
   const session = {};
   const openRequests = [];
   const attachments = new Set();
   const previews = [];
+  const frames = [];
   const activations = [];
   let point = { x: 0, y: 0 };
   let pointerSample;
   let endPointer;
   const controller = workspace.createWorkspaces({
-    screen: { getCursorScreenPoint: () => point, screenToDipPoint,
+    screen: { getCursorScreenPoint: () => point, screenToDipPoint, getAllDisplays, dipToScreenPoint,
       getDisplayNearestPoint: ({ x }) => x >= 1400 ? { id: 2, workArea: { x: 1400, y: -80, width: 1400, height: 980 } }
         : { id: 1, workArea: { x: 0, y: 0, width: 1400, height: 1000 } } },
     treeModel: tree,
@@ -65,7 +67,8 @@ function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () =
     watchPointer: globalPointer ? (sample, end) => {
       pointerSample = sample;
       endPointer = end;
-      return { stop() { pointerSample = null; }, preview() {} };
+      return { stop() { pointerSample = null; }, preview(model) { frames.push(model); },
+        ...(retainedPreview ? { finish() { frames.push('finish'); } } : {}) };
     } : undefined,
     preventRestore() {},
     track() {},
@@ -107,7 +110,7 @@ function fixture({ globalPointer = false, screenToDipPoint, waitForDetach = () =
     controller.command(pane, 'drag', 'end');
     await new Promise(resolve => setImmediate(resolve));
   }
-  return { controller, state, measure, split, drag, attachments, previews, openRequests, activations,
+  return { controller, state, measure, split, drag, attachments, previews, frames, openRequests, activations,
     cursor(x, y) { point = { x, y }; },
     sample(released, physical = point) { pointerSample(released, physical); },
     endPointer() { endPointer(); },
@@ -235,6 +238,26 @@ test('sidebar mode and new chat follow the focused leaf of a mixed workspace', (
   controller.command(host, 'fold');
   controller.command(host, 'new-chat');
   assert.equal(host.messages.filter(([, action]) => action === 'new-chat').length, 1);
+});
+
+test('model popup cutouts update the native clip without republishing the composer layout', () => {
+  const { controller, state, measure, split, attachments } = fixture({ linkReady: true });
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  const count = pane => pane.messages.filter(([, action]) => action === 'layout').length;
+  const before = [count(host), count(child)];
+  const menuRect = [[.45, .7, .60, .97]];
+  controller.command(host, 'overlay', [false, menuRect]);
+  assert.deepEqual([...attachments][0].overlay, [false, menuRect]);
+  controller.command(host, 'overlay', null);
+  assert.equal([...attachments][0].overlay, null);
+  assert.deepEqual([count(host), count(child)], before);
+
+  controller.command(host, 'overlay', [true, menuRect]);
+  assert.equal(child.messages.at(-1)[2].modal, true);
+  controller.command(host, 'overlay', null);
+  assert.equal(child.messages.at(-1)[2].modal, false);
 });
 
 test('a native dialog for a split pane stays with its host and releases the focused pane on dismissal', async () => {
@@ -415,12 +438,54 @@ test('native title-bar movement can dock on the other display without a renderer
   assert.deepEqual(previews.at(-1), {
     display: { id: 2, workArea: { x: 1400, y: -80, width: 1400, height: 980 } },
     bounds: { x: 1507, y: 20, width: 986, height: 372 }, label: '合并到上方', floating: false,
+    panes: [{ x: 1507, y: 20, width: 986, height: 372, highlighted: true },
+      { x: 1507, y: 402, width: 986, height: 371, highlighted: false }],
+    dividers: [{ x: 1507, y: 392, width: 986, height: 10 }],
   });
   sample(true);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(source.workspace.group, destination.workspace.group);
   assert.equal(previews.at(-1), null);
   assert.deepEqual(tree.leaves(source.workspace.group.tree), ['source', 'destination']);
+});
+
+test('the full preview matches the committed tree and fades only after the current placement was applied', async () => {
+  const { controller, state, measure, split, cursor, sample, previews, frames, attachments } = fixture({
+    globalPointer: true, linkReady: true, retainedPreview: true, screenToDipPoint: point => point,
+  });
+  const host = state('host');
+  measure(host);
+  const right = split(host, 'right', 'right');
+  const lower = split(host, 'lower', 'bottom');
+  cursor(800, 74);
+  controller.command(right, 'arm-drag', { x: 800, y: 74 });
+  cursor(250, 400);
+  sample(false);
+  assert.equal(previews.at(-1).label, '交换窗格');
+  assert.equal(previews.at(-1).panes.filter(pane => pane.highlighted).length, 2);
+  sample(true, { x: 12, y: 610 });
+  const confirmedPreview = previews.at(-1);
+  assert.equal(confirmedPreview.label, '合并到左侧');
+  assert.equal(confirmedPreview.panes.filter(pane => pane.highlighted).length, 1);
+  assert.equal(frames.at(-1).boards[0].rectangles.length, 5);
+  await new Promise(resolve => setImmediate(resolve));
+  const lastLayout = host.messages.findLast(([, action]) => action === 'layout')[2];
+  assert.ok(lastLayout.placement > 0);
+  const toRect = ({ left, top, width, height }) => ({ x: left, y: top, width, height });
+  assert.deepEqual(host.workspace.group.grid.panes.map(toRect),
+    confirmedPreview.panes.map(({ highlighted, ...pane }) => pane));
+  assert.deepEqual(host.workspace.group.grid.dividers.map(toRect), confirmedPreview.dividers);
+  controller.command(host, 'layout-applied', lastLayout.placement - 1);
+  for (const link of attachments) link.placed = lastLayout.placement - 1;
+  controller.nativePlaced(host);
+  assert.notEqual(frames.at(-1), 'finish');
+  controller.command(host, 'layout-applied', lastLayout.placement);
+  assert.notEqual(frames.at(-1), 'finish');
+  for (const link of attachments) link.placed = lastLayout.placement;
+  controller.nativePlaced(host);
+  assert.equal(frames.at(-1), 'finish');
+  assert.equal(previews.at(-1), null);
+  assert.equal(lower.workspace.group, host.workspace.group);
 });
 
 test('drag release uses the X11 sample even if Electron and renderer report stale positions', async () => {
@@ -441,6 +506,34 @@ test('drag release uses the X11 sample even if Electron and renderer report stal
   await new Promise(resolve => setImmediate(resolve));
   assert.notEqual(child.workspace.group, host.workspace.group);
   assert.ok(child.win.getBounds().x >= 1400);
+});
+
+test('a spanning dock preview is clipped and transformed for each physical display', () => {
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1400, height: 1000 }, scaleFactor: 1 },
+    { id: 2, bounds: { x: 1400, y: -80, width: 1400, height: 980 }, scaleFactor: 2 },
+  ];
+  const { controller, state, measure, cursor, sample, frames } = fixture({ globalPointer: true,
+    getAllDisplays: () => displays,
+    screenToDipPoint: ({ x, y }) => x < 1400 ? { x, y } : { x: 1400 + (x - 1400) / 2, y: y / 2 },
+    dipToScreenPoint: ({ x, y }) => x < 1400 ? { x, y } : { x: 1400 + (x - 1400) * 2, y: y * 2 },
+  });
+  const destination = state('destination', undefined, { x: 1000, y: 0, width: 1000, height: 800 });
+  measure(destination);
+  const source = state('source', undefined, { x: 100, y: 80, width: 650, height: 540 });
+  cursor(300, 134);
+  controller.command(source, 'arm-drag', { x: 300, y: 134, dark: false, reduceMotion: true });
+  sample(false, { x: 1700, y: 800 });
+  const { boards, dark, reduceMotion } = frames.at(-1);
+  assert.equal(dark, false);
+  assert.equal(reduceMotion, true);
+  assert.deepEqual(boards.map(board => board.id), [1, 2]);
+  assert.ok(boards[0].rectangles.every(rect => rect.x + rect.width <= 1400));
+  assert.ok(boards[1].rectangles.every(rect => rect.x >= 1400));
+  assert.equal(boards[0].label, '');
+  assert.equal(boards[1].label, '合并到右侧');
+  assert.equal(boards[1].rectangles.find(rect => rect.kind === 'selected').height, 1506);
+  controller.command(source, 'cancel-drag');
 });
 
 test('the drag handle can track a rapid cross-screen release without moving on a click', async () => {
@@ -500,6 +593,27 @@ test('detached windows can change their font independently and adopt the destina
   assert.deepEqual(host.messages.at(-1), ['cpn-workspace', 'font', 120]);
 });
 
+test('the floated pane restores the preview bounds after a delayed native maximize', async () => {
+  const { state, measure, split, drag, previews } = fixture();
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  const setBounds = child.win.setBounds;
+  let maximized = false;
+  child.win.on = () => {};
+  child.win.isMaximized = () => maximized;
+  child.win.unmaximize = () => { maximized = false; };
+  child.win.show = () => setTimeout(() => {
+    maximized = true;
+    setBounds({ x: 1400, y: -80, width: 1400, height: 980 });
+  }, 5);
+  await drag(child, 1750, 240);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(maximized, false);
+  assert.deepEqual(child.win.getBounds(), previews.find(frame => frame?.floating).bounds);
+  assert.equal(child.messages.findLast(([, action]) => action === 'layout')[2].host, 'child');
+});
+
 test('native divider guide moves across an embedded window while the layout waits for release', () => {
   const { controller, state, measure, split, cursor, sample, previews } = fixture({ globalPointer: true });
   const host = state('host');
@@ -513,11 +627,26 @@ test('native divider guide moves across an embedded window while the layout wait
   cursor(initial.left + 119, 200);
   sample(false);
   assert.equal(group.tree.ratio, .5);
-  assert.equal(previews.at(-1).bounds.x, initial.left + 119);
+  const { x, width } = previews.at(-1).bounds;
+  assert.equal(x + width / 2, initial.left + 119);
+  assert.match(previews.at(-1).label, /^\d+% \/ \d+%$/);
   assert.equal(previews.at(-1).guide, true);
   sample(true);
   assert.ok(group.tree.ratio > .6);
   assert.equal(previews.at(-1), null);
+});
+
+test('a pointer entering an embedded surface clears the divider even without DOM leave', async () => {
+  const { controller, state, measure, split, cursor } = fixture();
+  const host = state('host');
+  measure(host);
+  split(host, 'child', 'right');
+  const separator = host.workspace.group.grid.dividers[0];
+  cursor(separator.left + 5, 300);
+  controller.command(host, 'divider-hover', separator.path);
+  cursor(separator.left + separator.width + 20, 300);
+  await new Promise(resolve => setTimeout(resolve, 110));
+  assert.deepEqual(host.messages.at(-1), ['cpn-workspace', 'divider-hover-ended', separator.path]);
 });
 
 test('Escape in an embedded pane cancels the host divider without applying the preview', () => {

@@ -33,6 +33,12 @@ function unplace(node) {
   for (const property of ['x', 'y', 'width', 'height']) node.style.removeProperty(`--cpn-workspace-${property}`);
 }
 
+function gestureAppearance() {
+  const scheme = getComputedStyle(document.documentElement).colorScheme;
+  return { dark: scheme === 'dark' || (scheme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches),
+    reduceMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches };
+}
+
 export function createWorkspace() {
   let id;
   let callbacks;
@@ -45,6 +51,7 @@ export function createWorkspace() {
   let metrics = '';
   let chrome = '';
   let pointer;
+  let localPress;
   let dragFrame;
   let resizedDivider;
   let resizePointer;
@@ -58,6 +65,7 @@ export function createWorkspace() {
   let referenceTimer;
   let referenceAttempts = 0;
   let waitingPanel;
+  let reportedPlacement;
   const dividers = new Map();
   const placeholders = new Map();
   const libraryUi = createLibraryUi(command, mark => callbacks.jumpToBookmark?.(mark), message => callbacks.notice(message));
@@ -77,9 +85,12 @@ export function createWorkspace() {
   function isSplit() { return !!state && state.count > 1 && !state.folded; }
 
   function syncSidebarMode() {
-    sidebarChoice = null;
     if (!isHost() || !isSplit() || !state.activeMode) return;
-    document.documentElement.dataset.cpnFocusedMode = state.activeMode;
+    const root = document.documentElement;
+    const shown = document.querySelector('#app-shell-sidebar [data-sidebar-mode]')?.getAttribute('data-sidebar-mode');
+    if (!sidebarChoice && root.dataset.cpnFocusedMode === state.activeMode && shown === state.activeMode) return;
+    sidebarChoice = null;
+    root.dataset.cpnFocusedMode = state.activeMode;
     window.dispatchEvent(new Event('cpn-focus-sidebar-mode'));
   }
 
@@ -241,13 +252,21 @@ export function createWorkspace() {
       command('measure', { width, height, left, top, scale: scaleFactor });
     }
     const box = state.primary;
-    if (!isSplit() || !box || !main) return;
-    const scale = Number(header.currentCSSZoom) || 1;
-    place(header, box, scale);
-    place(main, box, scale);
-    header.setAttribute('data-cpn-workspace-primary', '');
-    main.setAttribute('data-cpn-workspace-primary', '');
-    renderDividers(state.dividers);
+    if (isSplit() && box && main) {
+      const scale = Number(header.currentCSSZoom) || 1;
+      place(header, box, scale);
+      place(main, box, scale);
+      header.setAttribute('data-cpn-workspace-primary', '');
+      main.setAttribute('data-cpn-workspace-primary', '');
+      renderDividers(state.dividers);
+    } else if (isSplit()) return;
+    const ticket = state.placement;
+    if (ticket && reportedPlacement !== ticket) {
+      reportedPlacement = ticket;
+      requestAnimationFrame(() => {
+        if (isHost() && state?.placement === ticket) command('layout-applied', ticket);
+      });
+    }
   }
 
   function commitDivider(info, position) {
@@ -267,14 +286,14 @@ export function createWorkspace() {
     node.setPointerCapture(event.pointerId);
     resizePointer = { id: event.pointerId, node };
     node.addEventListener('lostpointercapture', () => {
-      if (resizePointer?.node === node) clearResize();
+      if (resizePointer?.node === node && !resizedDivider) clearResize();
     }, { once: true });
     if (value.kind === 'divider') {
       resizedDivider = node;
       node.classList.add('dragging');
     }
     document.documentElement.setAttribute('data-cpn-moving', '');
-    command('resize-start', value);
+    command('resize-start', { ...value, ...gestureAppearance() });
   }
 
   function renderFrameGrips(visible) {
@@ -308,6 +327,15 @@ export function createWorkspace() {
         node.className = 'local-chat-ui cpn-workspace-divider';
         node.tabIndex = 0;
         node.setAttribute('role', 'separator');
+        node.addEventListener('pointerenter', event => {
+          if (event.pointerType !== 'mouse' || resizePointer) return;
+          node.setAttribute('data-cpn-hovered', '');
+          command('divider-hover', node.cpnDivider.path);
+        });
+        node.addEventListener('pointerleave', () => {
+          node.removeAttribute('data-cpn-hovered');
+          command('divider-hover', null);
+        });
         node.addEventListener('pointerdown', event =>
           startResize(event, node, { kind: 'divider', path: node.cpnDivider.path }));
         node.addEventListener('dblclick', () => commitDivider(node.cpnDivider, node.cpnDivider.available / 2));
@@ -357,6 +385,7 @@ export function createWorkspace() {
     }, { capture: true, passive: false });
     document.addEventListener('pointerdown', event => {
       if (!state || event.button !== 0 || !event.isPrimary || event.pointerType !== 'mouse') return;
+      localPress = event.pointerId;
       suppressClick = false;
       const target = event.target;
       if (target.closest?.('[role="separator"]')) return;
@@ -375,19 +404,31 @@ export function createWorkspace() {
       capture.addEventListener('lostpointercapture', () => {
         if (pointer === captured) stopDrag();
       }, { once: true });
-      if (handle) command('arm-drag', { x: event.screenX, y: event.screenY });
+      if (handle) command('arm-drag', { x: event.screenX, y: event.screenY, ...gestureAppearance() });
     }, true);
     window.addEventListener('pointermove', event => {
       if (resizePointer?.id === event.pointerId) {
         command('resize-update', 'move');
         return;
       }
-      if (pointer?.id !== event.pointerId || !(event.buttons & 1)) return;
+      if (!(event.buttons & 1)) {
+        if (localPress === event.pointerId) localPress = null;
+        return;
+      }
+      // On X11 a newly detached window can receive a held mouse move on
+      // its handle after the window manager consumed the activation press.
+      if (!pointer && localPress !== event.pointerId && event.isTrusted && event.isPrimary &&
+          event.pointerType === 'mouse' && event.target.closest?.('.cpn-pane-move')) {
+        pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, moving: false, armed: true };
+        command('arm-drag', { x: event.screenX, y: event.screenY, ...gestureAppearance() });
+        return;
+      }
+      if (pointer?.id !== event.pointerId) return;
       if (!pointer.moving) {
         if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 7) return;
         pointer.moving = suppressClick = true;
         document.documentElement.setAttribute('data-cpn-moving', '');
-        command('drag', 'move');
+        command('drag', { phase: 'move', ...gestureAppearance() });
         return;
       }
       if (!dragFrame) dragFrame = requestAnimationFrame(() => {
@@ -396,6 +437,7 @@ export function createWorkspace() {
       });
     }, true);
     window.addEventListener('pointerup', event => {
+      if (localPress === event.pointerId) localPress = null;
       if (resizePointer?.id === event.pointerId) {
         command('resize-update', 'end');
         clearResize();
@@ -403,6 +445,7 @@ export function createWorkspace() {
       if (pointer?.id === event.pointerId) stopDrag('commit');
     }, true);
     window.addEventListener('pointercancel', event => {
+      if (localPress === event.pointerId) localPress = null;
       if (pointer?.id === event.pointerId) stopDrag();
     }, true);
     window.addEventListener('click', event => {
@@ -444,8 +487,9 @@ export function createWorkspace() {
         else if (action === 'drag-finished') {
           clearResize();
           stopDrag();
-        }
-        else if (action === 'font' && state) {
+        } else if (action === 'divider-hover-ended') {
+          dividers.get(value)?.removeAttribute('data-cpn-hovered');
+        } else if (action === 'font' && state) {
           state.font = value;
           applyFont(value);
           callbacks.layout();

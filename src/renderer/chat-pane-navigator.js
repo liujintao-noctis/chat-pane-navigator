@@ -94,6 +94,7 @@ let menuOwner;
 let hoverOpen;
 let hoverClose;
 let hoverMenu = false;
+let menuToolbar;
 
 function closeMenu() {
   clearTimeout(hoverOpen);
@@ -101,21 +102,43 @@ function closeMenu() {
   splitMenu.hidden = true;
   menuOwner?.setAttribute('aria-expanded', 'false');
   menuOwner = undefined;
+  menuToolbar = undefined;
   hoverMenu = false;
   hideQuotaTooltip?.();
 }
 
-function addMenuAction(label, handler, { icon, checked } = {}) {
-  const item = button(label, () => { closeMenu(); handler(); }, icon, label);
+function menuSection(label) {
+  const section = element('div', 'cpn-menu-section');
+  section.setAttribute('role', 'group');
+  section.setAttribute('aria-label', label);
+  const heading = element('div', 'cpn-menu-heading', label);
+  heading.setAttribute('aria-hidden', 'true');
+  section.append(heading);
+  return section;
+}
+
+function addMenuAction(section, label, handler, { icon, checked } = {}) {
+  const item = button(label, () => {
+    const focus = item === document.activeElement ? menuOwner : null;
+    closeMenu();
+    focus?.focus({ preventScroll: true });
+    handler();
+  }, icon, label);
   item.setAttribute('role', checked === undefined ? 'menuitem' : 'menuitemcheckbox');
   if (checked !== undefined) item.setAttribute('aria-checked', checked);
-  splitMenu.append(item);
+  section.append(item);
   return item;
 }
 
-function addGroupedTools(owner) {
+function addGroupedTools(owner, layout, read) {
+  const context = element('div', 'cpn-menu-context');
+  if (owner.titleText) {
+    const title = element('div', 'cpn-menu-title', owner.titleText);
+    title.title = owner.titleText;
+    context.append(title);
+  }
   if (owner.conversationBadge) {
-    splitMenu.append(element('div', 'cpn-menu-context', owner.conversationBadge.textContent));
+    context.append(element('div', 'cpn-menu-kind', owner.conversationBadge.textContent));
   }
   const quota = owner.quotaLabel;
   if (quota?.isConnected) {
@@ -127,16 +150,17 @@ function addGroupedTools(owner) {
       entry.setAttribute('aria-haspopup', 'dialog');
       entry.setAttribute('data-cpn-quota-label', source);
       entry.setAttribute('data-cpn-quota-thread', thread);
-      splitMenu.append(entry);
-    } else splitMenu.append(element('div', 'cpn-menu-context', quota.textContent));
+      context.append(entry);
+    } else context.append(element('div', 'cpn-menu-kind', quota.textContent));
   }
-  for (const [control, label, icon] of [
-    [owner.openButton, '对话目录', 'list'],
-    [owner.widthButton, '全宽显示', 'expand'],
-    [owner.chooser?.firstElementChild, '选择对话', null],
+  if (context.children.length) splitMenu.append(context);
+  for (const [section, control, label, icon] of [
+    [read, owner.openButton, '对话目录', 'list'],
+    [read, owner.widthButton, '全宽显示', 'expand'],
+    [layout, owner.chooser?.firstElementChild, '选择对话', null],
   ]) {
     if (!control || control.hidden || control.parentElement?.hidden) continue;
-    const item = addMenuAction(label, () => control.click(), {
+    const item = addMenuAction(section, label, () => control.click(), {
       icon, checked: control.getAttribute('aria-pressed') ?? undefined,
     });
     if (control.hasAttribute('data-cpn-choose-conversation')) item.setAttribute('data-cpn-choose-conversation', '');
@@ -146,18 +170,22 @@ function addGroupedTools(owner) {
     move.setAttribute('role', 'menuitem');
     // Keep the drag handle mounted while it has pointer capture.
     move.addEventListener('pointerdown', () => { hoverMenu = false; });
-    splitMenu.append(move);
+    layout.append(move);
   }
-  if (!owner.closeButton.hidden) addMenuAction('关闭此窗格', closeCurrentPane);
 }
 
 function positionMenu() {
   if (splitMenu.hidden || !menuOwner) return;
   const anchor = rect(menuOwner);
-  const availableBelow = window.innerHeight - anchor.bottom - 12;
-  const availableAbove = anchor.top - 12;
+  const area = menuToolbar?.menuArea ?? { left: 0, top: 0, right: window.innerWidth };
+  const main = candidate('main');
+  const mainBottom = main ? rect(main).bottom : window.innerHeight;
+  const bottom = mainBottom > anchor.bottom ? Math.min(window.innerHeight, mainBottom) : window.innerHeight;
+  const availableBelow = bottom - anchor.bottom - 12;
+  const availableAbove = anchor.top - area.top - 12;
   const above = availableBelow < 210 && availableAbove > availableBelow;
-  pixels(splitMenu, 'left', Math.max(4, Math.min(anchor.right, window.innerWidth - 4) - splitMenu.offsetWidth));
+  pixels(splitMenu, 'max-width', Math.max(1, area.right - area.left - 16));
+  pixels(splitMenu, 'left', Math.max(area.left + 8, Math.min(anchor.right, area.right - 8) - splitMenu.offsetWidth));
   pixels(splitMenu, 'max-height', Math.max(0, above ? availableAbove : availableBelow));
   if (above) {
     splitMenu.style.removeProperty('top');
@@ -168,7 +196,7 @@ function positionMenu() {
   }
 }
 
-function showMenu(buttonNode, grouped, hover = false) {
+function showMenu(buttonNode, owner, grouped = false, hover = false) {
   if (menuOwner === buttonNode) {
     if (!hover && hoverMenu) {
       clearTimeout(hoverClose);
@@ -180,6 +208,7 @@ function showMenu(buttonNode, grouped, hover = false) {
   }
   closeMenu();
   menuOwner = buttonNode;
+  menuToolbar = owner;
   hoverMenu = hover;
   menuOwner.setAttribute('aria-expanded', 'true');
   splitMenu.setAttribute('aria-label', grouped ? '窗格工具' : '分屏方向');
@@ -192,57 +221,43 @@ function showMenu(buttonNode, grouped, hover = false) {
     choices.push([null, current ? '收起分屏' : '恢复分屏', 'single']);
   }
   splitMenu.replaceChildren();
-  if (grouped) addGroupedTools(grouped);
+  splitMenu.scrollTop = 0;
+  const layout = menuSection('布局');
+  const read = menuSection('阅读');
+  const settings = menuSection('设置');
   for (const [direction, label, icon] of choices) {
-    const item = button(label, () => {
-      closeMenu();
-      setSplit(direction);
-    }, icon, label, direction ? 'nav-direction' : 'nav-leave');
+    const item = addMenuAction(layout, label, () => setSplit(direction), { icon });
     item.setAttribute('role', direction && !workspace ? 'menuitemradio' : 'menuitem');
     if (direction && !workspace) item.setAttribute('aria-checked', String(direction === current));
-    splitMenu.append(item);
   }
+  if (grouped) addGroupedTools(owner, layout, read);
   if (hasSecondaryChat()) {
     if (workspace && current) {
-      const label = '移到独立窗口';
-      const detach = button(label, () => {
-        closeMenu();
-        detachCurrentPane();
-      }, 'single', label, 'nav-leave');
-      detach.setAttribute('role', 'menuitem');
-      splitMenu.append(detach);
+      addMenuAction(layout, '移到独立窗口', detachCurrentPane, { icon: 'single' });
     }
-    const label = '关闭另一栏并释放内存';
-    const item = button(label, () => {
-      closeMenu();
-      releaseSecondaryChat();
-    }, 'single', label, 'nav-leave');
-    item.setAttribute('role', 'menuitem');
-    splitMenu.append(item);
   }
   if (workspace) {
     const features = workspaceFeatures();
-    const addAction = addMenuAction;
     if (hasSecondaryChat()) {
-      addAction(features.solo ? '恢复原分屏' : '专注当前窗格', () => features.layoutAction('solo'));
+      addMenuAction(layout, features.solo ? '恢复原分屏' : '专注当前窗格', () => features.layoutAction('solo'));
     }
-    addAction('撤销布局操作', () => features.layoutAction('undo'));
+    addMenuAction(layout, '撤销布局操作', () => features.layoutAction('undo'));
     if (features.library) {
-      addAction('工作区', () => features.openLibrary('workspaces'));
-      if (features.restoring) addAction('暂停恢复剩余会话', () => features.layoutAction('pause-restore'));
+      addMenuAction(layout, '工作区', () => features.openLibrary('workspaces'));
+      if (features.restoring) addMenuAction(layout, '暂停恢复剩余会话', () => features.layoutAction('pause-restore'));
     }
     if (paneConversationType) {
-      addAction(reading.preferences.wrap ? '代码横向滚动' : '代码换行', () =>
+      addMenuAction(read, reading.preferences.wrap ? '代码横向滚动' : '代码换行', () =>
         reading.apply({ ...reading.preferences, wrap: !reading.preferences.wrap }));
-      addAction('展开当前内容', () => reading.expand());
-      addAction('查找正文', () => reading.find());
+      addMenuAction(read, '展开当前内容', () => reading.expand());
+      addMenuAction(read, '查找正文', () => reading.find(), { icon: 'search' });
       if (paneConversationType === 'codex') {
-        addAction(reading.preferences.reply ? '完整显示工具输出' : '回复优先', () =>
+        addMenuAction(read, reading.preferences.reply ? '完整显示工具输出' : '回复优先', () =>
           reading.apply({ ...reading.preferences, reply: !reading.preferences.reply }));
       }
       if (features.library) {
-        addAction('会话书签', () => features.openLibrary('bookmarks'));
-        addAction('为当前阅读位置加书签', () => {
+        addMenuAction(read, '会话书签', () => features.openLibrary('bookmarks'));
+        addMenuAction(read, '为当前阅读位置加书签', () => {
           const mark = reading.anchor();
           if (mark) features.bookmark(mark);
           else (directory ?? codexSplitBar)?.notice('当前没有已加载的阅读位置');
@@ -265,42 +280,45 @@ function showMenu(buttonNode, grouped, hover = false) {
       choices.append(item);
     }
     sizes.append(choices);
-    splitMenu.append(sizes);
+    settings.append(sizes);
   }
-  const manage = button('插件管理', () => {
-    closeMenu();
-    window.dispatchEvent(new Event('cpn-manage'));
-  }, null, '插件管理');
-  manage.setAttribute('role', 'menuitem');
-  splitMenu.append(manage);
+  if (grouped && !owner.closeButton.hidden) addMenuAction(layout, '关闭此窗格', closeCurrentPane).classList.add('nav-leave');
+  if (hasSecondaryChat()) addMenuAction(layout, '关闭另一栏并释放内存', releaseSecondaryChat).classList.add('nav-leave');
+  addMenuAction(settings, '插件管理', () => window.dispatchEvent(new Event('cpn-manage')));
+  for (const section of [layout, read, settings]) {
+    if (section.children.length > 1) splitMenu.append(section);
+  }
   if (!splitMenu.isConnected) document.body.append(splitMenu);
   splitMenu.hidden = false;
   positionMenu();
 }
 
-function splitToggle() {
-  const control = button('分屏', () => showMenu(control), 'split', '分屏');
+function splitToggle(owner) {
+  const control = button('分屏', event => activateMenu(event, control, owner), 'split', '分屏');
   control.id = 'secondary-chat-split';
   control.setAttribute('aria-haspopup', 'menu');
+  control.setAttribute('aria-controls', splitMenu.id);
   control.setAttribute('aria-expanded', 'false');
   control.append(symbol('down'));
   return control;
+}
+
+function activateMenu(event, control, owner, grouped = false) {
+  showMenu(control, owner, grouped);
+  if (event.detail === 0 && menuOwner === control) splitMenu.querySelector('button:not(:disabled)')?.focus();
 }
 
 function closeHoveredMenu(event) {
   clearTimeout(hoverOpen);
   if (!hoverMenu || menuOwner?.contains(event.relatedTarget) || splitMenu.contains(event.relatedTarget)) return;
   clearTimeout(hoverClose);
-  hoverClose = setTimeout(closeMenu, 210);
+  hoverClose = setTimeout(closeMenu, 220);
 }
 
 function buildGroupedTools(owner) {
   const bar = element('div', 'local-chat-ui cpn-grouped-tools');
   bar.hidden = true;
-  const trigger = button('窗格工具', event => {
-    showMenu(trigger, owner);
-    if (event.detail === 0 && menuOwner === trigger) splitMenu.querySelector('button')?.focus();
-  }, 'more');
+  const trigger = button('窗格工具', event => activateMenu(event, trigger, owner, true), 'more');
   trigger.removeAttribute('title');
   trigger.setAttribute('aria-haspopup', 'menu');
   trigger.setAttribute('aria-controls', splitMenu.id);
@@ -308,7 +326,7 @@ function buildGroupedTools(owner) {
   trigger.addEventListener('pointerenter', event => {
     clearTimeout(hoverClose);
     if (event.pointerType === 'touch' || menuOwner === trigger) return;
-    hoverOpen = setTimeout(() => { if (trigger.isConnected && !bar.hidden) showMenu(trigger, owner, true); }, 180);
+    hoverOpen = setTimeout(() => { if (trigger.isConnected && !bar.hidden) showMenu(trigger, owner, true, true); }, 180);
   });
   trigger.addEventListener('pointerleave', closeHoveredMenu);
   bar.append(trigger);
@@ -319,11 +337,12 @@ function buildGroupedTools(owner) {
 splitMenu.addEventListener('pointerenter', () => clearTimeout(hoverClose));
 splitMenu.addEventListener('pointerleave', closeHoveredMenu);
 splitMenu.addEventListener('keydown', event => {
-  if (event.defaultPrevented || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
-  const items = Array.from(splitMenu.querySelectorAll('button'));
+  if (event.defaultPrevented || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  const items = Array.from(splitMenu.querySelectorAll('button:not(:disabled)'));
   if (!items.length) return;
   const index = items.indexOf(document.activeElement);
-  const next = index < 0 ? 0 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+    index < 0 ? 0 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
   event.preventDefault();
   items[next].focus();
 });
@@ -541,6 +560,10 @@ function updateConversationBadge(owner) {
 function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThread) {
   updateConversationBadge(owner);
   const usable = paneRight - headerRect.left;
+  const shellScale = boxZoom(headerEl, headerRect);
+  const logicalWidth = usable / shellScale;
+  owner.menuArea = { left: Math.max(0, headerRect.left), right: Math.min(window.innerWidth, paneRight),
+    top: Math.max(0, headerRect.top) };
   const nativeButtons = Array.from(headerEl.querySelectorAll('button'), node => ({ node, area: rect(node) }))
     .filter(({ node, area }) => !node.hasAttribute('data-cpn-quota-label') && area.width > 0 && area.height > 0);
   const quotaLabel = headerEl.querySelector('[data-cpn-quota-label]');
@@ -548,6 +571,11 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   const inset = isRight() ? hostTopInset() : 0;
   const titleCandidate = nativeButtons.find(({ node, area }) => area.left < headerRect.left + 110 &&
     area.width > 18 && (area.width > 68 || node === owner.titleArea || node.textContent?.trim()));
+  owner.titleText = titleCandidate?.node.textContent.trim() || '';
+  if (owner.titleText && (!titleCandidate.node.hasAttribute('title') || owner.titleTooltip === titleCandidate.node)) {
+    if (titleCandidate.node.title !== owner.titleText) titleCandidate.node.title = owner.titleText;
+    owner.titleTooltip = titleCandidate.node;
+  }
   const headerKey = [
     Math.round(headerRect.left), Math.round(headerRect.top), Math.round(headerRect.width), Math.round(headerRect.height),
     Math.round(paneRight), hasThread ? 1 : 0, isRight() ? 1 : 0, isSplit() ? 1 : 0, hasSecondaryChat() ? 1 : 0,
@@ -561,6 +589,7 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   ].join('|');
   if (owner._lastHeaderKey === headerKey && owner._lastHeader === headerEl &&
       owner._lastTitleButton === titleCandidate?.node && owner._lastQuotaLabel === quotaLabel) {
+    if (menuToolbar === owner) positionMenu();
     return { usable };
   }
   if (owner._lastHeader !== headerEl) owner._lastHeader?.removeAttribute('data-cpn-header-cramped');
@@ -587,7 +616,7 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   owner.chooser = activeChooser;
   owner.quotaLabel = quotaLabel;
   if (activeChooser && !activeChooser.hidden) {
-    activeChooser.toggleAttribute('data-compact', usable < 760);
+    activeChooser.toggleAttribute('data-compact', logicalWidth < 720);
     activeChooser.style.removeProperty('left');
     pixels(activeChooser, 'right', window.innerWidth - right);
     const chooserSize = rect(activeChooser);
@@ -598,12 +627,15 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   const tip = isSplit() ? '切换分屏方向或收起分屏' : '左右分屏或上下分屏';
   if (owner.splitButton.title !== tip) owner.splitButton.title = tip;
   pressed(owner.splitButton, isSplit());
-  owner.tools.toggleAttribute('data-small', usable < 650);
-  owner.tools.toggleAttribute('data-tiny', usable < 460);
-  const shellScale = boxZoom(headerEl, headerRect);
+  owner.tools.toggleAttribute('data-small', logicalWidth < (owner.tools.hasAttribute('data-small') ? 736 : 720));
+  owner.tools.toggleAttribute('data-tiny', logicalWidth < 460);
   const inlineWidth = hasVisibleTools ? rect(owner.tools).width : 0;
-  const grouped = hasVisibleTools && (usable / shellScale < 420 ||
-    (right - inlineWidth - headerRect.left) / shellScale < (quotaLabel ? 165 : 100));
+  const buffer = owner.groupedTools.hidden ? 0 : 16;
+  const quotaWidth = quotaLabel ? rect(quotaLabel).width / shellScale : 0;
+  if (quotaWidth > 0) owner.quotaWidth = quotaWidth;
+  const minCaption = quotaLabel ? Math.max(165, (owner.quotaWidth ?? 100) + 54) : 100;
+  const grouped = hasVisibleTools && (logicalWidth < 420 + buffer ||
+    (right - inlineWidth - headerRect.left) / shellScale < minCaption + buffer);
   const trigger = owner.groupedTools.firstElementChild;
   if (grouped ? menuOwner === owner.splitButton : menuOwner === trigger) closeMenu();
   // Keep the original toolbar measurable across the breakpoint.
@@ -614,10 +646,12 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
   owner.groupedTools.hidden = !grouped;
   const shownTools = grouped ? owner.groupedTools : owner.tools;
   const toolsSize = hasVisibleTools ? rect(shownTools) : { width: 0, height: 0 };
-  const toolsLeft = Math.max(headerRect.left + 4, (grouped ? nativeRight : right) - toolsSize.width);
+  const belowHeader = grouped && nativeRight - toolsSize.width < headerRect.left + 4;
+  const toolsLeft = belowHeader ? Math.max(headerRect.left + 4, paneRight - toolsSize.width - 8) :
+    Math.max(headerRect.left + 4, (grouped ? nativeRight : right) - toolsSize.width);
   if (hasVisibleTools) {
     pixels(shownTools, 'left', toolsLeft);
-    pixels(shownTools, 'top', headerRect.top + (headerRect.height - toolsSize.height) / 2);
+    pixels(shownTools, 'top', belowHeader ? headerRect.bottom + 4 : headerRect.top + (headerRect.height - toolsSize.height) / 2);
   }
   headerEl.toggleAttribute('data-cpn-header-cramped', grouped);
   if (menuOwner === trigger || menuOwner === owner.splitButton) positionMenu();
@@ -640,7 +674,8 @@ function positionHeaderControls(owner, headerEl, headerRect, paneRight, hasThrea
     if (captionBounds.right > toolsLeft - 22 || captionTarget === owner.titleArea) {
       owner.titleArea = captionTarget;
       captionTarget.toggleAttribute('data-local-chat-caption', true);
-      pixels(captionTarget, '--local-chat-toolbar-space', Math.max(0, (toolsLeft - captionBounds.left - 12) / shellScale));
+      const titleRight = belowHeader ? nativeRight : toolsLeft;
+      pixels(captionTarget, '--local-chat-toolbar-space', Math.max(0, (titleRight - captionBounds.left - 12) / shellScale));
     }
   }
   return { usable, toolsWidth: toolsSize.width, right };
@@ -957,7 +992,7 @@ class Directory {
     this.tools.setAttribute('aria-label', 'Chat Pane Navigator 聊天布局');
     this.openButton = button('显示或收起目录', () => this.show(!this.panel || this.panel.hidden), 'list', '目录');
     this.widthButton = button('切换全宽与标准宽度', () => this.toggleWidth(), 'expand', '全宽');
-    this.splitButton = splitToggle();
+    this.splitButton = splitToggle(this);
     this.moveButton = paneMoveButton(button('移动窗格', () => {}, null, '⠿'));
     this.closeButton = button('关闭此窗格', closeCurrentPane, null, '×');
     this.closeButton.classList.add('cpn-pane-close');
@@ -1530,7 +1565,7 @@ class CodexSplitBar {
       this.position();
     }, 'expand', '全宽');
     this.widthButton.hidden = true;
-    this.splitButton = splitToggle();
+    this.splitButton = splitToggle(this);
     this.moveButton = paneMoveButton(button('移动窗格', () => {}, null, '⠿'));
     this.closeButton = button('关闭此窗格', closeCurrentPane, null, '×');
     this.closeButton.classList.add('cpn-pane-close');
@@ -1717,6 +1752,7 @@ const changes = new MutationObserver(records => {
   for (const record of records) {
     const target = record.target;
     if (target.closest?.('.local-chat-ui')) continue;
+    if (target.closest?.('[contenteditable]')) continue;
     if (directory?.content.contains(target) &&
         !['data-conversation-id', 'data-thread-id', 'data-cpn-route-kind'].includes(record.attributeName)) continue;
     if (!directory && routeConversationType(observedView) !== 'chatgpt' &&

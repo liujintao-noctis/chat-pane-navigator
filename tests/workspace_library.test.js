@@ -22,6 +22,7 @@ test('workspaces save only layout, native references and reading settings within
     panes: [{ key: pane, ref: { kind: 'chat', id, token: 'private token' }, reading: { wrap: true } }] });
   const [saved] = library.list(a);
   assert.equal(saved.name, '双屏测试');
+  assert.deepEqual(saved, { id: saved.id, name: '双屏测试', count: 1, thumbnail: true });
   assert.deepEqual(library.list(b), []);
   assert.throws(() => library.get(b, saved.id), /找不到/);
   assert.deepEqual(library.get(a, saved.id).panes, [

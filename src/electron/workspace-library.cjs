@@ -62,6 +62,20 @@ function bookmarkOf(value) {
   return mark;
 }
 
+function workspaceSummary(saved) {
+  const { id, name } = saved;
+  try {
+    const { tree, active, panes } = snapshotOf(saved);
+    const describe = node => typeof node === 'string' ? node === active : {
+      axis: node.axis, ratio: node.ratio, first: describe(node.first), second: describe(node.second),
+    };
+    return { id, name, count: panes.length, thumbnail: describe(tree) };
+  } catch {
+    // A damaged preset can still be renamed or removed from the list.
+    return { id, name };
+  }
+}
+
 function createLibrary(directory) {
   const file = path.join(directory, 'navigator-workspaces.json');
 
@@ -117,7 +131,7 @@ function createLibrary(directory) {
   }
 
   return {
-    list: key => access(key).workspaces.map(({ id, name }) => ({ id, name })),
+    list: key => access(key).workspaces.map(workspaceSummary),
     get(key, id) {
       const saved = access(key).workspaces.find(item => item.id === id);
       if (!saved) throw new Error('找不到该工作区');

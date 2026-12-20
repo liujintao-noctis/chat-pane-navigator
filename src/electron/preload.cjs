@@ -43,7 +43,8 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     const observer = new MutationObserver(records => {
       if (!frame) {
         if (records.some(record => record.type === 'attributes' ||
-            [...record.addedNodes, ...record.removedNodes].some(containsMarker))) {
+            (!record.target.closest?.('[contenteditable]') &&
+              [...record.addedNodes, ...record.removedNodes].some(containsMarker)))) {
           frame = window.requestAnimationFrame(publish);
         }
       }
@@ -155,8 +156,9 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
     surfaceResize = new ResizeObserver(scheduleMeasure);
     surfaceObserver = new MutationObserver(records => {
       if (records.some(record => {
-        if (record.target.closest?.('.local-chat-ui')) return false;
         if (record.target.closest?.(surfaceSelector)) return true;
+        if (record.target.closest?.('.local-chat-ui')) return false;
+        if (record.target.closest?.('[contenteditable]') && record.type === 'attributes') return false;
         if (record.type === 'attributes') return containsSurface(record.target);
         return Array.from(record.addedNodes).some(containsSurface) ||
           Array.from(record.removedNodes).some(containsSurface);

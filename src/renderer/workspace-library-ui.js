@@ -4,6 +4,22 @@ function node(tag, text) {
   return element;
 }
 
+function drawLayout(value) {
+  const tile = node('div');
+  if (typeof value === 'boolean') {
+    tile.className = 'cpn-layout-tile';
+    tile.toggleAttribute('data-active', value);
+  } else {
+    tile.className = 'cpn-layout-branch';
+    tile.dataset.axis = value.axis;
+    const ratio = Math.min(.9, Math.max(.1, value.ratio));
+    tile.style.setProperty('--cpn-first', ratio + 'fr');
+    tile.style.setProperty('--cpn-second', (1 - ratio) + 'fr');
+    tile.append(drawLayout(value.first), drawLayout(value.second));
+  }
+  return tile;
+}
+
 export function createLibraryUi(command, jumpToBookmark, notice) {
   let dialog;
   let list;
@@ -60,6 +76,7 @@ export function createLibraryUi(command, jumpToBookmark, notice) {
     prepareDialog(view, view === 'bookmarks' ? '会话书签' : '工作区');
     status.textContent = '正在读取';
     if (view === 'workspaces') {
+      editor.className = 'cpn-library-editor';
       const name = node('input');
       name.type = 'text';
       name.maxLength = 80;
@@ -82,6 +99,9 @@ export function createLibraryUi(command, jumpToBookmark, notice) {
     name.value = mark.name;
     const nameLabel = node('label');
     nameLabel.append(node('span', '书签标题'), name);
+    const location = node('p', typeof mark.scrollTop === 'number' ?
+      '返回书签时，会定位到当前阅读位置。' : '返回书签时，会定位到已记录的消息。');
+    location.className = 'cpn-bookmark-location';
     const note = node('textarea');
     note.maxLength = 600;
     note.rows = 4;
@@ -95,7 +115,7 @@ export function createLibraryUi(command, jumpToBookmark, notice) {
     save.type = 'submit';
     save.className = 'cpn-bookmark-primary';
     actions.append(button('取消', () => editing ? show('bookmarks') : close()), save);
-    form.append(nameLabel, noteLabel, status, actions);
+    form.append(nameLabel, location, noteLabel, status, actions);
     // Keep a single live region for both the editor and the list.
     editor.append(form);
     form.addEventListener('submit', event => {
@@ -158,11 +178,25 @@ export function createLibraryUi(command, jumpToBookmark, notice) {
           button('移除', () => request('remove-bookmark', { mark: entry })), locate);
         row.append(caption, actions);
       } else {
-        row.append(node('span', entry.name));
-        row.append(button('在新窗口恢复', () => {
+        const caption = node('div');
+        caption.className = 'cpn-bookmark-caption';
+        caption.append(node('h3', entry.name));
+        if (entry.count) caption.append(node('p', entry.count + ' 个窗格'));
+        if (entry.thumbnail !== undefined) {
+          const thumbnail = node('div');
+          thumbnail.className = 'cpn-layout-thumbnail';
+          thumbnail.setAttribute('aria-hidden', 'true');
+          thumbnail.append(drawLayout(entry.thumbnail));
+          row.append(thumbnail);
+        }
+        const actions = node('div');
+        actions.className = 'cpn-bookmark-actions';
+        const restore = button('在新窗口恢复', () => {
           close();
           request('restore', { id: entry.id });
-        }), button('改名', () => {
+        });
+        restore.className = 'cpn-bookmark-primary';
+        actions.append(restore, button('改名', () => {
           const input = node('input');
           input.value = entry.name;
           input.maxLength = 80;
@@ -176,6 +210,7 @@ export function createLibraryUi(command, jumpToBookmark, notice) {
             button('移除', () => request('remove', { id: entry.id })),
             button('取消', () => request('list')));
         }));
+        row.append(caption, actions);
       }
       list.append(row);
     }

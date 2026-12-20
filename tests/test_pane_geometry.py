@@ -56,6 +56,17 @@ class PaneGeometryTests(unittest.TestCase):
         self.assertEqual([.7, .8, 0, 1, 1, 0, 0], frames.feed(
             b'0.4,0,0,1,0,0]\n{broken\n\xff\n[0.7,0.8,0,1,1,0,0]\n[false]\n'))
 
+    def test_placement_ticket_does_not_change_geometry_and_rejects_invalid_tickets(self):
+        shape = b'[0.5,1,0,0,1,0.5,0,null,[false,[]],[100]'
+        ordinary = decode(shape + b']')
+        ticketed = decode(shape + b',42]')
+        self.assertEqual(42, ticketed[10])
+        self.assertEqual(ordinary, ticketed[:10])
+        self.assertEqual(bounds((1000, 800), ordinary), bounds((1000, 800), ticketed))
+        for invalid in (b'null', b'true', b'-1', b'9007199254740992'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode(shape + b',' + invalid + b']')
+
     def test_oversized_frame_discards_its_tail_and_recovers_at_newline(self):
         frames = GeometryFrames()
         self.assertIsNone(frames.feed(b' ' * MAX_FRAME_BYTES))
