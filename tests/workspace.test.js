@@ -188,6 +188,29 @@ test('restoring into a new host opens only the selected conversation until anoth
   controller.forget(reopened);
 });
 
+test('closing a restored pane while its account lookup is pending cancels navigation', async () => {
+  const ref = { kind: 'chat', id: '114ebe69-5738-4df1-bae9-782e865f0d47' };
+  const snapshot = { tree: 'saved', active: 'saved', panes: [{ key: 'saved', ref }], font: 100 };
+  const { promise, resolve } = Promise.withResolvers();
+  const navigations = [];
+  let checks = 0;
+  const { controller, state, openRequests } = fixture({ library: {
+    scope: async () => ++checks === 2 ? promise : 'account-a',
+    store: { get: () => snapshot },
+    newId: () => assert.fail('A single saved pane does not require a placeholder'),
+    async navigate(pane) { navigations.push(pane); },
+  } });
+  const original = state('original');
+  controller.command(original, 'library', { action: 'restore', id: 'preset' });
+  await new Promise(resolve => setImmediate(resolve));
+  const restored = state('restored', openRequests.shift());
+  assert.equal(checks, 2);
+  controller.forget(restored);
+  resolve('account-a');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(navigations.length, 0);
+});
+
 test('the renderer gets an acknowledgement for the current conversation reference', () => {
   const { controller, state } = fixture({ library: { referenceOf: ref => ref, scope: async () => 'account-a' } });
   const window = state('host');
@@ -569,6 +592,25 @@ test('a stopped X11 tracker still allows a renderer release to finish the drag',
   await new Promise(resolve => setImmediate(resolve));
   assert.notEqual(child.workspace.group, host.workspace.group);
   assert.ok(child.win.getBounds().x >= 1400);
+});
+
+test('a stopped X11 tracker without a renderer release clears the gesture', async () => {
+  const { controller, state, measure, split, cursor, sample, endPointer } = fixture({ globalPointer: true });
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  cursor(760, 70);
+  controller.command(child, 'drag', 'move');
+  endPointer();
+  await new Promise(resolve => setTimeout(resolve, 380));
+  assert.deepEqual(child.messages.at(-1), ['cpn-workspace', 'drag-finished', undefined]);
+  assert.equal(child.workspace.group, host.workspace.group);
+
+  controller.command(child, 'drag', 'move');
+  cursor(1650, 300);
+  sample(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.notEqual(child.workspace.group, host.workspace.group);
 });
 
 test('detached windows can change their font independently and adopt the destination font when merged', async () => {

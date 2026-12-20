@@ -230,7 +230,8 @@ async function readThread(client, id) {
 }
 
 async function openWorkspaceReference(wc, ref, mayNavigate) {
-  const context = contexts.get(currentRegistry);
+  const registry = currentRegistry;
+  const context = contexts.get(registry);
   if (!context || !uuid.test(ref?.id ?? '') || !['chat', 'codex'].includes(ref.kind)) {
     throw new Error('当前客户端无法恢复该会话');
   }
@@ -247,7 +248,10 @@ async function openWorkspaceReference(wc, ref, mayNavigate) {
     }
     if (thread.status?.type === 'active') throw new Error('该会话正在运行，请在原窗口继续');
   }
-  if (!await mayNavigate()) throw new Error('账号或窗格已经变化，请重新选择');
+  if (!await mayNavigate() || registry !== currentRegistry ||
+      registry.cpnAccountMenuOpen || registry.cpnAccountSwitcher?.isBusy()) {
+    throw new Error('账号或窗格已经变化，请重新选择');
+  }
   context.navigate(wc, ref.id, host, ref.kind);
 }
 

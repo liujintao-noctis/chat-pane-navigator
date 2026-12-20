@@ -52,6 +52,21 @@ test('quota label reads only display fields from the selected, already connected
   assert.deepEqual(requests, hosts.map(([host]) => [host, 'account/read', { refreshToken: false }]));
 });
 
+test('a waiting workspace reference never navigates on a replaced account registry', async () => {
+  const module = { exports: {} };
+  runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
+    module, require: createRequire(import.meta.url), process: { env: {} },
+  });
+  const source = module.exports;
+  const { promise, resolve } = Promise.withResolvers();
+  const old = { navigate() { assert.fail('The previous account registry cannot navigate'); } };
+  source.bindQuotaHost({}, old);
+  const pending = source.openWorkspaceReference({}, { kind: 'chat', id: '01234567-89ab-cdef-0123-456789abcdef' }, () => promise);
+  source.bindQuotaHost({}, { navigate() { assert.fail('A new account must open its own workspace'); } });
+  resolve(true);
+  await assert.rejects(pending, /账号或窗格已经变化/);
+});
+
 test('a saved per-thread source rejects a stale desktop submission', t => {
   const directory = mkdtempSync(path.join(tmpdir(), 'cpn-source-'));
   const previous = { root:process.env.CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT, home:process.env.CODEX_HOME };

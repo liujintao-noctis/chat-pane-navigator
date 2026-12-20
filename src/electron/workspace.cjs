@@ -4,6 +4,7 @@ const edges = new Set(['left', 'right', 'top', 'bottom']);
 const frameEdges = /^(top|bottom)?(?:left|right)?$/;
 const resizeBorder = 7;
 const maxPanes = 8;
+const dragReleaseGraceMs = 300;
 const fontSizes = new Set([85, 100, 115, 130, 150]);
 const dockLabels = { left: '合并到左侧', right: '合并到右侧', top: '合并到上方', bottom: '合并到下方', center: '交换窗格' };
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -344,12 +345,16 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     }
     slot.status = 'loading';
     publish(group);
-    const valid = async () => connected(member) && member.group === group && member.slot === slot &&
-      await library.scope() === group.owner && !otherView(member, ref);
+    const stillOwnsSlot = () => connected(member) && member.group === group && member.slot === slot;
+    const valid = async () => {
+      if (!stillOwnsSlot()) return false;
+      const scope = await library.scope();
+      return stillOwnsSlot() && scope != null && scope === group.owner && !otherView(member, ref);
+    };
     try {
       if (!await valid()) throw new Error('桌面账号或窗格状态已变化');
       await library.navigate(member.state, ref, valid);
-      if (member.slot === slot) {
+      if (stillOwnsSlot()) {
         slot.timer = setTimeout(() => {
           if (member.slot !== slot || !connected(member)) return;
           slot.status = '会话暂未就绪，可重试';
@@ -630,6 +635,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     if (!drag) return;
     const current = drag;
     drag = null;
+    clearTimeout(current.releaseDeadline);
     if (!keepPreview) {
       current.tracker?.stop();
       preview(null);
@@ -746,17 +752,31 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         capture.tracker = null;
         capture.physical = null;
         if (capture.rendererReleased) updateDrag(true);
+        else waitForRendererRelease(capture);
       }
     });
     if (!capture.native && (capture.resize || !capture.origin)) updateDrag();
   }
 
+  function waitForRendererRelease(gesture) {
+    clearTimeout(gesture.releaseDeadline);
+    // A live renderer can still finish an in-window gesture. If its pointer
+    // was released outside the window, retire the gesture after inactivity.
+    gesture.releaseDeadline = setTimeout(() => {
+      if (drag === gesture) stopDrag();
+    }, dragReleaseGraceMs);
+    gesture.releaseDeadline.unref();
+  }
+
   function updateFromRenderer(value) {
     const released = value === 'end';
-    if (!drag.tracker) updateDrag(released);
-    // The native tracker observes the actual release position even when the
-    // renderer reports pointer-up first or Electron still has a stale cursor.
-    else if (released) drag.rendererReleased = true;
+    if (!drag.tracker) {
+      if (!released && drag.releaseDeadline) waitForRendererRelease(drag);
+      updateDrag(released);
+    } else if (released) {
+      // Native tracking sees the release position even if Electron still has a stale cursor.
+      drag.rendererReleased = true;
+    }
   }
 
   function clearDividerHover() {
