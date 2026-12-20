@@ -605,6 +605,7 @@ test('a narrow conversation column groups its toolbar and the live quota action'
   chat.update();
   const menu = chat.document.getElementById('secondary-split-menu');
   assert.equal(menu.hidden, false);
+  assert.equal(menu.querySelector('[data-cpn-conversation-type]').getAttribute('data-cpn-conversation-type'), 'codex');
   const quota = () => menu.querySelector('button[data-cpn-quota-label]');
   assert.equal(quota().textContent, '独立账号额度');
   assert.equal(quota().getAttribute('data-cpn-quota-thread'), 'active');

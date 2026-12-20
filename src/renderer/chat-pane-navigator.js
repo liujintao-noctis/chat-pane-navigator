@@ -138,7 +138,9 @@ function addGroupedTools(owner, layout, read) {
     context.append(title);
   }
   if (owner.conversationBadge) {
-    context.append(element('div', 'cpn-menu-kind', owner.conversationBadge.textContent));
+    const kind = element('div', 'cpn-menu-kind', owner.conversationBadge.textContent);
+    kind.setAttribute('data-cpn-conversation-type', owner.conversationBadge.getAttribute('data-cpn-conversation-type'));
+    context.append(kind);
   }
   const quota = owner.quotaLabel;
   if (quota?.isConnected) {
@@ -151,7 +153,11 @@ function addGroupedTools(owner, layout, read) {
       entry.setAttribute('data-cpn-quota-label', source);
       entry.setAttribute('data-cpn-quota-thread', thread);
       context.append(entry);
-    } else context.append(element('div', 'cpn-menu-kind', quota.textContent));
+    } else {
+      const label = element('div', 'cpn-menu-kind', quota.textContent);
+      label.setAttribute('data-cpn-quota-label', source);
+      context.append(label);
+    }
   }
   if (context.children.length) splitMenu.append(context);
   for (const [section, control, label, icon] of [
