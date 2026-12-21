@@ -63,7 +63,7 @@ function fixture({ globalPointer = false, watchPointer, screenToDipPoint, getAll
     library, fitBounds,
     available: state => !state.win.isDestroyed(),
     preview: value => previews.push(value),
-    activatePane(host, child) { activations.push([host, child]); },
+    activatePane(...args) { activations.push(args); },
     watchPointer: watchPointer ?? (globalPointer ? (sample, end) => {
       pointerSample = sample;
       endPointer = end;
@@ -209,6 +209,31 @@ test('closing a restored pane while its account lookup is pending cancels naviga
   resolve('account-a');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(navigations.length, 0);
+});
+
+test('locating a saved conversation reveals the embedded pane and activates its other workspace', async () => {
+  const ref = { kind: 'chat', id: '114ebe69-5738-4df1-bae9-782e865f0d47' };
+  const snapshot = { tree: 'saved', active: 'saved', panes: [{ key: 'saved', ref }], font: 100 };
+  const { controller, state, measure, split, openRequests, activations } = fixture({ library: {
+    scope: async () => 'account-a', store: { get: () => snapshot }, referenceOf: value => value,
+    navigate() { assert.fail('locating an existing conversation must not reopen it'); },
+  } });
+  const host = state('original');
+  measure(host);
+  const child = split(host, 'existing', 'right');
+  controller.command(child, 'reference', ref);
+  controller.command(host, 'fold');
+  assert.equal(host.workspace.group.folded, true);
+
+  const other = state('another-workspace');
+  controller.command(other, 'library', { action: 'restore', id: 'saved' });
+  await new Promise(resolve => setImmediate(resolve));
+  const restored = state('restored', openRequests.shift());
+  controller.command(restored, 'locate-existing');
+  assert.equal(host.workspace.group.folded, false);
+  assert.equal(host.workspace.group.active, child.workspace.id);
+  assert.equal(child.workspace.link.shape[3], 1);
+  assert.deepEqual(activations.at(-1), [host, child, true]);
 });
 
 test('the renderer gets an acknowledgement for the current conversation reference', () => {

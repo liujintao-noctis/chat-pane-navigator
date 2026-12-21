@@ -35,6 +35,9 @@ if [ -n "$root" ] || [ -n "$shared" ]; then
         /*) ;;
         *) invalid_profile ;;
     esac
+    case "$main_home" in
+        "$root"/*) invalid_profile ;;
+    esac
     if [ "${CODEX_HOME:-}" != "$root/codex" ] ||
        [ "${CODEX_ELECTRON_USER_DATA_PATH:-}" != "$root/desktop" ] ||
        [ "${CODEX_APP_SERVER_FORCE_CLI:-}" != 1 ] ||
@@ -68,7 +71,6 @@ if [ -n "${DISPLAY:-}" ] &&
             export CHAT_PANE_NAVIGATOR_SOURCE="$cache/runtime"
             export CHAT_PANE_NAVIGATOR_VERSION=$(/usr/bin/python3 -EsB -c \
                 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$layout_dir/../package.json")
-            set -- -- /usr/bin/chatgpt "$@"
             if [ -n "$shared" ]; then
                 if [ "$shared" != "$main_home" ] ||
                    [ -z "${CHAT_PANE_NAVIGATOR_CLI_PROJECT:-}" ] ||
@@ -76,20 +78,25 @@ if [ -n "${DISPLAY:-}" ] &&
                     echo 'Chat Pane Navigator: 共用会话目录或独立账号配置有误。' >&2
                     exit 1
                 fi
-                set -- --setenv CODEX_SQLITE_HOME "$shared" "$@"
-                for folder in sessions archived_sessions thread-writer-locks; do
-                    if [ -d "$shared/$folder" ]; then
-                        if [ -L "$CODEX_HOME/$folder" ]; then
-                            echo 'Chat Pane Navigator: 独立账号的会话挂载点不能是符号链接。' >&2
-                            exit 1
-                        fi
-                        mkdir -p -- "$CODEX_HOME/$folder"
-                        set -- --bind "$shared/$folder" "$CODEX_HOME/$folder" "$@"
-                    fi
-                done
-                if [ -f "$shared/auth.json" ]; then
-                    set -- --ro-bind "$shared/auth.json" "$shared/auth.json" "$@"
+                if storage=$(/usr/bin/python3 -EsB "$layout_dir/shared_session_home.py" \
+                    "$shared" "$CODEX_HOME" "$root/desktop"); then
+                    data_projection=$shared/$storage
+                elif [ "$?" -eq 3 ]; then
+                    exec /usr/bin/chatgpt "$@"
+                else
+                    exit 1
                 fi
+                # The native store records absolute paths. Give the desktop
+                # backend the CLI's path while keeping the private login there
+                # through a namespace-local bind of the whole private home.
+                set -- -- /usr/bin/chatgpt "$@"
+                if [ -f "$shared/auth.json" ]; then
+                    set -- --ro-bind "$shared/auth.json" "$data_projection/auth.json" "$@"
+                fi
+                set -- --bind "$CODEX_HOME" "$shared" --bind "$shared" "$data_projection" \
+                    --setenv CODEX_HOME "$shared" --setenv CODEX_SQLITE_HOME "$data_projection" "$@"
+            else
+                set -- -- /usr/bin/chatgpt "$@"
             fi
             exec /usr/bin/bwrap --die-with-parent --sync-fd 9 --bind / / --dev-bind /dev /dev \
                 --ro-bind "$cache/webview.asar" /usr/lib/chatgpt/resources/webview.asar \

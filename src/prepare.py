@@ -25,6 +25,7 @@ ELECTRON_ENTRIES = (
     (MAIN_ENTRY, "electron/main.cjs"),
     (PRELOAD_ENTRY, "electron/preload.cjs"),
     (PLACEMENT_ENTRY, "electron/window-placement.cjs"),
+    ("shared-session-home.cjs", "electron/shared-session-home.cjs"),
     ("chat-pane-navigator-workspace.cjs", "electron/workspace.cjs"),
     ("chat-pane-navigator-pane-tree.cjs", "electron/pane-tree.cjs"),
     ("chat-pane-navigator-workspace-library.cjs", "electron/workspace-library.cjs"),
@@ -36,12 +37,15 @@ ACCOUNT_ENTRIES = (
 )
 HANDOFF_ENTRY = ("chat-pane-navigator-native-handoff.cjs", "electron/native-handoff.cjs")
 QUOTA_ENTRY = ("chat-pane-navigator-quota-source.cjs", "electron/quota-source.cjs")
+EDIT_ENTRIES = (("edit-access.cjs", "electron/edit-access.cjs"), ("edit-bridge.cjs", "electron/edit-bridge.cjs"))
 QUOTA_TRANSPORT = "app-server-host.js"
 QUOTA_TRANSPORT_DIGEST = "60679b2264959f276887339d7e41ebdc2f7df76d9573a44d726bec0246472ac0"
 HANDOFF_HOST_ASSET = ".vite/build/app-server-host-525-4e1bd219c5848b40.js"
 HANDOFF_HOST_DIGEST = "aaa34c12bb410dae44884ce863d138bdc2d188217f583444172650c833e2bbe9"
 HANDOFF_VIEW_ASSET = "318182.266fcaf111.js"
 HANDOFF_VIEW_DIGEST = "bcefb63edf4fff38f6b0140ba6ebe99b4e7f96a33f1db3e7608cee0a584ceac8"
+WRITER_CONFLICT_ASSET = "311004.c8bdac8456.js"
+WRITER_CONFLICT_DIGEST = "83e0cf5b417e76f51825897108ddbbb73f606b9d026d0fa0f90ac61287de4ad1"
 PANE_VIEW_PATCH = (
     (b'"data-app-shell-shared-local-frame":!0,"data-app-shell-active-page":f,',
      b'"data-cpn-route-kind":c?u.route.routeKind:void 0,"data-cpn-conversation-id":c?u.route.conversationId:void 0,'),
@@ -137,11 +141,23 @@ QUOTA_MAIN_PATCH = (
         b'transformOutgoingMessage:e=>{if("method"in e&&"account/rateLimitResetCredit/consume"===e.method',
         b'transformOutgoingMessage:r=>{if(!require("../../chat-pane-navigator-quota-source.cjs")'
         b'.matchesTurnSource(e,r))throw new tT.l("This conversation uses another Codex usage source.");'
+        b'if((e==="local"||e==="cpn-cli-quota")&&!require("../../edit-access.cjs")'
+        b'.editAccess.begin(e,e,"desktop",r))throw new tT.l("This conversation is being edited in CLI.");'
         b'if("method"in r&&"account/rateLimitResetCredit/consume"===r.method',
     ),
     (
         b'return d?.(e)??e},observeMcpMessage:',
         b'return d?.(r)??r},observeMcpMessage:',
+    ),
+    (
+        b'observeMcpMessage:"local"===e?(e,t)=>{let r=async()=>{',
+        b'observeMcpMessage:e==="local"||e==="cpn-cli-quota"?(message,t)=>{if(t==="cpn-edit"){'
+        b'require("../../edit-access.cjs").editAccess.observe(e,e,message);return}'
+        b'if(e!=="local")return;let r=async()=>{',
+    ),
+    (
+        b'this.nativeBrowserThreadAccess.observeSent(e,r):this.nativeBrowserThreadAccess.observeReceived(e,r,e=>u.readThread(e))}:void 0,worktreeArchiveQueue:',
+        b'this.nativeBrowserThreadAccess.observeSent(message,r):this.nativeBrowserThreadAccess.observeReceived(message,r,e=>u.readThread(e))}:void 0,worktreeArchiveQueue:',
     ),
     (
         b'getHostConfigForHostId(e){if("local"===e)return yV.a;',
@@ -153,7 +169,10 @@ QUOTA_MAIN_PATCH = (
     (
         b'createAppServerWindow(e,t){return new bE(e,',
         b'createAppServerWindow(e,t){let registry=this.appServerConnectionRegistry;'
-        b'require("../../chat-pane-navigator-native-handoff.cjs").bindConnection(registry);'
+        b'require("../../chat-pane-navigator-native-handoff.cjs").bindConnection(registry,async(hostId,threadId)=>{'
+        b'let client=this.hostAppServerManagers.getCurrent(hostId)?.resource?.control?.openClient();'
+        b'if(!client)return;try{await client.unsubscribeInactiveConversation(threadId)}'
+        b'finally{client[Symbol.dispose]?.()}});'
         b'require("../../chat-pane-navigator-quota-source.cjs").bindQuotaHost(registry,{ensureCli:async()=>{'
         b'let id="cpn-cli-quota",client=registry.getMaybeConnection(id);'
         b'if(client?.getConnectionState()==="connected"&&this.hostAppServerManagers.getCurrent(id))return client;'
@@ -200,7 +219,7 @@ RENDERER_FILES = (
     "workspace-library-ui.js", "conversation-reading.js",
     "directory-appearance.js", "scroll-intent.js",
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
-    "quota-usage.js", "quota-label.js",
+    "quota-usage.js", "quota-label.js", "edit-control.js",
     "slash-commands.js",
     "code-visibility.js", "portal-zoom.js", "reading-anchor.js", "carousel-edges.js",
 )
@@ -742,6 +761,20 @@ def mark_released_topics(data, project, status):
     return data.replace(old, replacement, 1)
 
 
+def retry_released_writer(data):
+    # Reuse the native Retry callback after the process holding the lock exits.
+    marker = b"[e,G,ew]),(0,m.useEffect)(()=>()=>{n?.onDispose(),eh.current=null"
+    replacement = (
+        b'[e,G,ew]),(0,m.useEffect)(()=>{if(G&&null!=e&&eu===e)'
+        b'return cpnWatchWriterRelease(e,Z??"local",()=>{if(eh.current!==e)eM()})},[e,G,eu,Z]),'
+        b'(0,m.useEffect)(()=>()=>{n?.onDispose(),eh.current=null'
+    )
+    if data.count(marker) != 1:
+        raise ArchiveError("当前客户端版本无法恢复已释放的会话编辑权。")
+    hook = b'import { watchWriterRelease as cpnWatchWriterRelease } from "../chat-pane-navigator/edit-control.js";\n'
+    return hook + data.replace(marker, replacement, 1)
+
+
 def quota_transport_patch(data):
     old = b'async connect(e){let t="local"===this.options.hostConfig.kind?'
     new = (
@@ -756,9 +789,36 @@ def quota_transport_patch(data):
         b'return this.options.hostConfig.id==="local"?'
         b'require("../../chat-pane-navigator-quota-source.cjs").guardLocal(connection,b.l):connection'
     )
-    if sha256(data).hexdigest() != QUOTA_TRANSPORT_DIGEST or data.count(old) != 1 or data.count(local) != 1:
+    # The native app-server worker has its own module instance. Use the same
+    # main-process callbacks it already uses to prepare and observe requests.
+    worker = (
+        (
+            b'c=new Set,d={...n,getRemoteConnectionMaxRetryAttempts:',
+            b'c=new Set,cpnEdits=require("../../edit-access.cjs").desktopWorkerEdits(n.hostConfig.id),'
+            b'd={...n,getRemoteConnectionMaxRetryAttempts:',
+        ),
+        (
+            b'prepareDesktopRequest:(e,t)=>{if(["thread/start","thread/resume"',
+            b'prepareDesktopRequest:(e,t)=>{if(cpnEdits?.handles(e.method)||["thread/start","thread/resume"',
+        ),
+        (
+            b'cP(h)||this.options.observeMcpMessage?.(h,"sent")',
+            b'this.options.observeMcpMessage?.(h,"sent")',
+        ),
+        (
+            b'observeMcpMessage:n.observeBrowserMessages?(e,t)=>{if("sent"===t',
+            b'observeMcpMessage:n.observeBrowserMessages?(e,t)=>{'
+            b'let cpnMessage=cpnEdits?.message(e,t);'
+            b'if(cpnMessage)this.#eC(i.observeBrowserMessage(cpnMessage,"cpn-edit"));'
+            b'if("sent"===t',
+        ),
+    )
+    changes = ((old, new), (local, guarded), *worker)
+    if sha256(data).hexdigest() != QUOTA_TRANSPORT_DIGEST or any(data.count(old) != 1 for old, _ in changes):
         raise ArchiveError("当前客户端版本无法连接主 CLI 的 Unix 套接字。")
-    return data.replace(old, new, 1).replace(local, guarded, 1)
+    for old, new in changes:
+        data = data.replace(old, new, 1)
+    return data
 
 
 def register_cli_quota_view(data):
@@ -800,6 +860,27 @@ def apply_quota_patch(data, changes, component):
     for old, new in changes:
         if data.count(old) != 1:
             raise ArchiveError(f"当前客户端无法适配 {component} 的额度来源。")
+        data = data.replace(old, new, 1)
+    return data
+
+
+def use_desktop_worktree_root(data):
+    changes = (
+        (
+            b'worktreeRoot:nC.K({agentAccess:"read-write",default:"",'
+            b'description:"Directory where Codex creates managed git worktrees",key:"git-worktree-root",',
+            b'worktreeRoot:nC.K({agentAccess:"read-write",'
+            b'default:require("../../shared-session-home.cjs").desktopWorktreeRoot(process.env),'
+            b'description:"Directory where Codex creates managed git worktrees",key:"git-worktree-root",',
+        ),
+        (
+            b'worktreesRoot:t.success?t.data:nR.worktreeRoot.default,',
+            b'worktreesRoot:t.success&&t.data.trim()?t.data:nR.worktreeRoot.default,',
+        ),
+    )
+    if any(data.count(old) != 1 for old, _ in changes):
+        raise ArchiveError("当前客户端无法为共用会话选择 Git 工作树路径。")
+    for old, new in changes:
         data = data.replace(old, new, 1)
     return data
 
@@ -1034,12 +1115,13 @@ def build(source, destination, archive, assets, account_patch=None):
         parent = tree
         for part in BOOTSTRAP.split("/"):
             parent = directory_files(parent).get(part)
-        read_entry(source, start, size, parent)
+        bootstrap = read_entry(source, start, size, parent)
         entries = (*ELECTRON_ENTRIES, *ACCOUNT_ENTRIES) if account_patch else ELECTRON_ENTRIES
         if shared_project:
-            entries = (*entries, HANDOFF_ENTRY, QUOTA_ENTRY)
+            entries = (*entries, HANDOFF_ENTRY, QUOTA_ENTRY, *EDIT_ENTRIES)
             vite, build_dir, name = HANDOFF_HOST_ASSET.split("/")
             modules = directory_files(directory_files(root[vite])[build_dir])
+            register(modules, Path(BOOTSTRAP).name, use_desktop_worktree_root(bootstrap))
             data = read_entry(source, start, size, modules.get(name))
             if sha256(data).hexdigest() != HANDOFF_HOST_DIGEST:
                 raise ArchiveError("桌面后端版本无法更新会话打开状态。")
@@ -1091,6 +1173,9 @@ def build(source, destination, archive, assets, account_patch=None):
             register(modules, HANDOFF_VIEW_ASSET, add_pane_view_markers(view))
 
         if shared_project:
+            writer_conflict = recognized_module(WRITER_CONFLICT_ASSET, WRITER_CONFLICT_DIGEST)
+            if writer_conflict:
+                register(modules, WRITER_CONFLICT_ASSET, retry_released_writer(writer_conflict))
             title_asset = "619901.a67f4a78c8.js"
             title = recognized_module(title_asset, "0e6c198f2ce088e190eec4b0ced9d8c13c013cb9739a993b7909a120d1e50618")
             register(modules, title_asset, label_quota_title(title))
@@ -1513,6 +1598,7 @@ def prepare(system_resources=SYSTEM_RESOURCES, cache_root=None, source_dir=SOURC
     if handoff_project:
         assets[HANDOFF_ENTRY[1]] = (source_dir / HANDOFF_ENTRY[1]).read_bytes()
         assets[QUOTA_ENTRY[1]] = (source_dir / QUOTA_ENTRY[1]).read_bytes()
+        assets.update({name: (source_dir / name).read_bytes() for _, name in EDIT_ENTRIES})
         project = Path(handoff_project).resolve(strict=True)
         if not project.is_dir():
             raise ArchiveError("共用会话工作区必须是目录。")

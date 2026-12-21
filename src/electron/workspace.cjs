@@ -1088,7 +1088,21 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       if (action === 'retry-slot') { openReference(member); return; }
       if (action === 'locate-existing') {
         const peer = otherView(member, member.slot?.ref);
-        if (peer) activatePane(peer.group.host.state, peer.state);
+        if (peer) {
+          const target = peer.group;
+          let revealed = false;
+          if (peer !== target.host && target.folded) {
+            target.folded = false;
+            revealed = true;
+          }
+          if (target.solo && target.solo !== peer.id) {
+            target.solo = peer.id;
+            revealed = true;
+          }
+          if (revealed && target.active === peer.id && !target.picker) publish(target);
+          focus(target, peer);
+          activatePane(target.host.state, peer.state, target !== group);
+        }
         else openReference(member);
         return;
       }
@@ -1155,11 +1169,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       publish(group);
     } else if (action === 'focus' && !group.nativeModals && !group.folded && (!group.solo || group.solo === member.id) &&
         !group.transition && connected(group.host)) {
-      activatePane(group.host.state, state);
       if (group.active === member.id && member.mode && leaves(group.tree).length > 1) {
         send(group.host, 'focus-sidebar', member.mode);
       }
       focus(group, member);
+      activatePane(group.host.state, state);
     } else if (action === 'pick' && member !== group.host && !group.folded) {
       group.picker = group.picker === member.id ? null : member.id;
       group.active = member.id;

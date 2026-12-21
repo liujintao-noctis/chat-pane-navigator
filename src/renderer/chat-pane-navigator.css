@@ -410,6 +410,12 @@ html[data-chat-paired] #secondary-chat-tools[data-codex-split] #secondary-chat-s
     overflow-anchor: none;
     position: relative;
 }
+#secondary-chat-directory :is(.nav-track, .nav-rows) { position: relative; }
+#secondary-chat-directory .nav-track[data-virtual] { overflow: clip; }
+#secondary-chat-directory .nav-track[data-virtual] > .nav-rows {
+    position: absolute;
+    inset-inline: 0;
+}
 #secondary-chat-directory .nav-row-slot { display: flow-root; }
 #secondary-chat-directory .nav-row {
     display: flex;
@@ -1324,4 +1330,25 @@ main .thread-scroll-container [data-wide-markdown-block] {
     position: static !important;
     margin-block: 3px;
     color: var(--nav-muted);
+}
+.cpn-edit-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--text-secondary, inherit);
+}
+
+.cpn-edit-control button {
+  flex: 0 0 auto;
+  border-radius: 6px;
+  padding: 2px 6px;
+  background: var(--token-bg-secondary, transparent);
+  color: var(--text-primary, inherit);
+}
+
+.cpn-edit-control button:disabled {
+  opacity: .55;
 }

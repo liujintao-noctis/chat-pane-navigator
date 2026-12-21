@@ -67,6 +67,14 @@ class PaneGeometryTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 decode(shape + b',' + invalid + b']')
 
+    def test_workspace_focus_request_can_be_sent_with_or_without_placement(self):
+        shape = b'[0.5,1,0,1,1,0.5,0,null,[false,[]],[100]'
+        self.assertEqual([None, 5], decode(shape + b',null,5]')[10:])
+        self.assertEqual([42, 5], decode(shape + b',42,5]')[10:])
+        for invalid in (b'null', b'true', b'0', b'9007199254740992'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode(shape + b',null,' + invalid + b']')
+
     def test_oversized_frame_discards_its_tail_and_recovers_at_newline(self):
         frames = GeometryFrames()
         self.assertIsNone(frames.feed(b' ' * MAX_FRAME_BYTES))

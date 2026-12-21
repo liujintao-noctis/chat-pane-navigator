@@ -34,6 +34,7 @@ class SplitViewTests(unittest.TestCase):
         self.view.withdrawn = False
         self.view.workspace = False
         self.view.x11 = None
+        self.view.focus_request = None
         self.view.reveal_on_close = True
         self.view.overlay = ((), False, ())
 
@@ -84,13 +85,15 @@ class SplitViewTests(unittest.TestCase):
         self.view.x11 = ops.x11
         self.view.shape = [.5, .5, .1, 1, 1, .5, .5]
         self.view.selected = self.view.layout = self.view.surface = self.view.restack_timer = None
-        self.view.peer_id = 30
+        self.view.host_id, self.view.peer_id = 20, 30
         self.view.read_stack = Mock()
         for window in (ops.clip, ops.inner, ops.outer):
             window.is_destroyed.return_value = False
         ops.host.is_active.return_value = True
         ops.host.get_client_window_geometry.return_value = (10, 20, 1601, 1203)
         ops.outer.get_scale_factor.return_value = 2
+        ops.x11.focused_window.return_value = 20
+        ops.pane.contains_window.side_effect = lambda ancestor, window: ancestor == window
         ops.x11.focus.side_effect = (False, True)
 
         self.view.place()
@@ -106,6 +109,42 @@ class SplitViewTests(unittest.TestCase):
         self.assertIs(self.view.selected, True)
         self.view.place()
         self.assertEqual(2, ops.x11.focus.call_count)
+
+    def test_reselecting_embedded_pane_repairs_native_focus_without_resetting_a_focused_ime(self):
+        ops = Mock()
+        view = self.view
+        view.workspace = True
+        view.host, view.pane, view.x11 = ops.host, ops.pane, ops.x11
+        view.host_id, view.peer_id = 20, 30
+        view.selected = True
+        view.shape = [.5, 1, .1, 1, 1, .5, 0, None, [False, []], [], None, 1]
+        view.read_stack = Mock()
+        ops.host.is_active.return_value = False
+        ops.pane.contains_window.side_effect = lambda ancestor, window: (
+            ancestor == window or (ancestor == 20 and window in (30, 31)) or (ancestor == 30 and window == 31))
+
+        ops.x11.focused_window.return_value = 20
+        view.focus(True)
+        ops.x11.focus.assert_called_once_with(30)
+        ops.x11.focus.reset_mock()
+
+        view.shape[11] = 2
+        ops.x11.focused_window.return_value = 31
+        view.focus(True)
+        ops.x11.focus.assert_not_called()
+        self.assertEqual(2, view.focus_request)
+
+        view.shape[11] = 3
+        # The window manager has not published the new active window yet.
+        ops.host.is_active.return_value = True
+        ops.x11.focused_window.return_value = 40
+        view.focus(True)
+        ops.x11.focus.assert_not_called()
+        self.assertEqual(3, view.focus_request)
+
+        ops.x11.focused_window.return_value = 20
+        view.focus(True)
+        ops.x11.focus.assert_not_called()
 
 
 class IsolatedX11Tests(unittest.TestCase):
@@ -180,6 +219,9 @@ def xvfb_case(role, *args):
         pane = x11.PaneWindows(display, clip.get_xid(), peer_id, root.get_xid(), (0, 0, 800, 600))
         assert pane.attach()
         assert parent_of(peer_id) == clip.get_xid()
+        assert pane.contains_window(host_id, peer_id)
+        assert pane.contains_window(clip.get_xid(), peer_id)
+        assert not pane.contains_window(peer_id, host_id)
         if args[2] == "crash":
             os._exit(0)
         view = split.SplitView.__new__(split.SplitView)

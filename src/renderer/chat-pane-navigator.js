@@ -8,6 +8,7 @@ import { directoryAppearance } from './directory-appearance.js';
 import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
 import { createReading } from './conversation-reading.js';
 import { enableQuotaLabel } from './quota-label.js';
+import { installEditControl } from './edit-control.js';
 const contentSelector = '[data-thread-user-message-navigation-content], [class*="transcriptContent-"]';
 const promptSelector = '.bg-user-message, [data-message-author-role="user"]';
 const headings = 'h1, h2, h3, h4, h5, h6';
@@ -1347,7 +1348,7 @@ class Directory {
     let go = row.querySelector('.nav-go');
     if (!go) {
       row.setAttribute('role', 'listitem');
-      go = button(entry.label, () => this.navigate(id), null, null, 'nav-go');
+      go = button(entry.label, () => this.navigate(row.parentElement?.dataset.rowId), null, null, 'nav-go');
       go.append(element('span', 'nav-text'));
       row.append(go);
     }
@@ -1367,8 +1368,10 @@ class Directory {
       const name = folded ? '展开下级' : '收起下级';
       if (!marker) {
         marker = button(name, () => {
-          if (this.folded.has(id)) this.folded.delete(id);
-          else this.folded.add(id);
+          const rowId = row.parentElement?.dataset.rowId;
+          if (!rowId) return;
+          if (this.folded.has(rowId)) this.folded.delete(rowId);
+          else this.folded.add(rowId);
           this.render();
         }, 'down', null, 'nav-disclosure');
         go.before(marker);
@@ -1853,6 +1856,7 @@ document.addEventListener('transitionend', event => {
 
 usePanes(scheduleInspection, message => (directory ?? codexSplitBar)?.notice(message));
 useWorkspace(createWorkspace());
+installEditControl();
 const hideQuotaTooltip = enableQuotaLabel(control => {
   if (splitMenu.contains(control)) closeMenu();
 });

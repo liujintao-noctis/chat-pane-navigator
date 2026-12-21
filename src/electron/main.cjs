@@ -16,6 +16,14 @@ const version = process.env.CHAT_PANE_NAVIGATOR_VERSION;
 const handoff = process.env.CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME
   ? require('./chat-pane-navigator-native-handoff.cjs') : null;
 const quota = handoff ? require('./chat-pane-navigator-quota-source.cjs') : null;
+const editor = handoff ? require('./edit-access.cjs').editAccess : null;
+if (quota) {
+  let editBridge;
+  app.whenReady().then(() => quota.openEditBridge()).then(bridge => { editBridge = bridge; }).catch(error => {
+    console.warn('Chat Pane Navigator: CLI 编辑接力入口不可用。', error.message);
+  });
+  app.once('will-quit', () => editBridge?.close());
+}
 const channel = 'chat-pane-navigator-geometry-v1';
 const pairChannel = 'chat-pane-navigator-pair-v1';
 const mainPage = 'app://-/index.html';
@@ -273,7 +281,8 @@ function wireWindows() {
     if (pair.workspace) {
       const clips = [...workspaceLinks].filter(link => link.host === pair.host && link.clip).map(link => link.clip);
       pair.worker.pending = [...pair.shape.slice(0, 7), null, overlay ?? [false, []], clips];
-      if (pair.placement) pair.worker.pending.push(pair.placement);
+      if (pair.focusRequest) pair.worker.pending.push(pair.placement ?? null, pair.focusRequest);
+      else if (pair.placement) pair.worker.pending.push(pair.placement);
     } else if (overlay) pair.worker.pending = [...pair.shape.slice(0, 7), pair.move?.token ?? null, overlay];
     else pair.worker.pending = pair.move ? [...pair.shape, pair.move.token] : pair.shape;
     writeShape(pair);
@@ -517,8 +526,36 @@ function wireWindows() {
     const controller = createWorkspaces({ screen, available, treeModel, watchPointer,
       darkTheme: () => nativeTheme?.shouldUseDarkColors ?? true,
       library, fitBounds: bounds => restoreBounds(bounds, screen.getDisplayMatching(bounds).workArea),
-      activatePane(host, pane) {
-        if (host.win.isMinimized() || !host.win.isVisible() || pane.wc.isDestroyed() || pane.wc.isFocused()) return;
+      activatePane(host, pane, raiseHost = false) {
+        if (host.win.isMinimized() || !host.win.isVisible() || pane.wc.isDestroyed()) return;
+        const link = [...workspaceLinks].find(link => link.host === host && link.child === pane && link.ready);
+        if (link) {
+          // Chromium can report WebContents focus while X11 still delivers IME keys to the host.
+          const requestFocus = () => {
+            if (!workspaceLinks.has(link) || !link.ready || !link.shape[3]) return;
+            link.focusRequest = (link.focusRequest ?? 0) + 1;
+            resizePair(link);
+          };
+          if (raiseHost && !host.win.isFocused()) {
+            if (!link.pendingFocus) {
+              const focused = () => {
+                clearTimeout(deadline);
+                link.pendingFocus = null;
+                requestFocus();
+              };
+              const deadline = setTimeout(() => {
+                link.pendingFocus = null;
+                if (!host.win.isDestroyed()) host.win.removeListener('focus', focused);
+              }, 1000);
+              deadline.unref();
+              link.pendingFocus = { focused, deadline };
+              host.win.once('focus', focused);
+            }
+            host.win.focus();
+          } else requestFocus();
+          return;
+        }
+        if (pane.wc.isFocused() && !raiseHost) return;
         if (!host.win.isFocused()) host.win.focus();
         if (!pane.wc.isDestroyed() && !pane.wc.isFocused()) pane.wc.focus();
       },
@@ -594,6 +631,36 @@ function wireWindows() {
       const windowId = win.id;
       const visibleQuotaTopic = (event, threadId, hostId) => fromNativePage(event) && isViewId(threadId) &&
         (hostId === 'local' || hostId === quota.CLI_HOST) && handoff.windowShowsTopic(windowId, threadId, hostId);
+      let editTopics = new Set();
+      const stopEditUpdates = editor.onChange(threadId => {
+        if (!wc.isDestroyed() && appPages.has(appPage(wc.getURL())) && editTopics.has(threadId)) {
+          wc.send('cpn-edit-state', threadId, editor.status(threadId));
+        }
+      });
+      wc.ipc.handle('cpn-read-edit-state', async (event, threadId, hostId) => {
+        if (!visibleQuotaTopic(event, threadId, hostId)) return null;
+        try {
+          await quota.refreshEditStatus(threadId, hostId);
+        } catch {}
+        return visibleQuotaTopic(event, threadId, hostId) ? editor.status(threadId) : null;
+      });
+      wc.ipc.handle('cpn-writer-released', async (event, threadId, hostId) => {
+        if (!visibleQuotaTopic(event, threadId, hostId) || !await handoff.writerReleased(threadId)) return false;
+        return !wc.isDestroyed() && visibleQuotaTopic(event, threadId, hostId);
+      });
+      wc.ipc.handle('cpn-edit-intent', (event, threadId, hostId, action) => {
+        if (!visibleQuotaTopic(event, threadId, hostId)) return false;
+        if (action === 'edit' || action === 'take') return editor.claim(threadId, 'desktop', action === 'take');
+        if (action === 'release') return editor.release(threadId);
+        return false;
+      });
+      const updateEditTopics = topics => {
+        const previous = editTopics;
+        editTopics = new Set(topics.map(id => id.replace(/^cpn-cli-quota:/, '')));
+        for (const id of previous) {
+          if (!editTopics.has(id) && handoff.countViews(id) === 0) editor.release(id);
+        }
+      };
       wc.ipc.handle('cpn-open-quota-menu', async (event, threadId, hostId, locale) => {
         if (!visibleQuotaTopic(event, threadId, hostId)) return;
         await quota.openQuotaMenu(win, { threadId, hostId, locale: typeof locale === 'string' ? locale : '' }, handoff);
@@ -620,6 +687,7 @@ function wireWindows() {
             !Array.isArray(topics) || topics.length > 12 || !topics.every(topic =>
               typeof topic === 'string' && isViewId(topic.replace(/^cpn-cli-quota:/, '')))) return;
         handoff.updateVisibleTopics(windowId, topics);
+        updateEditTopics(topics);
         const prefix = quota.CLI_HOST + ':';
         const cliTopics = topics.filter(topic => topic.startsWith(prefix)).map(topic => topic.slice(prefix.length));
         if (cliTopics.length) {
@@ -627,10 +695,14 @@ function wireWindows() {
             id => handoff.windowShowsTopic(windowId, id, quota.CLI_HOST)).catch(() => {});
         }
       });
-      const clearTopics = () => handoff.updateVisibleTopics(windowId, []);
+      const clearTopics = () => {
+        handoff.updateVisibleTopics(windowId, []);
+        updateEditTopics([]);
+      };
       wc.on('did-navigate', clearTopics);
       wc.on('render-process-gone', clearTopics);
       win.once('closed', clearTopics);
+      win.once('closed', stopEditUpdates);
     }
     if (!sessions.has(session)) {
       session.registerPreloadScript({

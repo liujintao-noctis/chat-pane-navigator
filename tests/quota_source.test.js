@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import quota from '../src/electron/quota-source.cjs';
 import { composerQuotaFromCli } from '../src/renderer/quota-usage.js';
+
+const requireFromQuotaSource = createRequire(new URL('../src/electron/quota-source.cjs', import.meta.url));
 
 test('CLI-backed turns and limit reads cannot change or export the CLI login', () => {
   for (const method of ['initialize', 'initialized', 'thread/resume', 'turn/start', 'account/rateLimits/read']) {
@@ -27,10 +30,94 @@ test('CLI-backed turns and limit reads cannot change or export the CLI login', (
   ]) assert.equal(quota.allowedRequest(request), false, String(request.method));
 });
 
+test('desktop CLI transport stages attachments without giving either client general filesystem writes', async t => {
+  const profile = mkdtempSync(path.join(tmpdir(), 'cpn-cli-attachments-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const home = path.join(profile, 'codex');
+  const main = path.join(profile, 'main');
+  const control = path.join(main, 'app-server-control');
+  const socket = path.join(control, 'app-server-control.sock');
+  mkdirSync(control, { recursive: true, mode: 0o700 });
+  const server = createServer();
+  await new Promise(resolve => server.listen(socket, resolve));
+  t.after(() => server.close());
+  chmodSync(socket, 0o600);
+  const module = { exports: {} };
+  runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
+    module, require: requireFromQuotaSource,
+    process: { getuid: process.getuid, env: {
+      CODEX_HOME: home, CODEX_SQLITE_HOME: main, CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT: profile,
+      CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME: main,
+    } },
+  });
+  const sent = [];
+  const connect = () => module.exports.connectCli({}, () => ({
+    connect: async () => ({ send(data, size) {
+      assert.equal(size, Buffer.byteLength(data));
+      const req = JSON.parse(data);
+      sent.push(req.method);
+      const dest = req.params?.path;
+      if (req.method === 'fs/createDirectory') mkdirSync(dest, { recursive: true });
+      if (req.method === 'fs/writeFile') writeFileSync(dest, req.params.dataBase64, { flag: 'wx' });
+      if (req.method === 'fs/remove') rmSync(dest, { recursive: true });
+    } }),
+  }), Error);
+  const cli = await connect();
+  const send = (method, params, transport = cli) => {
+    const data = JSON.stringify({ id: 1, method, params });
+    transport.send(data, Buffer.byteLength(data));
+  };
+  const root = path.join(main, 'attachments');
+  const dir = path.join(root, '01234567-89ab-4def-8123-456789abcdef');
+  const historic = path.join(root, '11234567-89ab-4def-8123-456789abcdef');
+  const write = { path: path.join(dir, '截图.png'), dataBase64: 'aW1hZ2U=' };
+  const remove = { path: dir, recursive: true, force: true };
+  const blocked = /must be performed in the main CLI/;
+  assert.throws(() => send('fs/writeFile', write), blocked);
+  assert.throws(() => send('fs/createDirectory', { path: main + '/sessions/01234567-89ab-4def-8123-456789abcdef' }), blocked);
+  send('fs/createDirectory', { path: dir, recursive: true });
+  assert.throws(() => send('fs/writeFile', { ...write, path: dir + '/../pasted-text-attachments.json' }), blocked);
+  assert.throws(() => send('fs/writeFile', { ...write, environmentId: 'elsewhere' }), blocked);
+  const linked = path.join(dir, 'linked');
+  symlinkSync(path.join(main, 'auth.json'), linked);
+  assert.throws(() => send('fs/writeFile', { ...write, path: linked }), blocked);
+  const otherConnection = await connect();
+  assert.throws(() => send('fs/writeFile', write, otherConnection), blocked);
+  send('fs/writeFile', write);
+  assert.equal(readFileSync(write.path, 'utf8'), write.dataBase64);
+  assert.throws(() => send('fs/writeFile', write), blocked);
+  mkdirSync(historic);
+  assert.throws(() => send('fs/createDirectory', { path: historic, recursive: true }), blocked);
+  assert.throws(() => send('fs/remove', { ...remove, path: historic }), blocked);
+  assert.throws(() => send('fs/remove', remove, otherConnection), blocked);
+  assert.throws(() => send('account/logout', {}), blocked);
+  assert.throws(() => send('config/value/write', {}), blocked);
+  send('fs/remove', remove);
+  const threadId = '018cc251-f400-7000-8000-000000000001'; // 2024-01-01 UTC
+  const visualizationRoot = path.join(main, 'visualizations');
+  const visualizationPath = path.join(visualizationRoot, '2024/01/01', threadId);
+  mkdirSync(visualizationRoot);
+  symlinkSync(root, path.join(visualizationRoot, '2024'));
+  assert.throws(() => send('fs/createDirectory', { path: visualizationPath }), blocked);
+  rmSync(path.join(visualizationRoot, '2024'));
+  assert.throws(() => send('fs/createDirectory', { path: visualizationPath.replace('/01/01/', '/01/02/') }), blocked);
+  send('fs/createDirectory', { path: visualizationPath, recursive: true });
+  send('fs/createDirectory', { path: visualizationPath, recursive: true });
+  assert.throws(() => send('fs/writeFile', { ...write, path: path.join(visualizationPath, 'file.png') }), blocked);
+  assert.throws(() => send('fs/remove', { ...remove, path: visualizationPath }), blocked);
+  send('turn/start', { threadId });
+  assert.deepEqual(sent, [
+    'fs/createDirectory', 'fs/writeFile', 'fs/remove', 'fs/createDirectory', 'fs/createDirectory', 'turn/start',
+  ]);
+  for (const method of ['fs/createDirectory', 'fs/writeFile', 'fs/remove']) {
+    assert.equal(module.exports.allowedRequest({ method, params: { path: dir } }), false);
+  }
+});
+
 test('quota label reads only display fields from the selected, already connected account', async () => {
   const module = { exports: {} };
   runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
-    module, require: createRequire(import.meta.url), process: { env: {} },
+    module, require: requireFromQuotaSource, process: { env: {} },
   });
   const source = module.exports;
   const hosts = [
@@ -55,7 +142,7 @@ test('quota label reads only display fields from the selected, already connected
 test('a waiting workspace reference never navigates on a replaced account registry', async () => {
   const module = { exports: {} };
   runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
-    module, require: createRequire(import.meta.url), process: { env: {} },
+    module, require: requireFromQuotaSource, process: { env: {} },
   });
   const source = module.exports;
   const { promise, resolve } = Promise.withResolvers();
@@ -84,13 +171,15 @@ test('a saved per-thread source rejects a stale desktop submission', t => {
     JSON.stringify([[threadId, 'cpn-cli-quota']]), { mode: 0o600 });
   const request = { method: 'turn/start', params: { threadId } };
   assert.equal(quota.matchesTurnSource('local', request), false);
+  assert.equal(quota.matchesTurnSource('local', { ...request, method: 'turn/addUserMessage' }), false);
   assert.equal(quota.matchesTurnSource('cpn-cli-quota', request), true);
   assert.equal(quota.matchesTurnSource('durable', request), false);
   assert.equal(quota.matchesTurnSource('local', { ...request, method: 'thread/fork' }), false);
   assert.equal(quota.matchesTurnSource('local', { ...request, method: 'thread/compact/start' }), false);
   assert.equal(quota.matchesTurnSource('local', { ...request, method: 'thread/goal/set' }), false);
-  assert.equal(quota.matchesTurnSource('local', { ...request, method: 'thread/archive' }), false);
   assert.equal(quota.matchesTurnSource('local', { ...request, method: 'thread/delete' }), false);
+  assert.equal(quota.matchesTurnSource('local', { ...request, method: 'thread/archive' }), true);
+  assert.equal(quota.matchesTurnSource('local', { ...request, method: 'thread/unarchive' }), true);
   assert.equal(quota.matchesTurnSource('local', { ...request, method: 'thread/name/set' }), false);
   assert.equal(quota.matchesTurnSource('local', { ...request, params: { threadId: 'other' } }), true);
   assert.equal(quota.matchesTurnSource('local', { ...request, method: 'thread/read' }), true);
@@ -136,7 +225,7 @@ test('an explicit switch back to desktop succeeds when the CLI daemon is disconn
   };
   const thirdParty = { isDestroyed: () => false,
     webContents: { getURL: () => 'https://example.invalid', send: () => assert.fail() } };
-  const native = createRequire(import.meta.url);
+  const native = requireFromQuotaSource;
   const module = { exports: {} };
   runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
     module,
@@ -187,15 +276,13 @@ test('rememberVisibleCliTopics continues after a single thread read failure', as
   const secondId = 'fedcba98-7654-3210-fedc-ba9876543210';
   const preferencesFile = path.join(directory, 'codex-quota-sources.json');
   const controlDir = path.join(directory, 'main', 'app-server-control');
-  const { chmodSync, mkdirSync } = await import('node:fs');
-  const net = await import('node:net');
   mkdirSync(controlDir, { recursive: true, mode: 0o700 });
   const sockPath = path.join(controlDir, 'app-server-control.sock');
-  const server = net.createServer();
+  const server = createServer();
   await new Promise(resolve => server.listen(sockPath, resolve));
   chmodSync(sockPath, 0o600);
   t.after(() => server.close());
-  const native = createRequire(import.meta.url);
+  const native = requireFromQuotaSource;
   const module = { exports: {} };
   runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
     module,

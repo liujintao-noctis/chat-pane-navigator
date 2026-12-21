@@ -4,17 +4,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createConnection } = require('node:net');
 const { setTimeout: delay } = require('node:timers/promises');
+const { sharedSessionHome } = require('./shared-session-home.cjs');
+const { editAccess } = require('./edit-access.cjs');
 
 const CLI_HOST = 'cpn-cli-quota';
 const contexts = new WeakMap();
 const adopting = new Set();
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const attachmentId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const sources = ['local', CLI_HOST];
 const rpcTimeout = { timeoutMs: 8000 };
 const sourceBoundMethods = new Set([
-  'turn/start', 'turn/steer', 'review/start',
+  'turn/start', 'turn/addUserMessage', 'turn/steer', 'review/start', 'thread/queue/start',
   'thread/resume', 'thread/fork', 'thread/compact/start', 'thread/goal/set', 'thread/goal/clear',
-  'thread/archive', 'thread/unarchive', 'thread/delete', 'thread/name/set', 'thread/section/move',
+  'thread/delete', 'thread/name/set', 'thread/section/move',
 ]);
 let currentRegistry;
 let savedSources;
@@ -23,7 +26,8 @@ let presentQuotaDialog;
 
 function preferenceFile() {
   const root = process.env.CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT;
-  if (!root || process.env.CODEX_HOME !== path.join(root, 'codex')) return null;
+  if (!root || (process.env.CODEX_HOME !== path.join(root, 'codex') &&
+      !sharedSessionHome(process.env))) return null;
   const info = fs.lstatSync(root);
   if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0 ||
       fs.realpathSync(root) !== root) return null;
@@ -93,7 +97,8 @@ function matchesTurnSource(hostId, request, readLatest = false) {
 function guardLocal(connection, NotSentError) {
   const send = connection.send.bind(connection);
   connection.send = (data, ...args) => {
-    if (!matchesTurnSource('local', JSON.parse(data), true)) {
+    const request = JSON.parse(data);
+    if (!matchesTurnSource('local', request, true)) {
       throw new NotSentError('This conversation uses the main CLI account.');
     }
     return send(data, ...args);
@@ -113,8 +118,9 @@ function publishPreferences() {
   }
 }
 
-function controlSocket(home = process.env.CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME) {
-  if (!home || home !== process.env.CODEX_SQLITE_HOME) return null;
+function controlSocket() {
+  const home = sharedSessionHome(process.env);
+  if (!home) return null;
   try {
     const directory = path.join(home, 'app-server-control');
     const link = path.join(directory, 'app-server-control.sock');
@@ -145,6 +151,90 @@ function allowedRequest(request) {
     /^(?:thread|turn|item|threadGoal|goal)\//.test(request.method);
 }
 
+function shortThreadLifetime(request) {
+  if (!['thread/start', 'thread/resume', 'thread/fork'].includes(request.method)) return request;
+  // Override the idle unload delay for this native conversation only.
+  return { ...request, params: { ...request.params,
+    config: { ...request.params?.config, thread_unload_delay_secs: 1 } } };
+}
+
+function visualizationDate(id) {
+  if (!uuid.test(id) || !/[89ab]/i.test(id[19])) return null;
+  let timestamp;
+  if (id[14] === '7') timestamp = Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+  else if (id[14] === '8' && /[048c]/i.test(id[12])) timestamp = 1000 * Number.parseInt(id.slice(0, 8), 16);
+  else return null;
+  const date = new Date(timestamp);
+  return [date.getUTCFullYear(), String(date.getUTCMonth() + 1).padStart(2, '0'),
+    String(date.getUTCDate()).padStart(2, '0')].join('/');
+}
+
+function cliFilesystemRequests(env) {
+  // The two app servers see different directories at the CLI home path.
+  // Inspect the main server's files through the shared mount.
+  const shared = sharedSessionHome(env);
+  if (!shared) return () => false;
+  const home = env.CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME;
+  const prefix = path.join(home, 'attachments') + path.sep;
+  const visualizationPrefix = path.join(home, 'visualizations') + path.sep;
+  const root = path.join(shared, 'attachments');
+  const staged = new Map();
+  const inspect = file => fs.lstatSync(file, { throwIfNoEntry: false });
+  const ownedDirectory = info => info?.isDirectory() && info.uid === process.getuid();
+  return request => {
+    const { method, params } = request;
+    if (!['fs/createDirectory', 'fs/writeFile', 'fs/remove'].includes(method)) return false;
+    const dest = params?.path;
+    if (typeof dest !== 'string' || /[\\\0]/.test(dest) ||
+        path.normalize(dest) !== dest || params.environmentId != null) return false;
+    if (method === 'fs/createDirectory' && dest.startsWith(visualizationPrefix)) {
+      // Codex prepares this conversation's visualization directory before
+      // submitting some turns. Only grant mkdir for the native dated path.
+      const relative = dest.slice(visualizationPrefix.length);
+      const parts = relative.split(path.sep);
+      const id = parts.at(-1);
+      if (parts.length !== 4 || relative !== `${visualizationDate(id)}/${id}`) return false;
+      try {
+        let directory = shared;
+        for (const part of ['visualizations', ...parts]) {
+          directory = path.join(directory, part);
+          const info = inspect(directory);
+          if (info && !ownedDirectory(info)) return false;
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (!dest.startsWith(prefix)) return false;
+    const [id, name, ...rest] = dest.slice(prefix.length).split(path.sep);
+    if (!attachmentId.test(id) || name === '' || rest.length) return false;
+    const dir = path.join(root, id);
+    try {
+      const parent = inspect(root);
+      if (parent && !ownedDirectory(parent)) return false;
+      const info = inspect(dir);
+      const now = Date.now();
+      if (method === 'fs/createDirectory') {
+        if (name !== undefined || info) return false;
+        // Only a recent staging directory from this connection can be cleaned up.
+        for (const [key, expires] of staged) if (expires <= now) staged.delete(key);
+        staged.set(id, now + 10 * 60 * 1000);
+        return true;
+      }
+      if (!ownedDirectory(info) || !(staged.get(id) > now)) return false;
+      if (method === 'fs/writeFile') {
+        return name !== undefined && typeof params.dataBase64 === 'string' && !inspect(path.join(dir, name));
+      }
+      if (name !== undefined || params.recursive !== true || params.force !== true) return false;
+      staged.delete(id);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
 async function connectCli(host, makeTransport, NotSentError) {
   const socket = controlSocket();
   if (!socket) throw new Error('The main CLI app server is not available.');
@@ -154,19 +244,18 @@ async function connectCli(host, makeTransport, NotSentError) {
     createConnection: () => createConnection(socket),
   }).connect();
   const send = connection.send.bind(connection);
+  const permitsFilesystemRequest = cliFilesystemRequests(process.env);
   connection.send = (data, ...args) => {
     const request = JSON.parse(data);
-    if (!allowedRequest(request)) {
+    if (!allowedRequest(request) && !permitsFilesystemRequest(request)) {
       throw new NotSentError('This operation must be performed in the main CLI.');
     }
     if (!matchesTurnSource(CLI_HOST, request, true)) {
       throw new NotSentError('This conversation uses the independent desktop account.');
     }
     if (request.method === 'thread/resume') {
-      // This applies only to the thread resumed by this connection.
-      data = JSON.stringify({ ...request, params: { ...request.params,
-        config: { ...request.params?.config, thread_unload_delay_secs: 1 } } });
-      return send(data, Buffer.byteLength(data), ...args.slice(1));
+      data = JSON.stringify(shortThreadLifetime(request));
+      args[0] = Buffer.byteLength(data);
     }
     return send(data, ...args);
   };
@@ -227,6 +316,21 @@ async function readThread(client, id) {
   const reply = await client.sendAppServerRequest(
     'thread/read', { threadId: id, includeTurns: false }, undefined, rpcTimeout);
   return reply?.thread;
+}
+
+async function refreshEditStatus(threadId, hostId) {
+  const client = currentRegistry?.getMaybeConnection(hostId);
+  if (client?.getConnectionState() !== 'connected') return;
+  await editAccess.refresh(hostId, threadId, async () => (await readThread(client, threadId))?.status);
+}
+
+async function openEditBridge() {
+  const root = process.env.CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT;
+  if (!root || !sharedSessionHome(process.env)) return null;
+  const { startEditBridge } = require('./edit-bridge.cjs');
+  return startEditBridge({ root, upstreamSocket: controlSocket, allowedRequest,
+    matchesSource: request => matchesTurnSource(CLI_HOST, request, true),
+    editAccess, adaptRequest: shortThreadLifetime });
 }
 
 async function openWorkspaceReference(wc, ref, mayNavigate) {
@@ -384,4 +488,5 @@ module.exports = {
   CLI_HOST, allowedRequest, bindQuotaHost, connectCli, controlSocket, guardLocal, matchesTurnSource,
   preferences, prepareVisibleCli, readCliUsage, rememberVisibleCliTopics, switchThread,
   openWorkspaceReference, openQuotaMenu, readQuotaAccount, bindQuotaDialog,
+  openEditBridge, refreshEditStatus, shortThreadLifetime,
 };
