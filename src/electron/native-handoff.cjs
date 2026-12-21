@@ -118,7 +118,7 @@ async function releaseInactiveTopic(key) {
     scheduleRelease(key, 2500);
     return;
   }
-  await unsubscribeInactive(host, id);
+  if (unsubscribeInactive) await unsubscribeInactive(host, id);
 }
 
 function updateVisibleTopics(windowId, topics) {

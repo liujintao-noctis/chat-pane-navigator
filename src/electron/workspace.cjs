@@ -1090,8 +1090,16 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         const peer = otherView(member, member.slot?.ref);
         if (peer) {
           const target = peer.group;
-          if (peer !== target.host) target.folded = false;
-          if (target.solo) target.solo = peer.id;
+          let revealed = false;
+          if (peer !== target.host && target.folded) {
+            target.folded = false;
+            revealed = true;
+          }
+          if (target.solo && target.solo !== peer.id) {
+            target.solo = peer.id;
+            revealed = true;
+          }
+          if (revealed && target.active === peer.id && !target.picker) publish(target);
           focus(target, peer);
           activatePane(target.host.state, peer.state, target !== group);
         }

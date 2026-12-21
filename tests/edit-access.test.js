@@ -170,7 +170,9 @@ test('the Unix CLI bridge enforces the desk lease before forwarding', async t =>
     peer.send(JSON.stringify({ id: request.id, result: request.method === 'turn/start' ? { turn } : {} }));
   }));
   const edit = access.createEditAccess();
+  let blockedLocalThread = null;
   const relay = await bridge.startEditBridge({ root, upstreamSocket: () => realSocket, allowedRequest: quota.allowedRequest,
+    matchesSource: message => !(blockedLocalThread && message.params?.threadId === blockedLocalThread && message.method === 'turn/start'),
     editAccess: edit, adaptRequest: quota.shortThreadLifetime });
   const terminal = new WS(`ws+unix://${relay.socketPath}:/app-server`);
   t.after(async () => {
@@ -204,4 +206,8 @@ test('the Unix CLI bridge enforces the desk lease before forwarding', async t =>
   sendSnapshot();
   assert.equal((await delayedRead).result.thread.status.type, 'active');
   assert.deepEqual(edit.status(threadId), { owner: null, mine: false, busy: false });
+
+  blockedLocalThread = threadId;
+  assert.match((await request(send(8))).error.message, /independent desktop account/);
+  assert.deepEqual(seen, ['thread/read', 'thread/resume', 'turn/start', 'thread/read']);
 });

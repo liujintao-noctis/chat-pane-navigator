@@ -34,7 +34,7 @@ async function clearStaleSocket(socketPath) {
   });
 }
 
-async function startEditBridge({ root, upstreamSocket, allowedRequest, editAccess, adaptRequest }) {
+async function startEditBridge({ root, upstreamSocket, allowedRequest, matchesSource = () => true, editAccess, adaptRequest }) {
   const info = fs.lstatSync(root);
   if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0 ||
       fs.realpathSync(root) !== root) throw new Error('A private desktop profile is required');
@@ -55,12 +55,21 @@ async function startEditBridge({ root, upstreamSocket, allowedRequest, editAcces
     const upstream = new WebSocket(`ws+unix://${target}:/`, { handshakeTimeout: 3000 });
     const queue = [];
     const reads = new Map();
-    const close = () => {
+    let closed = false;
+    const close = (abrupt = false) => {
+      if (closed) return;
+      closed = true;
       reads.clear();
       editAccess.disconnect(actor, actor);
-      client.close();
-      upstream.close();
+      if (abrupt) {
+        client.terminate();
+        upstream.terminate();
+      } else {
+        client.close();
+        upstream.close();
+      }
     };
+    const fail = () => close(true);
     const sendError = (message, text) => {
       if (message.id != null) client.send(JSON.stringify({ id: message.id, error: { code: -32000, message: text } }));
     };
@@ -69,6 +78,10 @@ async function startEditBridge({ root, upstreamSocket, allowedRequest, editAcces
       const message = JSON.parse(data);
       if (!message || Array.isArray(message) || typeof message !== 'object' || !allowedRequest(message)) {
         if (message && !Array.isArray(message)) sendError(message, 'This operation belongs to the main CLI.');
+        return;
+      }
+      if (!matchesSource(message)) {
+        sendError(message, 'This conversation uses the independent desktop account.');
         return;
       }
       if (!editAccess.begin(host, actor, actor, message)) {
@@ -88,7 +101,7 @@ async function startEditBridge({ root, upstreamSocket, allowedRequest, editAcces
       try {
         for (const data of queue.splice(0)) forward(data);
       } catch {
-        close();
+        fail();
       }
     });
     client.on('message', raw => {
@@ -96,9 +109,9 @@ async function startEditBridge({ root, upstreamSocket, allowedRequest, editAcces
         const data = raw.toString();
         if (upstream.readyState === WebSocket.OPEN) forward(data);
         else if (upstream.readyState === WebSocket.CONNECTING && queue.length < 8) queue.push(data);
-        else close();
+        else fail();
       } catch {
-        close();
+        fail();
       }
     });
     upstream.on('message', raw => {
@@ -112,13 +125,13 @@ async function startEditBridge({ root, upstreamSocket, allowedRequest, editAcces
         }
         if (client.readyState === WebSocket.OPEN) client.send(raw.toString());
       } catch {
-        close();
+        fail();
       }
     });
-    client.once('close', close);
-    upstream.once('close', close);
-    client.once('error', close);
-    upstream.once('error', close);
+    client.once('close', () => close());
+    upstream.once('close', () => close());
+    client.once('error', fail);
+    upstream.once('error', fail);
   });
 
   await new Promise((resolve, reject) => {

@@ -537,13 +537,20 @@ function wireWindows() {
             resizePair(link);
           };
           if (raiseHost && !host.win.isFocused()) {
-            const focused = () => {
-              clearTimeout(deadline);
-              requestFocus();
-            };
-            const deadline = setTimeout(() => host.win.removeListener('focus', focused), 1000);
-            deadline.unref();
-            host.win.once('focus', focused);
+            if (!link.pendingFocus) {
+              const focused = () => {
+                clearTimeout(deadline);
+                link.pendingFocus = null;
+                requestFocus();
+              };
+              const deadline = setTimeout(() => {
+                link.pendingFocus = null;
+                if (!host.win.isDestroyed()) host.win.removeListener('focus', focused);
+              }, 1000);
+              deadline.unref();
+              link.pendingFocus = { focused, deadline };
+              host.win.once('focus', focused);
+            }
             host.win.focus();
           } else requestFocus();
           return;

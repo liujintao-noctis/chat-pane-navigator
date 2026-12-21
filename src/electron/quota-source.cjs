@@ -328,8 +328,9 @@ async function openEditBridge() {
   const root = process.env.CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT;
   if (!root || !sharedSessionHome(process.env)) return null;
   const { startEditBridge } = require('./edit-bridge.cjs');
-  return startEditBridge({ root, upstreamSocket: controlSocket, allowedRequest, editAccess,
-    adaptRequest: shortThreadLifetime });
+  return startEditBridge({ root, upstreamSocket: controlSocket, allowedRequest,
+    matchesSource: request => matchesTurnSource(CLI_HOST, request, true),
+    editAccess, adaptRequest: shortThreadLifetime });
 }
 
 async function openWorkspaceReference(wc, ref, mayNavigate) {

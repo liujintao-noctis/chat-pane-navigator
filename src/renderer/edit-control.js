@@ -47,10 +47,11 @@ export function installEditControl(access = window.cpnEditAccess) {
 
   function view() {
     for (const pane of document.querySelectorAll(activeView)) {
+      if (pane.closest('[hidden], [inert], [data-app-shell-active-page="false"]')) continue;
       const badge = pane.querySelector('[data-cpn-quota-thread]');
       const id = pane.dataset.cpnActiveTopic ?? badge?.dataset.cpnQuotaThread;
       const host = pane.dataset.cpnQuotaHost ?? badge?.dataset.cpnQuotaLabel ?? 'local';
-      const editor = visibleEditor(pane) ?? visibleEditor(document);
+      const editor = visibleEditor(pane);
       if (id && editor && ['local', 'cpn-cli-quota'].includes(host)) return { id, host, editor };
     }
     return null;
