@@ -54,7 +54,9 @@ async function startEditBridge({ root, upstreamSocket, allowedRequest, editAcces
     const actor = `cli:${randomUUID()}`;
     const upstream = new WebSocket(`ws+unix://${target}:/`, { handshakeTimeout: 3000 });
     const queue = [];
+    const reads = new Map();
     const close = () => {
+      reads.clear();
       editAccess.disconnect(actor, actor);
       client.close();
       upstream.close();
@@ -74,6 +76,11 @@ async function startEditBridge({ root, upstreamSocket, allowedRequest, editAcces
         return;
       }
       const outgoing = adaptRequest(message);
+      if (message.id != null && ['thread/read', 'thread/resume'].includes(message.method) && reads.size < 1024) {
+        const threadId = message.params?.threadId;
+        const apply = editAccess.captureStatus(host, threadId);
+        reads.set(message.id, thread => { if (thread?.id === threadId) apply(thread?.status); });
+      }
       upstream.send(outgoing === message ? data : JSON.stringify(outgoing));
     }
 
@@ -96,7 +103,13 @@ async function startEditBridge({ root, upstreamSocket, allowedRequest, editAcces
     });
     upstream.on('message', raw => {
       try {
-        editAccess.observe(host, actor, JSON.parse(raw.toString()));
+        const message = JSON.parse(raw.toString());
+        editAccess.observe(host, actor, message);
+        if (!message.method && reads.has(message.id)) {
+          const apply = reads.get(message.id);
+          reads.delete(message.id);
+          apply(message.result?.thread);
+        }
         if (client.readyState === WebSocket.OPEN) client.send(raw.toString());
       } catch {
         close();

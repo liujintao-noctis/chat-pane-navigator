@@ -1089,8 +1089,11 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
       if (action === 'locate-existing') {
         const peer = otherView(member, member.slot?.ref);
         if (peer) {
-          if (!peer.group.folded && !peer.group.solo) focus(peer.group, peer);
-          activatePane(peer.group.host.state, peer.state);
+          const target = peer.group;
+          if (peer !== target.host) target.folded = false;
+          if (target.solo) target.solo = peer.id;
+          focus(target, peer);
+          activatePane(target.host.state, peer.state, target !== group);
         }
         else openReference(member);
         return;

@@ -65,6 +65,20 @@ test('disconnecting an editing relay allows drafts before its background turn fi
   assert.equal(edit.begin(host, host, access.DESKTOP, send(3)), true);
 });
 
+test('disconnect before the daemon acknowledges a turn retains the send guard', () => {
+  const edit = access.createEditAccess();
+  assert.equal(edit.begin(host, cli, cli, send(1)), true);
+  edit.disconnect(cli, cli);
+  assert.deepEqual(edit.status(threadId), { owner: 'background', mine: false, busy: true });
+  assert.equal(edit.begin(host, host, access.DESKTOP, send(2)), false);
+
+  edit.observe(host, host, event('turn/started', { turn }));
+  assert.deepEqual(edit.status(threadId), { owner: 'background', mine: false, busy: true });
+  edit.observe(host, host, event('turn/completed', { turn: { ...turn, status: 'completed' } }));
+  assert.deepEqual(edit.status(threadId), { owner: null, mine: false, busy: false });
+  assert.equal(edit.begin(host, host, access.DESKTOP, send(3)), true);
+});
+
 test('closing a CLI releases an idle claim and a late response cannot restore a completed turn', () => {
   const edit = access.createEditAccess();
   edit.claim(threadId, cli);
@@ -138,12 +152,18 @@ test('the Unix CLI bridge enforces the desk lease before forwarding', async t =>
   const root = mkdtempSync(path.join(tmpdir(), 'cpn-edit-'));
   const realSocket = path.join(root, 'app-server.sock');
   const seen = [];
+  const snapshot = Promise.withResolvers();
   const server = createServer();
   const upstream = new WS.Server({ server });
   await promisify(server.listen.bind(server))(realSocket);
   upstream.on('connection', peer => peer.on('message', raw => {
     const request = JSON.parse(raw);
     seen.push(request.method);
+    if (request.method === 'thread/read' && request.id === 7) {
+      snapshot.resolve(() => peer.send(JSON.stringify({ id: request.id,
+        result: { thread: { id: threadId, status: { type: 'active' } } } })));
+      return;
+    }
     if (request.method === 'thread/resume') {
       assert.deepEqual(request.params.config, { model: 'fixture', thread_unload_delay_secs: 1 });
     }
@@ -177,4 +197,11 @@ test('the Unix CLI bridge enforces the desk lease before forwarding', async t =>
   assert.ok((await request(send(4))).result);
   assert.equal(edit.begin('local', 'local', access.DESKTOP, send(5)), false);
   assert.deepEqual(seen, ['thread/read', 'thread/resume', 'turn/start']);
+
+  const delayedRead = request({ id: 7, method: 'thread/read', params: { threadId } });
+  const sendSnapshot = await snapshot.promise;
+  edit.observe(host, host, event('turn/completed', { turn: { ...turn, status: 'completed' } }));
+  sendSnapshot();
+  assert.equal((await delayedRead).result.thread.status.type, 'active');
+  assert.deepEqual(edit.status(threadId), { owner: null, mine: false, busy: false });
 });

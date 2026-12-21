@@ -298,7 +298,11 @@ class SplitView:
             focused = self.x11.focused_window()
             # The focus reply can leave stack replies and events in XCB's queue.
             self.read_stack()
-            if not self.host.is_active() and not self.pane.contains_window(self.host_id, focused):
+            # Wnck can still report the old active window after the user switches apps.
+            if not self.pane.contains_window(self.host_id, focused):
+                if request is not None:
+                    self.selected = right
+                    self.focus_request = request
                 return
             if not self.pane.contains_window(wid, focused):
                 changed = self.x11.focus(wid)

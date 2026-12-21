@@ -102,12 +102,18 @@ function createEditAccess() {
     return true;
   }
 
-  function finishRequest(key, succeeded, turn) {
+  function removeRequest(key) {
     const request = requests.get(key);
     if (!request) return;
-    const { id, host, actor, timer } = request;
-    clearTimeout(timer);
+    clearTimeout(request.timer);
     requests.delete(key);
+    return request;
+  }
+
+  function finishRequest(key, succeeded, turn) {
+    const request = removeRequest(key);
+    if (!request) return;
+    const { id, host, actor } = request;
     const keyForTurn = hostKey(host, id);
     if (succeeded && turn?.status === 'inProgress' && turn.id !== request.completedTurn) {
       activity.set(keyForTurn, { id, host, owner: actor, turn: turn.id });
@@ -128,20 +134,18 @@ function createEditAccess() {
   function observe(host, channel, message) {
     if (!message.method && message.id != null) {
       finishRequest(hostKey(channel, message.id), !message.error, message.result?.turn);
-      const thread = message.result?.thread;
-      if (thread?.status?.type === 'active') {
-        observe(host, channel, { method: 'thread/status/changed', params: { threadId: thread.id, status: thread.status } });
-      }
       return;
     }
     const id = message.params?.threadId;
-    if (!uuid.test(id ?? '')) return;
+    if (!activityMethods.has(message.method) || !uuid.test(id ?? '')) return;
+    revision++;
     const key = hostKey(host, id);
     if (message.method === 'turn/started' || (message.method === 'thread/status/changed' && message.params.status?.type === 'active')) {
       const known = activity.get(key);
       const pending = [...requests.values()].find(entry => entry.id === id && entry.host === host);
       const owner = known?.owner ?? pending?.actor ?? externalOwner(host);
       activity.set(key, { id, host, owner, turn: message.params.turn?.id ?? known?.turn });
+      discardDetachedRequests(host, id);
       changed(id);
     } else if (message.method === 'turn/completed') {
       const known = activity.get(key);
@@ -149,9 +153,21 @@ function createEditAccess() {
         if (pending.id === id && pending.host === host) pending.completedTurn = message.params.turn?.id;
       }
       if (known && (!known.turn || known.turn === message.params.turn?.id)) stopActivity(key);
-    } else if (message.method === 'thread/closed' || message.method === 'thread/status/changed') {
+    } else {
+      if (message.method === 'thread/closed' && discardDetachedRequests(host, id)) changed(id);
       stopActivity(key);
     }
+  }
+
+  function discardDetachedRequests(host, id) {
+    let discarded = false;
+    for (const [key, pending] of requests) {
+      if (pending.host === host && pending.id === id && pending.actor === BACKGROUND) {
+        removeRequest(key);
+        discarded = true;
+      }
+    }
+    return discarded;
   }
 
   function disconnect(channel, actor) {
@@ -169,21 +185,31 @@ function createEditAccess() {
       detached.add(id);
     }
     for (const [key, pending] of requests) {
-      if (pending.channel === channel) finishRequest(key, false);
+      if (pending.channel !== channel || pending.actor !== actor) continue;
+      // The request may have reached the daemon even if the client left before the reply.
+      if (activity.get(hostKey(pending.host, pending.id))?.owner === BACKGROUND) removeRequest(key);
+      else pending.actor = BACKGROUND;
+      detached.add(pending.id);
     }
     for (const id of detached) changed(id);
   }
 
-  async function refresh(host, threadId, readStatus) {
+  function captureStatus(host, threadId) {
     const before = revision;
-    const status = await readStatus();
-    if (status && revision === before) {
-      observe(host, host, { method: 'thread/status/changed', params: { threadId, status } });
-    }
+    return status => {
+      if (status && revision === before) {
+        observe(host, host, { method: 'thread/status/changed', params: { threadId, status } });
+      }
+    };
+  }
+
+  async function refresh(host, threadId, readStatus) {
+    const apply = captureStatus(host, threadId);
+    apply(await readStatus());
   }
 
   return {
-    begin, claim, disconnect, observe, refresh, release, status,
+    begin, captureStatus, claim, disconnect, observe, refresh, release, status,
     onChange(callback) { listeners.add(callback); return () => listeners.delete(callback); },
   };
 }

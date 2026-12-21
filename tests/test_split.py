@@ -85,14 +85,15 @@ class SplitViewTests(unittest.TestCase):
         self.view.x11 = ops.x11
         self.view.shape = [.5, .5, .1, 1, 1, .5, .5]
         self.view.selected = self.view.layout = self.view.surface = self.view.restack_timer = None
-        self.view.peer_id = 30
+        self.view.host_id, self.view.peer_id = 20, 30
         self.view.read_stack = Mock()
         for window in (ops.clip, ops.inner, ops.outer):
             window.is_destroyed.return_value = False
         ops.host.is_active.return_value = True
         ops.host.get_client_window_geometry.return_value = (10, 20, 1601, 1203)
         ops.outer.get_scale_factor.return_value = 2
-        ops.pane.contains_window.return_value = False
+        ops.x11.focused_window.return_value = 20
+        ops.pane.contains_window.side_effect = lambda ancestor, window: ancestor == window
         ops.x11.focus.side_effect = (False, True)
 
         self.view.place()
@@ -134,10 +135,16 @@ class SplitViewTests(unittest.TestCase):
         self.assertEqual(2, view.focus_request)
 
         view.shape[11] = 3
+        # The window manager has not published the new active window yet.
+        ops.host.is_active.return_value = True
         ops.x11.focused_window.return_value = 40
         view.focus(True)
         ops.x11.focus.assert_not_called()
-        self.assertEqual(2, view.focus_request)
+        self.assertEqual(3, view.focus_request)
+
+        ops.x11.focused_window.return_value = 20
+        view.focus(True)
+        ops.x11.focus.assert_not_called()
 
 
 class IsolatedX11Tests(unittest.TestCase):
