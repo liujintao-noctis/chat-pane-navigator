@@ -410,6 +410,12 @@ html[data-chat-paired] #secondary-chat-tools[data-codex-split] #secondary-chat-s
     overflow-anchor: none;
     position: relative;
 }
+#secondary-chat-directory :is(.nav-track, .nav-rows) { position: relative; }
+#secondary-chat-directory .nav-track[data-virtual] { overflow: clip; }
+#secondary-chat-directory .nav-track[data-virtual] > .nav-rows {
+    position: absolute;
+    inset-inline: 0;
+}
 #secondary-chat-directory .nav-row-slot { display: flow-root; }
 #secondary-chat-directory .nav-row {
     display: flex;

@@ -1347,7 +1347,7 @@ class Directory {
     let go = row.querySelector('.nav-go');
     if (!go) {
       row.setAttribute('role', 'listitem');
-      go = button(entry.label, () => this.navigate(id), null, null, 'nav-go');
+      go = button(entry.label, () => this.navigate(row.parentElement?.dataset.rowId), null, null, 'nav-go');
       go.append(element('span', 'nav-text'));
       row.append(go);
     }
@@ -1367,8 +1367,10 @@ class Directory {
       const name = folded ? '展开下级' : '收起下级';
       if (!marker) {
         marker = button(name, () => {
-          if (this.folded.has(id)) this.folded.delete(id);
-          else this.folded.add(id);
+          const rowId = row.parentElement?.dataset.rowId;
+          if (!rowId) return;
+          if (this.folded.has(rowId)) this.folded.delete(rowId);
+          else this.folded.add(rowId);
           this.render();
         }, 'down', null, 'nav-disclosure');
         go.before(marker);

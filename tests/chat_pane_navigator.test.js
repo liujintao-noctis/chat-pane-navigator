@@ -302,6 +302,38 @@ test('streaming rebuilds preserve the searched result and an empty-query keyboar
   assert.equal(chat.current(), 'Heading two, updated');
 });
 
+test('reused directory controls act on the new title and its own disclosure', async t => {
+  const chat = await setup(t, { height: 13000 });
+  const { block } = chat.turn('long', 8, 12500);
+  for (let i = 0; i < 240; i++) {
+    const node = chat.add(block, i % 2 ? 'h3' : 'h2');
+    node.textContent = 'Section ' + i;
+    node.getBoundingClientRect = () => box(15, 60 + i * 50 - chat.scroller.scrollTop, 145, 21);
+  }
+  chat.update();
+  await chat.finishNavigation();
+  const list = chat.panel().querySelector('.nav-items');
+  const buttons = new Set(list.querySelectorAll('.nav-go'));
+  list.scrollTop = 6100;
+  fire(list, 'scroll');
+  chat.update();
+  const row = list.querySelectorAll('.nav-row').find(node => {
+    const go = node.querySelector('.nav-go');
+    return buttons.has(go) && node.querySelector('.nav-disclosure');
+  });
+  assert.ok(row);
+  const go = row.querySelector('.nav-go');
+  const index = Number(go.querySelector('.nav-text').textContent.split(' ').at(-1));
+  assert.ok(index > 100);
+  const disclosure = row.querySelector('.nav-disclosure');
+  disclosure.click();
+  assert.equal(disclosure.getAttribute('aria-expanded'), 'false');
+  assert.equal(chat.labels().includes('Section ' + (index + 1)), false);
+  go.click();
+  await chat.finishNavigation();
+  assert.ok(Math.abs(chat.scroller.scrollTop - index * 50) < 200);
+});
+
 test('floating navigation stays open for hidden or foreign targets and closes after a live jump', async t => {
   const chat = await setup(t, { stage: box(0, 52, 600, 250) });
   const { block, heading } = chat.turn('jump', 8, 72, 'Jump here');
