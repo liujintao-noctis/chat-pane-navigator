@@ -203,6 +203,21 @@ def xvfb_case(role, *args):
             while parent_of(peer.get_xid()) != expected_parent and time.monotonic() < deadline:
                 time.sleep(.01)
             assert parent_of(peer.get_xid()) == expected_parent, mode
+        # A warm pointer helper must accept a new gesture after the old
+        # gesture has been discarded, even when a button is already released.
+        helper = Path(__file__).resolve().parents[1] / "src" / "pane_drag.py"
+        with subprocess.Popen([sys.executable, "-B", str(helper)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as watcher:
+            for gesture in (1, 2):
+                watcher.stdin.write('{"action":"start","id":%d}\n' % gesture)
+                watcher.stdin.flush()
+                assert select.select([watcher.stdout], [], [], 3)[0]
+                identifier, _, _, released = map(int, watcher.stdout.readline().split())
+                assert (identifier, released) == (gesture, 1)
+                watcher.stdin.write('{"action":"stop","id":%d}\n' % gesture)
+                watcher.stdin.flush()
+            watcher.stdin.close()
+            assert watcher.wait(timeout=3) == 0
 
 
 if __name__ == "__main__":

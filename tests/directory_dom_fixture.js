@@ -178,4 +178,5 @@ export function fire(target, type, fields = {}) {
   const event = new Event(type, { cancelable: true });
   for (const [key, value] of Object.entries(fields)) Object.defineProperty(event, key, { value });
   target.dispatchEvent(event);
+  return event;
 }

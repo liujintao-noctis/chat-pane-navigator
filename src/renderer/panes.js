@@ -100,6 +100,7 @@ export function useWorkspace(controller) {
     canClose: canReleaseChat,
     choose: chooseConversation,
     notice: message => announce(message),
+    jumpToBookmark: mark => window.dispatchEvent(new CustomEvent('cpn-bookmark-jump', { detail: mark })),
     picker(host, child) {
       if (host && !document.getElementById('app-shell-sidebar')?.getBoundingClientRect().width) sidebarToggle(true);
       chooseButton(child);
@@ -114,6 +115,8 @@ export function useWorkspace(controller) {
 export function usesWorkspace() {
   return !!workspace?.enabled;
 }
+
+export function workspaceFeatures() { return workspace; }
 
 export function detachCurrentPane() {
   if (workspace?.enabled) workspace.detach();
@@ -1184,10 +1187,17 @@ function isSidebarInput(target) {
   return !!menuId && !!document.querySelector(`:is(${sidebar}) [aria-controls="${CSS.escape(menuId)}"]`);
 }
 
+window.addEventListener('cpn-sidebar-new-chat', event => {
+  if (workspace?.newChat()) event.preventDefault();
+});
+
 document.addEventListener('pointerdown', event => {
   if (workspace?.enabled) {
     // Focusing first clears the picker before its click can toggle it off.
-    if (isSplit() && !event.target.closest?.('[data-cpn-choose-conversation]') &&
+    const historyControl = event.target.closest?.('[data-app-shell-sidebar-history]') &&
+      document.documentElement.hasAttribute('data-cpn-native-history');
+    const resizeControl = event.target.closest?.('.cpn-workspace-divider, .cpn-window-grip');
+    if (isSplit() && !historyControl && !resizeControl && !event.target.closest?.('[data-cpn-choose-conversation]') &&
         !isSidebarInput(event.target)) workspace.focus();
     return;
   }

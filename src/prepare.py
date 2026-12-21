@@ -27,6 +27,7 @@ ELECTRON_ENTRIES = (
     (PLACEMENT_ENTRY, "electron/window-placement.cjs"),
     ("chat-pane-navigator-workspace.cjs", "electron/workspace.cjs"),
     ("chat-pane-navigator-pane-tree.cjs", "electron/pane-tree.cjs"),
+    ("chat-pane-navigator-workspace-library.cjs", "electron/workspace-library.cjs"),
 )
 ACCOUNT_ENTRIES = (
     ("chat-pane-navigator-account-switcher.cjs", "electron/account-switcher.cjs"),
@@ -43,9 +44,9 @@ HANDOFF_VIEW_ASSET = "318182.266fcaf111.js"
 HANDOFF_VIEW_DIGEST = "bcefb63edf4fff38f6b0140ba6ebe99b4e7f96a33f1db3e7608cee0a584ceac8"
 PANE_VIEW_PATCH = (
     (b'"data-app-shell-shared-local-frame":!0,"data-app-shell-active-page":f,',
-     b'"data-cpn-route-kind":c?u.route.routeKind:void 0,'),
+     b'"data-cpn-route-kind":c?u.route.routeKind:void 0,"data-cpn-conversation-id":c?u.route.conversationId:void 0,'),
     (b'{ref:L,className:P,"data-app-shell-active-page":I,',
-     b'"data-cpn-route-kind":I?x.route.routeKind:void 0,'),
+     b'"data-cpn-route-kind":I?x.route.routeKind:void 0,"data-cpn-conversation-id":I?x.route.conversationId:void 0,'),
 )
 HANDOFF_VIEW_PATCH = (
     (
@@ -163,9 +164,10 @@ QUOTA_MAIN_PATCH = (
         b'client.registerWebviewWindow(view)}'
         b'await client.connect();for(let retry=0;retry<20;retry++){await this.hostAppServerManagers.refresh();'
         b'if(this.hostAppServerManagers.getCurrent(id))return client;await new Promise(resolve=>setTimeout(resolve,200))}'
-        b'throw Error("CLI conversation manager unavailable")},navigate:(wc,id,hostId)=>'
+        b'throw Error("CLI conversation manager unavailable")},readLocal:id=>registry.getConnection("local").sendAppServerRequest('
+        b'"thread/read",{threadId:id,includeTurns:false},void 0,{timeoutMs:8000}),navigate:(wc,id,hostId,kind)=>'
         b'this.options.windowManager.sendMessageToWebContents(wc,dl("navigate",'
-        b'{path:id==null?"/":tI.cb(id)+(hostId==="local"?"":"?hostId="+hostId)}))});return new bE(e,',
+        b'{path:id==null?"/":kind==="chat"?"/c/"+id:tI.cb(id)+(hostId==="local"?"":"?hostId="+hostId)}))});return new bE(e,',
     ),
 )
 QUOTA_MENU_PATCH = (
@@ -195,9 +197,10 @@ QUOTA_MENU_PATCH = (
 RENDERER_DIR = "chat-pane-navigator"
 RENDERER_FILES = (
     "chat-pane-navigator.js", "chat-pane-navigator.css", "panes.js", "workspace.js", "directory-list.js",
+    "workspace-library-ui.js", "conversation-reading.js",
     "directory-appearance.js", "scroll-intent.js",
     "editor-fonts.js", "conversation-math.js", "chart-visibility.js", "viewport-work.js", "chart-axis.js",
-    "quota-usage.js",
+    "quota-usage.js", "quota-label.js",
     "slash-commands.js",
     "code-visibility.js", "portal-zoom.js", "reading-anchor.js", "carousel-edges.js",
 )
@@ -208,6 +211,35 @@ CACHE_ARTIFACTS = (*ARCHIVES, *(f"runtime/{name}" for name in NATIVE_HELPERS))
 CACHE_VERSIONS = 3
 MODE_SWITCH_ASSET = "832345.2c90bbffe3.js"
 MODE_SWITCH_DIGEST = "1a4d27fcdc94af1e003ece90f4d293088f85aca77cbbec34df5b59c586301c8a"
+HOME_COMPOSER_ASSET = "667728.fe7ac65264.js"
+HOME_COMPOSER_DIGEST = "2ccef604089539e6cefd4ce404a4810000c2fff31d48c3d7b1636abfd200b26b"
+HOME_COMPOSER_PATCH = (
+    (b'K,Y=(0,l.c)(83),{initialMode:J,routeProjectId:Q,workspaceAgent:et}',
+     b'K,Y=(0,l.c)(84),{initialMode:J,routeProjectId:Q,workspaceAgent:et}'),
+    (
+        b'{pathname:eD,search:eG,hash:eF,key:eN}=eR;',
+        b'{pathname:eD,search:eG,hash:eF,key:eN}=eR,'
+        b'cpnHome=eD==="/"?eR.state?.cpnPaneHomeMode:void 0;',
+    ),
+    (
+        b'eX=eJ.r()===eJ.O||eq?.mode==="work"||e$;',
+        b'eX=(eJ.r()===eJ.O||eq?.mode==="work"||e$)&&cpnHome!=="codex";',
+    ),
+    (
+        b'if(eS&&(tG=ei),e3.length>0)',
+        b'if(eS&&(tG=ei),cpnHome==="codex"?tG="work":cpnHome==="work"&&tr?.draftKey!==ta&&(tG="chat"),e3.length>0)',
+    ),
+    (
+        b'Y[75]!==et?(q=e=>{let t=tP?null:e,n=eV&&null==t,a=n?tN:{effectiveMode:tG,usesSharedHome:tR||"chat"===tG||tF,workModeEnabled:eX};',
+        b'Y[75]!==et||Y[83]!==cpnHome?(q=e=>{let t=tP&&cpnHome!=="codex"?null:e,n=eV&&null==t,'
+        b'a=n&&cpnHome==null?tN:{effectiveMode:tG,usesSharedHome:cpnHome==="codex"?!1:cpnHome==="work"||tR||"chat"===tG||tF,workModeEnabled:eX};',
+    ),
+    (b'Y[75]=et,Y[76]=q):q=Y[76]', b'Y[75]=et,Y[76]=q,Y[83]=cpnHome):q=Y[76]'),
+)
+PRESERVE_HOME_PREFERENCE = (
+    (b':!q.preferWorkMode&&((q.prefillChatGptSystemHints?.length??0)>0?',
+     b':q.cpnPaneHomeMode==null&&!q.preferWorkMode&&((q.prefillChatGptSystemHints?.length??0)>0?'),
+)
 MODE_SWITCH_HANDLER = (
     b'function Y(e,{codexLocalAccessStatus:t,currentMode:n,navigate:a,nextMode:r,openHome:s=!1,startNewConversation:o})'
     b'{let c="codex"===r&&(e.get(U.X)??n)==="work";if("codex"===r){switch(t){'
@@ -244,7 +276,8 @@ MODE_SWITCH_PATCH = (
             b'if(cpnNext!=null&&!cpnSidebarReset.has(e)){cpnSidebarReset.add(e);'
             b'window.addEventListener("cpn-reset-split-sidebar-mode",'
             b'()=>{cpnSidebarReset.delete(e);e.set(cpnSidebarOverride,null)},{once:true})}'
-            b'e.set(cpnSidebarOverride,cpnNext)}return}if(r===n&&!s)',
+            b'e.set(cpnSidebarOverride,cpnNext)}'
+            b'window.dispatchEvent(new CustomEvent("cpn-sidebar-mode-selected",{detail:r}));return}if(r===n&&!s)',
             1,
         ),
     ),
@@ -275,6 +308,77 @@ MODE_SWITCH_PATCH = (
         b'document.documentElement.dataset.cpnSidebarMode!==O&&(document.documentElement.dataset.cpnSidebarMode=O);'
         b'document.documentElement.dataset.cpnProductMode!==cpnProductMode&&'
         b'(document.documentElement.dataset.cpnProductMode=cpnProductMode);return ',
+    ),
+)
+PANE_NAVIGATION_PATCH = (
+    (
+        b't=()=>eQ.j(_,{sidebarMode:x}),y[0]=_',
+        b't=()=>{if(window.dispatchEvent(new Event("cpn-sidebar-new-chat",{cancelable:!0})))'
+        b'eQ.j(_,{sidebarMode:x})},y[0]=_',
+    ),
+    (
+        b'var dp=n("Q8aV"),df=n("dZk8"),dm=n("pasN"),dg=n("S99C");function dv()',
+        b'var dp=n("Q8aV"),df=n("dZk8"),dm=n("pasN"),dg=n("S99C");'
+        b'function cpnWorkspaceNavigation(store,navigate,status,homeMode){'
+        b'(0,p.useLayoutEffect)(()=>{const root=document.documentElement;'
+        b'if(homeMode==="work"||homeMode==="codex")root.dataset.cpnHomeMode=homeMode;'
+        b'else delete root.dataset.cpnHomeMode},[homeMode]);'
+        b'(0,p.useEffect)(()=>{'
+        b'const sidebar=()=>{const mode=document.documentElement.dataset.cpnFocusedMode;'
+        b'if(mode==="work"||mode==="codex")store.set(df.cpnSidebarOverride,mode)};'
+        b'const reset=()=>store.set(df.cpnSidebarOverride,null);'
+        b'const begin=({detail})=>{const current=store.get(dm.l),mode=detail??current;'
+        b'if(mode!=="work"&&mode!=="codex")return;'
+        b'if(mode==="codex"&&(status==="denied"||status==="error"))return df.H(store,{'
+        b'codexLocalAccessStatus:status,currentMode:current,navigate,nextMode:mode,openHome:!0});'
+        b'dp.startNewConversation(store,{activeProject:null,cpnPaneHomeMode:mode,'
+        b'selectChat:mode==="work"})};'
+        b'window.addEventListener("cpn-focus-sidebar-mode",sidebar);'
+        b'window.addEventListener("cpn-reset-split-sidebar-mode",reset);'
+        b'window.addEventListener("cpn-pane-new-chat",begin);sidebar();return()=>{'
+        b'window.removeEventListener("cpn-focus-sidebar-mode",sidebar);'
+        b'window.removeEventListener("cpn-reset-split-sidebar-mode",reset);'
+        b'window.removeEventListener("cpn-pane-new-chat",begin)}},[store,navigate,status])}function dv()',
+    ),
+    (b'R.y(ts.V).status;o[0]!==u', b'R.y(ts.V).status;cpnWorkspaceNavigation(c,d,g,u==="/"?p?.cpnPaneHomeMode:null);o[0]!==u'),
+)
+PANE_NAVIGATION_IMPORT = (
+    b'import { requestPaneHistory, requestSidebarPage, usePaneNavigationHandler, usePaneHistoryControls, '
+    b'usePaneSidebarNavigate, usePaneSidebarDestinations } '
+    b'from "../chat-pane-navigator/workspace.js";\n'
+)
+PANE_HISTORY_PATCH = (
+    (
+        b'sV.J("navigate-back",b),',
+        b'sV.J("navigate-back",()=>requestPaneHistory("back",b)),',
+    ),
+    (
+        b'sV.J("navigate-forward",x),',
+        b'sV.J("navigate-forward",()=>requestPaneHistory("forward",x)),usePaneNavigationHandler(p,b,x,P),',
+    ),
+    (
+        b'g=tR.L(s.W(tD.R,-1)),v=tR.L(s.W(tD.R,1)),y=c._(tM.X,"navigateBack")',
+        b'[g,v]=usePaneHistoryControls(d,tR.L(s.W(tD.R,-1)),tR.L(s.W(tD.R,1))),y=c._(tM.X,"navigateBack")',
+    ),
+)
+PANE_SIDEBAR_PATCH = (
+    (
+        b'let{destinations:D,returningHealth:F,shortcutAccessPending:U}=function({destinationDiscoveryEnabled:e,sidebarMode:t})',
+        b'let{destinations:cpnDestinations,returningHealth:F,shortcutAccessPending:U}='
+        b'function({destinationDiscoveryEnabled:e,sidebarMode:t})',
+    ),
+    (
+        b'h=c.y(rr.n),f=s.g(p.u),m=u.Ic(),g=u.YW(),{pathname:v}=g,',
+        b'h=c.y(rr.n),f=s.g(p.u),m=usePaneSidebarNavigate(d,u.Ic()),g=u.YW(),{pathname:v}=g,',
+    ),
+    (b'}(t),B=O?D:D.filter(({id:e})=>e===tz.Q',
+     b'}(t),D=usePaneSidebarDestinations(d,cpnDestinations),B=O?D:D.filter(({id:e})=>e===tz.Q'),
+    (
+        b'onSelect:e=>{u?rU.o(g,o,{state:{...e,sidebarPrimaryContent:!0,entrypoint:"global",'
+        b'mcpAppDeepLink:{path:[],query:[]}}}):rU.o(g,o,{state:{...e,sidebarPrimaryContent:!0}})},quickAction:a,',
+        b'onSelect:e=>{let t={state:{...e,sidebarPrimaryContent:!0,...u?'
+        b'{entrypoint:"global",mcpAppDeepLink:{path:[],query:[]}}:{}}};'
+        b'if(requestSidebarPage(o,t))rU.o(g,o,t)},quickAction:a,',
     ),
 )
 READING_ANCHOR_ASSET = "841092.457e822f90.js"
@@ -619,10 +723,10 @@ def add_pane_view_markers(data):
     return data
 
 
-def isolate_product_mode(data):
-    if any(data.count(old) != 1 for old, _ in MODE_SWITCH_PATCH):
+def isolate_product_mode(data, changes=MODE_SWITCH_PATCH):
+    if any(data.count(old) != 1 for old, _ in changes):
         raise ArchiveError("当前客户端版本无法隔离 ChatGPT 与 Codex 模式视图。")
-    for old, new in MODE_SWITCH_PATCH:
+    for old, new in changes:
         data = data.replace(old, new, 1)
     return data
 
@@ -709,7 +813,7 @@ def label_quota_title(data):
         ),
         (
             b'M=(0,l.c)(48),{title:C,project:k,hasMenu:S,localThreadId:N,',
-            b'M=(0,l.c)(51),{title:C,project:k,hasMenu:S,localThreadId:N,',
+            b'M=(0,l.c)(52),{title:C,project:k,hasMenu:S,localThreadId:N,',
         ), (
             b'let U=B??void 0;return M[6]!==z',
             b'let U=B??void 0,cpnThreadHost=s._(cpnTitleThreadStore.n9,N),'
@@ -727,12 +831,13 @@ def label_quota_title(data):
             b'M[18]=x,M[19]=y,M[48]=cpnQuotaHost):(g=M[15]',
         ), (
             b'M[46]!==v?(I=(0,a.jsxs)("div",{className:g,children:[p,b,x,v,j,T,w]}),M[39]=j,',
-            b'M[46]!==v||M[50]!==cpnQuotaHost?(I=(0,a.jsxs)("div",{className:g,children:[p,b,x,v,j,'
-            b'cpnQuotaHost&&(0,a.jsx)("span",{"data-cpn-quota-label":cpnQuotaHost,'
+            b'M[46]!==v||M[50]!==cpnQuotaHost||M[51]!==N?(I=(0,a.jsxs)("div",{className:g,children:[p,b,x,v,j,'
+            b'cpnQuotaHost&&(0,a.jsx)(cpnQuotaHost==="chatgpt"?"span":"button",{"data-cpn-quota-label":cpnQuotaHost,'
+            b'"data-cpn-quota-thread":N??void 0,type:N==null?void 0:"button","aria-haspopup":N==null?void 0:"dialog",'
             b'className:"mx-1.5 shrink-0 rounded-md border border-token-border px-1.5 text-xs text-secondary",'
             + 'children:document.documentElement.lang.startsWith("zh")?(cpnQuotaHost==="cpn-cli-quota"?"主 CLI 额度":"独立账号额度")'.encode()
             + b':(cpnQuotaHost==="cpn-cli-quota"?"Main CLI usage":"Desktop usage")}),T,w]}),'
-            b'M[50]=cpnQuotaHost,M[39]=j,',
+            b'M[50]=cpnQuotaHost,M[51]=N,M[39]=j,',
         ),
     )
     return apply_quota_patch(data, changes, "会话标题")
@@ -747,7 +852,7 @@ def label_alternate_quota_title(data):
         ),
         (
             b'C=(0,l.c)(48),{title:j,project:P,hasMenu:R,localThreadId:S,',
-            b'C=(0,l.c)(51),{title:j,project:P,hasMenu:R,localThreadId:S,',
+            b'C=(0,l.c)(52),{title:j,project:P,hasMenu:R,localThreadId:S,',
         ), (
             b'let L=B??void 0;return C[6]!==q',
             b'let L=B??void 0,cpnThreadHost=o._(cpnTitleThreadStore.n9,S),'
@@ -765,11 +870,13 @@ def label_alternate_quota_title(data):
             b'C[18]=b,C[19]=I,C[48]=cpnQuotaHost):(g=C[15]',
         ), (
             b'C[46]!==y?(k=(0,r.jsxs)("div",{className:g,children:[m,v,b,y,w,x,T]}),C[39]=w,',
-            b'C[46]!==y||C[50]!==cpnQuotaHost?(k=(0,r.jsxs)("div",{className:g,children:[m,v,b,y,w,'
-            b'cpnQuotaHost&&(0,r.jsx)("span",{"data-cpn-quota-label":cpnQuotaHost,'
+            b'C[46]!==y||C[50]!==cpnQuotaHost||C[51]!==S?(k=(0,r.jsxs)("div",{className:g,children:[m,v,b,y,w,'
+            b'cpnQuotaHost&&(0,r.jsx)(cpnQuotaHost==="chatgpt"?"span":"button",{"data-cpn-quota-label":cpnQuotaHost,'
+            b'"data-cpn-quota-thread":S??void 0,type:S==null?void 0:"button","aria-haspopup":S==null?void 0:"dialog",'
             b'className:"mx-1.5 shrink-0 rounded-md border border-token-border px-1.5 text-xs text-secondary",'
             + 'children:document.documentElement.lang.startsWith("zh")?(cpnQuotaHost==="cpn-cli-quota"?"主 CLI 额度":"独立账号额度")'.encode()
-            + b':(cpnQuotaHost==="cpn-cli-quota"?"Main CLI usage":"Desktop usage")}),x,T]}),C[50]=cpnQuotaHost,C[39]=w,',
+            + b':(cpnQuotaHost==="cpn-cli-quota"?"Main CLI usage":"Desktop usage")}),x,T]}),'
+            b'C[50]=cpnQuotaHost,C[51]=S,C[39]=w,',
         ),
     )
     return apply_quota_patch(data, changes, "应用标题栏")
@@ -965,8 +1072,17 @@ def build(source, destination, archive, assets, account_patch=None):
             return data if sha256(data).hexdigest() == digest else b""
 
         mode_switch = recognized_module(MODE_SWITCH_ASSET, MODE_SWITCH_DIGEST)
+        popover = recognized_module(POPOVER_SIZE_ASSET, POPOVER_SIZE_DIGEST)
+        home_composer = recognized_module(HOME_COMPOSER_ASSET, HOME_COMPOSER_DIGEST)
+        scoped_home_mode = bool(mode_switch and popover and home_composer)
         if mode_switch:
-            register(modules, MODE_SWITCH_ASSET, isolate_product_mode(mode_switch))
+            updated_mode_switch = isolate_product_mode(mode_switch)
+            if scoped_home_mode:
+                updated_mode_switch = isolate_product_mode(updated_mode_switch, PANE_NAVIGATION_PATCH)
+                updated_mode_switch = isolate_product_mode(updated_mode_switch, PANE_HISTORY_PATCH)
+                updated_mode_switch = PANE_NAVIGATION_IMPORT + isolate_product_mode(updated_mode_switch, PANE_SIDEBAR_PATCH)
+                register(modules, HOME_COMPOSER_ASSET, isolate_product_mode(home_composer, HOME_COMPOSER_PATCH))
+            register(modules, MODE_SWITCH_ASSET, updated_mode_switch)
 
         view = recognized_module(HANDOFF_VIEW_ASSET, HANDOFF_VIEW_DIGEST)
         if shared_project:
@@ -1102,7 +1218,6 @@ def build(source, destination, archive, assets, account_patch=None):
 
         # Replies already observe the border box of embedded popover controls.
         # Wait for that first notification rather than flushing layout at mount.
-        popover = recognized_module(POPOVER_SIZE_ASSET, POPOVER_SIZE_DIGEST)
         updated_popover = popover
         if popover.count(POPOVER_SIZE_READ) == 1:
             measured = (
@@ -1118,6 +1233,8 @@ def build(source, destination, archive, assets, account_patch=None):
             updated_popover = updated_popover.replace(MENU_PRESENCE_REF, MENU_PRESENCE_INIT, 1)
         if shared_project:
             updated_popover = register_cli_quota_view(mark_released_topics(updated_popover, shared_project, b"s"))
+        if scoped_home_mode:
+            updated_popover = isolate_product_mode(updated_popover, PRESERVE_HOME_PREFERENCE)
         if updated_popover != popover:
             register(modules, POPOVER_SIZE_ASSET, updated_popover)
 
@@ -1189,6 +1306,19 @@ def build(source, destination, archive, assets, account_patch=None):
             )
             imported = b'import { scheduleReadingAnchor } from "../chat-pane-navigator/reading-anchor.js";\n'
             register(modules, READING_ANCHOR_ASSET, imported + reading.replace(READING_ANCHOR_UPDATE, update, 1))
+
+        # Tag only a completed, successful tool result on this verified build.
+        # Approval reviews and error branches retain their native presentation.
+        completed_output_asset = "835890.d10f7bbe37.js"
+        completed_output = recognized_module(
+            completed_output_asset, "43ffea61c424d6ac6e4993271aa8902b73dca12d68e9f4b4f944a6a6d504e1b2")
+        completed_anchor = b"review:e},e.id)),t]})},lJ=lM?null:"
+        if completed_output.count(completed_anchor) == 1:
+            tagged = (
+                b'review:e},e.id)),tY.completed&&tY.result?.type==="success"&&!tY.automaticApprovalReviews?.length?'
+                b'(0,l.jsx)("div",{"data-cpn-successful-output":!0,children:t}):t]})},lJ=lM?null:'
+            )
+            register(modules, completed_output_asset, completed_output.replace(completed_anchor, tagged, 1))
 
         base = f"/assets/{RENDERER_DIR}"
         include = (

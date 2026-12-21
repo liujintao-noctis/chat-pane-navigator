@@ -27,6 +27,46 @@ test('CLI-backed turns and limit reads cannot change or export the CLI login', (
   ]) assert.equal(quota.allowedRequest(request), false, String(request.method));
 });
 
+test('quota label reads only display fields from the selected, already connected account', async () => {
+  const module = { exports: {} };
+  runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
+    module, require: createRequire(import.meta.url), process: { env: {} },
+  });
+  const source = module.exports;
+  const hosts = [
+    ['local', { email: 'desktop@example.invalid', planType: 'plus' }],
+    [quota.CLI_HOST, { email: 'cli@example.invalid', planType: 'pro' }],
+  ];
+  const requests = [];
+  source.bindQuotaHost({ getMaybeConnection(host) {
+    const account = hosts.find(([hostId]) => hostId === host)?.[1];
+    return account && { getConnectionState: () => 'connected', async sendAppServerRequest(method, params) {
+      requests.push([host, method, { ...params }]);
+      return { account: { type: 'chatgpt', ...account, token: 'fixture-secret' } };
+    } };
+  } }, { ensureCli: () => assert.fail('Hover must not start a connection') });
+  for (const [host, account] of hosts) {
+    assert.deepEqual({ ...await source.readQuotaAccount(host) }, { type: 'chatgpt', email: account.email, plan: account.planType });
+  }
+  assert.equal(await source.readQuotaAccount('remote'), null);
+  assert.deepEqual(requests, hosts.map(([host]) => [host, 'account/read', { refreshToken: false }]));
+});
+
+test('a waiting workspace reference never navigates on a replaced account registry', async () => {
+  const module = { exports: {} };
+  runInNewContext(readFileSync(new URL('../src/electron/quota-source.cjs', import.meta.url), 'utf8'), {
+    module, require: createRequire(import.meta.url), process: { env: {} },
+  });
+  const source = module.exports;
+  const { promise, resolve } = Promise.withResolvers();
+  const old = { navigate() { assert.fail('The previous account registry cannot navigate'); } };
+  source.bindQuotaHost({}, old);
+  const pending = source.openWorkspaceReference({}, { kind: 'chat', id: '01234567-89ab-cdef-0123-456789abcdef' }, () => promise);
+  source.bindQuotaHost({}, { navigate() { assert.fail('A new account must open its own workspace'); } });
+  resolve(true);
+  await assert.rejects(pending, /账号或窗格已经变化/);
+});
+
 test('a saved per-thread source rejects a stale desktop submission', t => {
   const directory = mkdtempSync(path.join(tmpdir(), 'cpn-source-'));
   const previous = { root:process.env.CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT, home:process.env.CODEX_HOME };
@@ -89,6 +129,7 @@ test('an explicit switch back to desktop succeeds when the CLI daemon is disconn
   const preferencesFile = path.join(directory, 'codex-quota-sources.json');
   writeFileSync(preferencesFile, JSON.stringify([[threadId, 'cpn-cli-quota']]), { mode: 0o600 });
   const events = [];
+  const prompts = [];
   const owner = {
     id: 7, isDestroyed: () => false,
     webContents: { getURL: () => 'app://-/index.html', send: channel => events.push(channel) },
@@ -101,10 +142,7 @@ test('an explicit switch back to desktop succeeds when the CLI daemon is disconn
     module,
     require: name => name === 'electron' ? {
       BrowserWindow: { getAllWindows: () => [owner, thirdParty] },
-      dialog: { showMessageBox: async (_, details) => {
-        assert.equal(details.type, 'question');
-        return { response: 0 };
-      } },
+      dialog: { showMessageBox: () => assert.fail('the quota dialog must use the workspace presenter') },
     } : native(name),
     process: { getuid: process.getuid,
       env: { CODEX_HOME: path.join(directory, 'codex'), CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT: directory,
@@ -125,13 +163,20 @@ test('an explicit switch back to desktop succeeds when the CLI daemon is disconn
     ensureCli: async () => assert.fail(),
     navigate: (_, id, host) => { assert.equal(id, threadId); events.push(host); },
   });
+  module.exports.bindQuotaDialog(async (requestingWindow, options) => {
+    assert.equal(requestingWindow, owner);
+    prompts.push(options.type);
+    return { response: 0 };
+  });
   const params = { threadId, hostId: 'cpn-cli-quota' };
   const views = { windowShowsTopic: () => false, countViews: () => 1 };
   await module.exports.switchThread(registry, params, { browserWindow: owner }, views);
   assert.deepEqual(events, []);
+  assert.deepEqual(prompts, []);
   views.windowShowsTopic = (id, candidate, host) => id === owner.id && candidate === threadId && host === params.hostId;
   await module.exports.switchThread(registry, params, { browserWindow: owner }, views);
   assert.deepEqual(events, ['thread/read', 'cpn-quota-preferences', 'local']);
+  assert.deepEqual(prompts, ['question']);
   assert.deepEqual(JSON.parse(readFileSync(preferencesFile, 'utf8')), [[threadId, 'local']]);
 });
 

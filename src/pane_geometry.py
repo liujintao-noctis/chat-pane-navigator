@@ -9,7 +9,7 @@ MAX_FRAME_BYTES = 1024
 
 def decode(line):
     values = json.loads(line)
-    if (not isinstance(values, list) or len(values) not in (7, 8, 9, 10)
+    if (not isinstance(values, list) or len(values) not in (7, 8, 9, 10, 11)
             or not all(type(v) in (int, float) and 0 <= v <= 1 for v in values[:7])
             or values[0] + values[5] > 1.000001 or values[1] + values[6] > 1.000001):
         raise ValueError("Invalid pane geometry")
@@ -26,11 +26,13 @@ def decode(line):
                     or not all(type(v) in (float, int) and 0 <= v <= 1 for v in rect)
                     or rect[0] >= rect[2] or rect[1] >= rect[3]):
                 raise ValueError("Invalid overlay rectangle")
-    if len(values) == 10:
+    if len(values) >= 10:
         clips = values[9]
         if (not isinstance(clips, list) or len(clips) > 8 or
                 not all(type(xid) is int and 0 < xid <= 0xffffffff for xid in clips)):
             raise ValueError("Invalid sibling clip windows")
+    if len(values) == 11 and (type(values[10]) is not int or not 0 < values[10] < 2**53):
+        raise ValueError("Invalid layout placement ticket")
     return values
 
 

@@ -3,9 +3,9 @@
 // Load the packaged application before registering integration for its windows.
 require('./.vite/build/early-bootstrap.js');
 
-const { app, dialog, Menu, screen } = require('electron');
+const { app, dialog, Menu, nativeTheme, screen } = require('electron');
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
@@ -24,7 +24,7 @@ const resizeVisibilityGraceMs = 320;
 const helperExitGraceMs = 1000;
 const openingRequestMs = 20000;
 const releaseRequestMs = 5000;
-const { rememberPrimary, splitChildren } = require('./chat-pane-navigator-window-placement.cjs');
+const { rememberPrimary, restoreBounds, splitChildren } = require('./chat-pane-navigator-window-placement.cjs');
 const isViewId = value => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 const appPage = url => url?.split(/[?#]/, 1)[0];
@@ -112,6 +112,7 @@ function stopWorker(worker, keepPeerHidden = false) {
 
 function wireWindows() {
   const sessions = new WeakSet();
+  const windowStates = new WeakMap();
   const pairs = new Map();
   const workspaceLinks = new Set();
   const openingFile = new AsyncLocalStorage();
@@ -120,6 +121,13 @@ function wireWindows() {
   let workspaces;
   let quitting = false;
   app.once('before-quit', () => { quitting = true; });
+  quota?.bindQuotaDialog((win, options) => {
+    const state = windowStates.get(win);
+    const show = owner => dialog.showMessageBox(owner, options);
+    if (state?.workspace) return workspaces.showModal(state, show);
+    const host = state?.pair?.host.win;
+    return show(host && !host.isDestroyed() ? host : win);
+  });
 
   function available(state) {
     return !state.win.isDestroyed() && !state.navigation && appPages.has(appPage(state.wc.getURL()));
@@ -229,6 +237,10 @@ function wireWindows() {
         return;
       }
       const worker = pair.worker = { process: subprocess };
+      if (pair.workspace) {
+        pair.openDeadline = setTimeout(() => failPair(pair), openingRequestMs);
+        pair.openDeadline.unref();
+      }
       const failed = () => {
         if (!pair.promoting) failPair(pair);
       };
@@ -261,6 +273,7 @@ function wireWindows() {
     if (pair.workspace) {
       const clips = [...workspaceLinks].filter(link => link.host === pair.host && link.clip).map(link => link.clip);
       pair.worker.pending = [...pair.shape.slice(0, 7), null, overlay ?? [false, []], clips];
+      if (pair.placement) pair.worker.pending.push(pair.placement);
     } else if (overlay) pair.worker.pending = [...pair.shape.slice(0, 7), pair.move?.token ?? null, overlay];
     else pair.worker.pending = pair.move ? [...pair.shape, pair.move.token] : pair.shape;
     writeShape(pair);
@@ -278,7 +291,7 @@ function wireWindows() {
   }
 
   function receiveHelper(pair, worker, line) {
-    if (pair.workspace ? !workspaceLinks.has(pair) : pairs.get(pair.id) !== pair) return;
+    if (pair.worker !== worker || (pair.workspace ? !workspaceLinks.has(pair) : pairs.get(pair.id) !== pair)) return;
     let sample;
     try { sample = JSON.parse(line); } catch { return; }
     if (sample === 'detached') {
@@ -289,6 +302,15 @@ function wireWindows() {
       worker.embedded = true;
       clearTimeout(pair.openDeadline);
       pair.openDeadline = null;
+      if (pair.workspace) {
+        workspaces.frameChanged(pair.host);
+        workspaces.nativePlaced(pair.host);
+      }
+      return;
+    }
+    if (pair.workspace && Array.isArray(sample) && sample[0] === 'placed' && sample[1] === pair.placement) {
+      pair.placed = sample[1];
+      workspaces.nativePlaced(pair.host);
       return;
     }
     if (pair.workspace && Array.isArray(sample) && sample[0] === 'clip' &&
@@ -386,6 +408,7 @@ function wireWindows() {
     function stopLink(link, hide = false) {
       workspaceLinks.delete(link);
       link.promoting = true;
+      clearTimeout(link.openDeadline);
       restorePaneThrottling(link);
       const worker = link.worker;
       if (!worker || worker.closed) return Promise.resolve();
@@ -394,44 +417,108 @@ function wireWindows() {
         stopWorker(worker, hide);
       });
     }
-    function watchPointer(onSample, onEnd) {
-      const worker = spawn('/usr/bin/python3', ['-EsB', path.join(source, 'pane_drag.py')],
-        { stdio: ['pipe', 'pipe', 'ignore'] });
-      let done = false;
-      let pending;
-      let blocked = false;
+    let pointerWorker;
+    let pointerGesture = 0;
+    app.once('before-quit', () => {
+      try { pointerWorker?.worker.stdin?.end(); } catch {}
+    });
+
+    function startPointerWorker() {
+      let worker;
+      try {
+        worker = spawn('/usr/bin/python3', ['-EsB', path.join(source, 'pane_drag.py')],
+          { stdio: ['pipe', 'pipe', 'inherit'] });
+      } catch {
+        return null;
+      }
+      if (!worker?.stdin || !worker?.stdout) {
+        try { worker?.kill(); } catch {}
+        return null;
+      }
+      const connection = { worker, active: null, blocked: false, pending: null };
       const end = () => {
-        if (done) return;
-        done = true;
-        onEnd();
+        if (pointerWorker !== connection) return;
+        pointerWorker = null;
+        connection.active?.onEnd();
       };
-      const flush = () => {
-        if (done || blocked || pending === undefined || !worker.stdin.writable) return;
-        try {
-          blocked = !worker.stdin.write(JSON.stringify(pending) + '\n');
-          pending = undefined;
-        } catch { end(); }
+      connection.send = message => {
+        if (pointerWorker !== connection || !worker.stdin.writable) return;
+        try { connection.blocked = !worker.stdin.write(JSON.stringify(message) + '\n'); }
+        catch { end(); }
       };
       worker.once('error', end);
       worker.once('close', end);
       worker.stdin.on('error', end);
-      worker.stdin.on('drain', () => { blocked = false; flush(); });
-      createInterface({ input: worker.stdout }).on('line', line => {
-        const [x, y, released] = line.split(' ').map(Number);
-        if (!done && Number.isFinite(x) && Number.isFinite(y) && (released === 0 || released === 1)) {
-          onSample(released === 1, { x, y });
+      worker.stdin.on('drain', () => {
+        connection.blocked = false;
+        if (connection.pending) {
+          const frame = connection.pending;
+          connection.pending = null;
+          connection.send(frame);
         }
       });
+      createInterface({ input: worker.stdout }).on('line', line => {
+        const [id, x, y, released] = line.split(' ').map(Number);
+        const active = connection.active;
+        if (pointerWorker === connection && active?.id === id &&
+            Number.isFinite(x) && Number.isFinite(y) && (released === 0 || released === 1)) {
+          active.onSample(released === 1, { x, y });
+        }
+      });
+      return connection;
+    }
+
+    function watchPointer(onSample, onEnd) {
+      const connection = pointerWorker ??= startPointerWorker();
+      if (!connection) {
+        queueMicrotask(onEnd);
+        return { stop() {}, finish() {}, preview() {} };
+      }
+      const id = ++pointerGesture;
+      connection.active = { id, onSample, onEnd };
+      connection.pending = null;
+      connection.send({ action: 'start', id });
+      function finish(action) {
+        if (connection.active?.id !== id) return;
+        if (action === 'finish' && connection.pending) connection.send(connection.pending);
+        connection.pending = null;
+        connection.active = null;
+        connection.send({ action, id });
+      }
       return {
-        stop() { done = true; worker.stdin.end(); },
-        preview(model) { pending = model; flush(); },
+        stop() { finish('stop'); },
+        finish() { finish('finish'); },
+        preview(frame) {
+          if (connection.active?.id !== id) return;
+          const message = { action: 'preview', id, frame };
+          if (connection.blocked) connection.pending = message;
+          else connection.send(message);
+        },
       };
     }
 
+
     const treeModel = require('./chat-pane-navigator-pane-tree.cjs');
-    return createWorkspaces({ screen, available, treeModel, watchPointer,
+    let library;
+    if (handoff && process.env.CHAT_PANE_NAVIGATOR_CLI_PROJECT) {
+      const { createLibrary, referenceOf, readingOf } = require('./chat-pane-navigator-workspace-library.cjs');
+      library = {
+        store: createLibrary(profile), referenceOf, readingOf, newId: randomUUID,
+        async scope() {
+          const account = await handoff.workspacePrincipal();
+          return account ? createHash('sha256').update(JSON.stringify([
+            account.accountId, account.userId, process.env.CHAT_PANE_NAVIGATOR_CLI_PROJECT,
+          ])).digest('hex') : null;
+        },
+        navigate: (state, ref, valid) => quota.openWorkspaceReference(state.wc, ref, valid),
+        visible: ref => ref.kind === 'codex' && handoff.countViews(ref.id) > 0,
+      };
+    }
+    const controller = createWorkspaces({ screen, available, treeModel, watchPointer,
+      darkTheme: () => nativeTheme?.shouldUseDarkColors ?? true,
+      library, fitBounds: bounds => restoreBounds(bounds, screen.getDisplayMatching(bounds).workArea),
       activatePane(host, pane) {
-        if (host.win.isMinimized() || !host.win.isVisible()) return;
+        if (host.win.isMinimized() || !host.win.isVisible() || pane.wc.isDestroyed() || pane.wc.isFocused()) return;
         if (!host.win.isFocused()) host.win.focus();
         if (!pane.wc.isDestroyed() && !pane.wc.isFocused()) pane.wc.focus();
       },
@@ -446,13 +533,16 @@ function wireWindows() {
           if (!state.win.isDestroyed()) state.win.destroy();
         });
       },
-      attach(host, child, link, shape, overlay, failed) {
+      attach(host, child, link, shape, overlay, failed, placement) {
         if (host.session !== child.session) return null;
         if (!link) {
           link = { host, child, workspace: true, confirmed: true, failed };
+          Object.defineProperty(link, 'ready', { get: () => !!link.worker?.embedded && !link.worker.exited });
           workspaceLinks.add(link);
         }
         link.shape = overlay ? [...shape, overlay] : shape;
+        if (link.placement !== placement) link.placed = null;
+        link.placement = placement;
         resizePair(link);
         return link;
       },
@@ -479,12 +569,17 @@ function wireWindows() {
         } catch { abort(); }
       },
     });
+    screen.on?.('display-removed', () => controller.displaysChanged(true));
+    screen.on?.('display-added', () => controller.displaysChanged());
+    screen.on?.('display-metrics-changed', () => controller.displaysChanged());
+    return controller;
   }
 
   app.on('browser-window-created', (_event, win) => {
     const wc = win.webContents;
     const session = wc.session;
     const state = { win, wc, session };
+    windowStates.set(win, state);
     const request = openingFile.getStore();
     if (request?.workspace && request.host.session === session && !request.child) {
       request.child = state;
@@ -497,9 +592,23 @@ function wireWindows() {
     });
     if (handoff) {
       const windowId = win.id;
+      const visibleQuotaTopic = (event, threadId, hostId) => fromNativePage(event) && isViewId(threadId) &&
+        (hostId === 'local' || hostId === quota.CLI_HOST) && handoff.windowShowsTopic(windowId, threadId, hostId);
+      wc.ipc.handle('cpn-open-quota-menu', async (event, threadId, hostId, locale) => {
+        if (!visibleQuotaTopic(event, threadId, hostId)) return;
+        await quota.openQuotaMenu(win, { threadId, hostId, locale: typeof locale === 'string' ? locale : '' }, handoff);
+      });
+      wc.ipc.handle('cpn-read-quota-account', async (event, threadId, hostId) => {
+        if (!visibleQuotaTopic(event, threadId, hostId)) return null;
+        try {
+          const account = await quota.readQuotaAccount(hostId);
+          return visibleQuotaTopic(event, threadId, hostId) ? account : null;
+        } catch {
+          return null;
+        }
+      });
       wc.ipc.handle('cpn-read-cli-usage', async (event, threadId) => {
-        if (!fromNativePage(event) ||
-            !isViewId(threadId) || !handoff.windowShowsTopic(windowId, threadId, quota.CLI_HOST)) return null;
+        if (!visibleQuotaTopic(event, threadId, quota.CLI_HOST)) return null;
         try {
           return await quota.readCliUsage(threadId);
         } catch {
@@ -550,6 +659,12 @@ function wireWindows() {
       if (!quitting && workspaces?.prepareClose(state, () => win.close())) event.preventDefault();
     });
     win.on('focus', () => workspaces?.activated(state));
+    wc.on('before-input-event', (event, input) => {
+      // X11 may hand keyboard focus to an embedded pane during a drag.
+      if (input.type === 'keyDown' && input.key === 'Escape' && workspaces?.cancelFromKeyboard(state)) {
+        event.preventDefault();
+      }
+    });
     for (const event of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) {
       win.on(event, () => workspaces?.frameChanged(state));
     }

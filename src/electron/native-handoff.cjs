@@ -9,6 +9,14 @@ function bindConnection(registry) {
   connections = registry;
 }
 
+async function workspacePrincipal() {
+  const registry = connections;
+  if (!registry || registry.cpnAccountMenuOpen || registry.cpnAccountSwitcher?.isBusy()) return null;
+  const account = await registry.getConnection('local').getAuthenticatedPrincipal();
+  if (registry !== connections || registry.cpnAccountMenuOpen || registry.cpnAccountSwitcher?.isBusy()) return null;
+  return account?.accountId && account.userId ? account : null;
+}
+
 function isVisible(id) {
   return [...viewers.values()].some(ids => ids.has(id));
 }
@@ -70,4 +78,4 @@ function updateVisibleTopics(windowId, topics) {
   }
 }
 
-module.exports = { bindConnection, countViews, updateVisibleTopics, visibleCliTopics, windowShowsTopic };
+module.exports = { bindConnection, countViews, updateVisibleTopics, visibleCliTopics, windowShowsTopic, workspacePrincipal };

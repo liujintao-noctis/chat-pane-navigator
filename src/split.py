@@ -27,6 +27,7 @@ class SplitView:
         self.host = self.clip = None
         self.layout = self.selected = self.shape = self.surface = None
         self.overlay = ((), False, ())
+        self.placed_ticket = None
         self.frames = GeometryFrames()
         self.size_timer = None
         self.x11 = self.pane = None
@@ -72,7 +73,7 @@ class SplitView:
         return True
 
     def update_siblings(self):
-        clips = frozenset(self.shape[9] if len(self.shape) == 10 else ())
+        clips = frozenset(self.shape[9] if len(self.shape) >= 10 else ())
         if clips != self.x11.sibling_clips:
             self.x11.sibling_clips = clips
             if self.layout and not self.restack_timer:
@@ -231,6 +232,8 @@ class SplitView:
         size = self.host.get_client_window_geometry()[2:]
         layout = bounds(size, self.shape, scale)
         surface = surface_size(layout)
+        ticket = self.shape[10] if self.workspace and len(self.shape) == 11 else None
+        acknowledge = bool(layout and ticket and ticket != self.placed_ticket)
         self.display.error_trap_push()
         try:
             moved = self.layout != layout
@@ -262,10 +265,18 @@ class SplitView:
                 self.x11.remap()
             elif moved or overlay_changed:
                 self.display.flush()
+            if acknowledge:
+                self.display.sync()
             if layout and moved and not self.restack_timer:
                 self.restack_timer = GLib.idle_add(self.restack)
         finally:
-            self.display.error_trap_pop_ignored()
+            if acknowledge:
+                error = self.display.error_trap_pop()
+            else:
+                self.display.error_trap_pop_ignored()
+        if acknowledge and not error:
+            self.placed_ticket = ticket
+            print(json.dumps(["placed", ticket]), flush=True)
         self.focus(bool(layout and self.shape[3] and not (len(self.shape) >= 9 and self.shape[8][0])))
 
     def focus(self, right):

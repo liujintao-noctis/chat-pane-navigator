@@ -51,6 +51,55 @@ class HandoffReleaseTests(unittest.TestCase):
         self.assertIn(b'document.documentElement.dataset.cpnSidebarMode!==O', patched)
         self.assertIn(b'cpnProductMode=cpnSidebarOverride==null||A||f?O:cpnNativeMode', patched)
 
+    def test_workspace_native_new_chat_uses_explicit_composer_mode(self):
+        _, patch = next(pair for pair in prepare.PANE_NAVIGATION_PATCH if b'function cpnWorkspaceNavigation(' in pair[1])
+        navigation = patch[patch.index(b'function cpnWorkspaceNavigation('):patch.index(b'function dv()')]
+        source = rb"""
+import assert from 'node:assert/strict';
+const window = new EventTarget();
+const document = { documentElement: { dataset: { cpnFocusedMode: 'work' } } };
+const dm = { l: 'mode' };
+const df = { cpnSidebarOverride: 'sidebar' };
+const values = new Map([[dm.l, 'codex']]);
+const store = { get: key => values.get(key), set: (key, value) => values.set(key, value) };
+const calls = [];
+const dp = { startNewConversation: (_store, options) => calls.push(options) };
+let cleanup;
+const p = { useLayoutEffect: callback => callback(), useEffect: callback => { cleanup = callback(); } };
+""" + navigation + rb"""
+cpnWorkspaceNavigation(store, () => {}, 'allowed', 'work');
+assert.equal(document.documentElement.dataset.cpnHomeMode, 'work');
+assert.equal(values.get('sidebar'), 'work');
+window.dispatchEvent(new CustomEvent('cpn-pane-new-chat', { detail: 'work' }));
+window.dispatchEvent(new CustomEvent('cpn-pane-new-chat', { detail: 'codex' }));
+assert.deepEqual(calls, [
+  { activeProject: null, cpnPaneHomeMode: 'work', selectChat: true },
+  { activeProject: null, cpnPaneHomeMode: 'codex', selectChat: false },
+]);
+assert.equal(values.get(dm.l), 'codex');
+window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
+assert.equal(values.get('sidebar'), null);
+cleanup();
+window.dispatchEvent(new CustomEvent('cpn-pane-new-chat', { detail: 'work' }));
+assert.equal(calls.length, 2);
+"""
+        subprocess.run(["node", "--input-type=module"], input=source, check=True)
+
+    def test_workspace_history_patch_wraps_both_native_handlers_and_toolbar_flags(self):
+        source = b"\n".join(target for target, _ in prepare.PANE_HISTORY_PATCH)
+        updated = prepare.isolate_product_mode(source, prepare.PANE_HISTORY_PATCH)
+        self.assertIn(b'requestPaneHistory("back",b)', updated)
+        self.assertIn(b'requestPaneHistory("forward",x)', updated)
+        self.assertIn(b'usePaneNavigationHandler(p,b,x,P)', updated)
+        self.assertIn(b'[g,v]=usePaneHistoryControls(d,tR.L(s.W(tD.R,-1)),tR.L(s.W(tD.R,1)))', updated)
+
+    def test_workspace_sidebar_patch_keeps_destinations_wired_to_native_router(self):
+        source = b"\n".join(target for target, _ in prepare.PANE_SIDEBAR_PATCH)
+        updated = prepare.isolate_product_mode(source, prepare.PANE_SIDEBAR_PATCH)
+        self.assertIn(b'm=usePaneSidebarNavigate(d,u.Ic())', updated)
+        self.assertIn(b'D=usePaneSidebarDestinations(d,cpnDestinations)', updated)
+        self.assertIn(b'if(requestSidebarPage(o,t))rU.o(g,o,t)', updated)
+
     def test_split_mode_switch_changes_sidebar_without_changing_native_mode_or_route(self):
         original, handler = next(pair for pair in prepare.MODE_SWITCH_PATCH
                                  if pair[0] == prepare.MODE_SWITCH_HANDLER)
@@ -61,6 +110,8 @@ const window = new EventTarget();
 let listeners = 0;
 const origAdd = window.addEventListener.bind(window);
 window.addEventListener = (type, fn, opts) => { listeners++; return origAdd(type, fn, opts); };
+const selections = [];
+origAdd('cpn-sidebar-mode-selected', event => selections.push(event.detail));
 let splitOpen = true;
 const document = { documentElement: { matches: () => splitOpen } };
 const cpnSidebarOverride = Symbol();
@@ -94,6 +145,7 @@ assert.equal(values.get(cpnSidebarOverride), null);
 switchMode('work', 'codex');
 switchMode('work', 'codex', 'denied');
 assert.equal(values.get(cpnSidebarOverride), 'codex');
+assert.deepEqual(selections, ['codex', 'work', 'codex', 'work', 'codex']);
 assert.deepEqual(calls, []);
 window.dispatchEvent(new Event('cpn-reset-split-sidebar-mode'));
 assert.equal(values.get(cpnSidebarOverride), null);

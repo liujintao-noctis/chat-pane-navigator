@@ -126,6 +126,19 @@ async function setup(t, { stage: bounds = box(0, 52, 1000, 620), height = 850 } 
   };
 }
 
+test('an asynchronously loaded conversation gains a directory without another route or resize event', async t => {
+  const chat = await setup(t);
+  chat.stage.setAttribute('data-cpn-route-kind', 'chatgpt-thread');
+  chat.update();
+  assert.equal(chat.document.querySelector('button[aria-label="显示或收起目录"]'), null);
+
+  const loaded = chat.turn('loaded', 8, 100, 'Loaded section');
+  chat.mutate(chat.content, { addedNodes: [loaded.block] });
+  chat.update();
+  if (!chat.panel() || chat.panel().hidden) chat.activate();
+  assert.deepEqual(chat.labels(), ['Loaded section']);
+});
+
 test('a route switch recreates the directory for a reused transcript element', async t => {
   const chat = await setup(t);
   const old = chat.turn('old', 8, 80, 'Previous conversation');
@@ -382,6 +395,30 @@ test('a reused sidebar menu positions from its original bounds and matches Tradi
   assert.equal(menu.style.translate, '');
 });
 
+test('right-clicking a sidebar menu or its portal submenu suppresses the native editing menu', async t => {
+  const chat = await setup(t);
+  const sidebar = chat.add(chat.shell, 'aside', { id: 'app-shell-sidebar' });
+  const row = chat.add(sidebar, 'button', { class: 'sidebar-item', 'data-sidebar-chatgpt-conversation-key': 'a' });
+  const menu = chat.add(chat.document.body, 'div', { role: 'menu', 'data-state': 'open' });
+  chat.add(menu, 'div', { role: 'menuitem' }).textContent = '在新窗口中打开';
+  const trigger = chat.add(menu, 'div', { role: 'menuitem', id: 'copy-actions' });
+  const submenu = chat.add(chat.document.body, 'div', { role: 'menu', 'aria-labelledby': 'copy-actions' });
+  const item = chat.add(submenu, 'span');
+  const input = chat.add(submenu, 'input');
+
+  assert.equal(fire(chat.document, 'contextmenu', { target: row }).defaultPrevented, false);
+  await Promise.resolve();
+  chat.update();
+  assert.equal(menu.querySelectorAll('.secondary-chat-command').length, 2);
+  assert.equal(fire(chat.document, 'contextmenu', { target: trigger }).defaultPrevented, true);
+  assert.equal(fire(chat.document, 'contextmenu', { target: item }).defaultPrevented, true);
+  assert.equal(fire(chat.document, 'contextmenu', { target: input }).defaultPrevented, false);
+
+  menu.setAttribute('data-state', 'closed');
+  chat.mutate(menu, { type: 'attributes', attributeName: 'data-state' });
+  assert.equal(fire(chat.document, 'contextmenu', { target: item }).defaultPrevented, false);
+});
+
 test('the directory in a short stacked pane can extend past the composer', async t => {
   const chat = await setup(t, { stage: box(0, 58, 1000, 210) });
   chat.view.innerHeight = 320;
@@ -575,6 +612,47 @@ test('cramped narrow header marks cramped state and keeps split controls compact
   assert.equal(chat.document.getElementById('secondary-chat-tools').hasAttribute('data-tiny'), true);
 });
 
+test('a narrow conversation column groups its toolbar and the live quota action', async t => {
+  const chat = await setup(t, { stage: box(0, 52, 252, 620) });
+  chat.stage.setAttribute('data-cpn-route-kind', 'local-thread');
+  const header = chat.document.querySelector('header.shell-header-controls');
+  header.bounds = box(0, 8, 1000, 36);
+  const badge = chat.add(header, 'button', { 'data-cpn-quota-label': 'local', 'data-cpn-quota-thread': 'active' });
+  badge.textContent = '独立账号额度';
+  chat.update();
+  const tools = chat.document.getElementById('secondary-chat-tools');
+  const trigger = chat.document.querySelector('button[aria-label="窗格工具"]');
+  assert.equal(tools.hasAttribute('inert'), true);
+  assert.equal(trigger.parentElement.hidden, false);
+
+  fire(trigger, 'pointerenter', { pointerType: 'mouse' });
+  chat.update();
+  const menu = chat.document.getElementById('secondary-split-menu');
+  assert.equal(menu.hidden, false);
+  assert.equal(menu.querySelector('[data-cpn-conversation-type]').getAttribute('data-cpn-conversation-type'), 'codex');
+  const quota = () => menu.querySelector('button[data-cpn-quota-label]');
+  assert.equal(quota().textContent, '独立账号额度');
+  assert.equal(quota().getAttribute('data-cpn-quota-thread'), 'active');
+  trigger.click();
+  fire(trigger, 'pointerleave', { relatedTarget: chat.document.body });
+  t.mock.timers.tick(260);
+  assert.equal(menu.hidden, false);
+  trigger.click();
+  assert.equal(menu.hidden, true);
+
+  badge.setAttribute('data-cpn-quota-label', 'cpn-cli-quota');
+  badge.textContent = '主 CLI 额度';
+  trigger.click();
+  assert.equal(quota().getAttribute('data-cpn-quota-label'), 'cpn-cli-quota');
+  assert.equal(quota().textContent, '主 CLI 额度');
+  chat.stage.bounds = chat.scroller.bounds = box(0, 52, 1000, 620);
+  chat.view.dispatchEvent(new Event('resize'));
+  chat.update();
+  assert.equal(menu.hidden, true);
+  assert.equal(trigger.parentElement.hidden, true);
+  assert.equal(tools.hasAttribute('inert'), false);
+});
+
 test('codex split bar clears a wider right-side action button such as Exit', async t => {
   const chat = await setup(t, { stage: box(0, 52, 700, 620) });
   const header = chat.document.querySelector('header.shell-header-controls');
@@ -596,4 +674,46 @@ test('codex split bar clears a wider right-side action button such as Exit', asy
   chat.update();
   assert.ok(parseFloat(codexTools.style.left) < before);
   assert.ok(parseFloat(codexTools.style.left) + codexTools.bounds.width <= exitButton.bounds.left);
+});
+
+test('reading preference changes forward values to workspace and conversation id switches update references', async t => {
+  const chat = await setup(t);
+  const commands = [];
+  chat.view.addEventListener('cpn-workspace-command', event => commands.push(event.detail));
+  const ready = commands.find(item => item.action === 'ready')?.value ?? 'view-1';
+  fire(chat.view, 'cpn-workspace-event', { detail: { action: 'layout', value: {
+    host: ready, active: ready, count: 1, font: 100, inset: 36, folded: false, hidden: false, library: true,
+  } } });
+
+  const firstId = '114ebe69-5738-4df1-bae9-782e865f0d47';
+  const secondId = '214ebe69-5738-4df1-bae9-782e865f0d47';
+  chat.stage.setAttribute('data-cpn-route-kind', 'chatgpt-thread');
+  chat.stage.setAttribute('data-cpn-conversation-id', firstId);
+  chat.turn('a', 8, 70, 'First heading');
+  chat.update();
+  assert.deepEqual(commands.findLast(item => item.action === 'reference')?.value, { kind: 'chat', id: firstId });
+
+  chat.document.querySelector('#secondary-chat-tools button[aria-label="切换全宽与标准宽度"]').click();
+  assert.deepEqual(commands.findLast(item => item.action === 'reading')?.value, {
+    wrap: false, reply: false, width: 'standard',
+  });
+
+  chat.stage.setAttribute('data-cpn-conversation-id', secondId);
+  chat.mutate(chat.stage, { type: 'attributes', attributeName: 'data-cpn-conversation-id' });
+  chat.update();
+  assert.deepEqual(commands.findLast(item => item.action === 'reference')?.value, { kind: 'chat', id: secondId });
+});
+
+test('codex split bar notice positions the toast below the active toolbar', async t => {
+  const chat = await setup(t, { stage: box(0, 52, 700, 620) });
+  const header = chat.document.querySelector('header.shell-header-controls');
+  header.bounds = box(0, 8, 700, 36);
+  chat.stage.setAttribute('data-cpn-route-kind', 'local-thread');
+  chat.update();
+  fire(chat.view, 'cpn-workspace-event', { detail: { action: 'notice', value: '已保存书签' } });
+  const toast = chat.document.getElementById('secondary-chat-toast');
+  assert.equal(toast.hidden, false);
+  assert.equal(toast.textContent, '已保存书签');
+  assert.match(toast.style.top, /^\d+px$/);
+  assert.match(toast.style.left, /^\d+px$/);
 });
