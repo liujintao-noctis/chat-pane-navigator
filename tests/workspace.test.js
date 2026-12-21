@@ -44,7 +44,7 @@ test('nested divider resizing preserves sibling dimensions and fits narrow windo
   assert.equal(narrow.panes[2].left + narrow.panes[2].width, 500);
 });
 
-function fixture({ globalPointer = false, screenToDipPoint, getAllDisplays, dipToScreenPoint,
+function fixture({ globalPointer = false, watchPointer, screenToDipPoint, getAllDisplays, dipToScreenPoint,
   waitForDetach = () => {}, linkReady, library, fitBounds, retainedPreview = false } = {}) {
   const session = {};
   const openRequests = [];
@@ -64,12 +64,12 @@ function fixture({ globalPointer = false, screenToDipPoint, getAllDisplays, dipT
     available: state => !state.win.isDestroyed(),
     preview: value => previews.push(value),
     activatePane(host, child) { activations.push([host, child]); },
-    watchPointer: globalPointer ? (sample, end) => {
+    watchPointer: watchPointer ?? (globalPointer ? (sample, end) => {
       pointerSample = sample;
       endPointer = end;
       return { stop() { pointerSample = null; }, preview(model) { frames.push(model); },
         ...(retainedPreview ? { finish() { frames.push('finish'); } } : {}) };
-    } : undefined,
+    } : undefined),
     preventRestore() {},
     track() {},
     attach(host, child, link, shape, overlay) {
@@ -890,4 +890,39 @@ test('disconnecting during standalone bounds confirmation does not record a stal
   await new Promise(resolve => setTimeout(resolve, 40));
   controller.command(host, 'undo');
   assert.match(host.messages.at(-1)[2], /没有可撤销/);
+});
+
+test('synchronous watchPointer failure falls back to renderer drag events instead of a dead handle', async () => {
+  const { controller, state, measure, split, cursor } = fixture({
+    watchPointer: (_sample, onEnd) => {
+      onEnd();
+      return { stop() {}, finish() {}, preview() {} };
+    },
+  });
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  cursor(700, 320);
+  controller.command(child, 'drag', 'move');
+  cursor(1750, 240);
+  controller.command(child, 'drag', 'end');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.notEqual(host.workspace.group, child.workspace.group);
+});
+
+test('undo is deferred while a modal overlay is open and suppresses nativeMove during restore', async () => {
+  const { controller, state, measure, split, drag } = fixture();
+  const host = state('host');
+  measure(host);
+  const child = split(host, 'child', 'right');
+  const original = host.workspace.group.tree;
+  await drag(child, 1600, 270);
+  child.workspace.group.overlays = [true, []];
+  controller.command(child, 'undo');
+  assert.match(child.messages.at(-1)[2], /没有可撤销/);
+  child.workspace.group.overlays = null;
+  controller.command(child, 'undo');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.workspace.group.tree, original);
+  assert.ok(host.workspace.suppressNativeUntil > Date.now());
 });

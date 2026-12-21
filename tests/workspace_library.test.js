@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -89,4 +89,21 @@ test('the native ChatGPT route produces the same reference for snapshots and boo
   assert.equal(library.bookmarks(a, ref).length, 1);
   attrs.set('data-cpn-route-kind', 'remote-thread');
   assert.equal(conversationReference({ getAttribute: key => attrs.get(key) }), null);
+});
+
+test('damaged bookmark anchors can still be removed and hard-linked storage files are rejected', t => {
+  const { library, file, a } = setup(t);
+  const ref = { kind: 'codex', id: randomUUID() };
+  const damaged = 'data-turn-key:' + 'x'.repeat(300);
+  writeFileSync(file, JSON.stringify({
+    version: 1,
+    scopes: [{ key: a, workspaces: [], bookmarks: [{ ...ref, anchor: damaged, name: '损坏书签' }] }],
+  }), { mode: 0o600 });
+  library.bookmark(a, ref, { anchor: damaged }, true);
+  assert.deepEqual(library.bookmarks(a, ref), []);
+
+  const linked = file + '.link';
+  linkSync(file, linked);
+  t.after(() => rmSync(linked, { force: true }));
+  assert.throws(() => library.list(a), /私有文件/);
 });

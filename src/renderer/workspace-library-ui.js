@@ -82,7 +82,14 @@ export function createLibraryUi(command, jumpToBookmark, notice) {
       name.maxLength = 80;
       name.placeholder = '工作区名称';
       name.setAttribute('aria-label', '工作区名称');
-      editor.append(name, button('保存当前布局', () => request('save', { name: name.value })));
+      const save = button('保存当前布局', () => {
+        if (pending) return;
+        pending = { id: crypto.randomUUID(), save };
+        save.disabled = true;
+        status.textContent = '正在保存…';
+        request('save', { requestId: pending.id, name: name.value });
+      });
+      editor.append(name, save);
     }
     if (!dialog.open) dialog.showModal();
     request(view === 'bookmarks' ? 'bookmarks' : 'list');
@@ -154,7 +161,15 @@ export function createLibraryUi(command, jumpToBookmark, notice) {
       }
       return;
     }
-    if (value.requestId && value.kind === 'error') return;
+    if (kind === 'workspaces' && pending && value.requestId === pending.id) {
+      const { save } = pending;
+      pending = null;
+      save.disabled = false;
+      if (value.kind === 'error') {
+        status.textContent = value.message;
+        return;
+      }
+    } else if (value.requestId && value.kind === 'error') return;
     if (value.kind === 'error') {
       status.textContent = value.message;
       return;

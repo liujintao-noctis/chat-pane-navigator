@@ -84,7 +84,7 @@ function createLibrary(directory) {
     try {
       fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
       const stat = fs.fstatSync(fd);
-      if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.size > maxFile) {
+      if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.nlink !== 1 || stat.size > maxFile) {
         throw new Error('工作区存储不是有效的私有文件');
       }
       const data = JSON.parse(fs.readFileSync(fd, 'utf8'));
@@ -166,13 +166,22 @@ function createLibrary(directory) {
       return access(key).bookmarks.filter(item => item.kind === ref.kind && item.id === ref.id).map(bookmarkOf);
     },
     bookmark(key, ref, value, removing) {
+      if (removing) {
+        const bookmarkId = typeof value?.bookmarkId === 'string' && uuid.test(value.bookmarkId) ? value.bookmarkId : null;
+        const anchor = typeof value?.anchor === 'string' ? value.anchor : null;
+        if (!bookmarkId && !anchor) return;
+        access(key, section => {
+          const index = section.bookmarks.findIndex(item => item.kind === ref.kind && item.id === ref.id &&
+            (bookmarkId ? item.bookmarkId === bookmarkId : !item.bookmarkId && item.anchor === anchor));
+          if (index >= 0) section.bookmarks.splice(index, 1);
+        });
+        return;
+      }
       const mark = bookmarkOf(value);
       access(key, section => {
         const index = section.bookmarks.findIndex(item => item.kind === ref.kind && item.id === ref.id &&
           (mark.bookmarkId ? item.bookmarkId === mark.bookmarkId : !item.bookmarkId && item.anchor === mark.anchor));
-        if (removing) {
-          if (index >= 0) section.bookmarks.splice(index, 1);
-        } else if (index >= 0) section.bookmarks[index] = { ...ref, ...mark };
+        if (index >= 0) section.bookmarks[index] = { ...ref, ...mark };
         else {
           if (section.bookmarks.length >= 256) throw new Error('最多保存 256 个书签');
           section.bookmarks.push({ ...ref, ...mark });

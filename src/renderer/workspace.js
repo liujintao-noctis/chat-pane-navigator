@@ -138,7 +138,6 @@ export function createWorkspace() {
   let resizedDivider;
   let resizePointer;
   let frameGrips;
-  let lastFontWheel = -Infinity;
   let suppressClick = false;
   let resizeObserver;
   let sidebar;

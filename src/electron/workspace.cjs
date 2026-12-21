@@ -766,12 +766,14 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
     capture.sequence = 0;
     capture.dark = typeof capture.dark === 'boolean' ? capture.dark : darkTheme();
     capture.reduceMotion = capture.reduceMotion === true;
-    capture.tracker = watchPointer?.((released, physical) => {
+    let ended = false;
+    const tracker = watchPointer?.((released, physical) => {
       if (drag !== capture) return;
       if (!released) capture.held = true;
       capture.physical = physical;
       updateDrag(released);
     }, () => {
+      ended = true;
       if (drag !== capture) return;
       if (capture.native || (capture.resize && !capture.rendererReleased)) cancelDrag();
       else {
@@ -781,6 +783,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
         else waitForRendererRelease(capture);
       }
     });
+    if (drag === capture && !ended) capture.tracker = tracker;
     if (!capture.native && (capture.resize || !capture.origin)) updateDrag();
   }
 
@@ -972,7 +975,8 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
   function undo(member) {
     const entry = undoEntry;
     if (!entry || !entry.after.some(({ group }) => group === member.group) ||
-        entry.after.some(({ group, tree }) => group.tree !== tree || settling(group) || group.solo) ||
+        entry.after.some(({ group, tree }) => group.tree !== tree || settling(group) || group.solo ||
+          group.opening || group.nativeModals || group.overlays?.[0]) ||
         entry.before.some(item => item.live.some(pane => !connected(pane)))) {
       send(member, 'notice', '当前布局没有可撤销的操作');
       return;
@@ -1001,6 +1005,7 @@ function createWorkspaces({ screen, available, preventRestore, track, attach, de
           if (pane !== host) preventRestore(pane.state);
         }
         const win = host.state.win;
+        host.suppressNativeUntil = Date.now() + 500;
         if (win.isMaximized() && !maximized) win.unmaximize();
         win.setBounds(fitBounds?.(bounds) ?? bounds);
         if (maximized) win.maximize();

@@ -1864,6 +1864,7 @@ window.addEventListener('cpn-bookmark-jump', event => {
 window.addEventListener('cpn-reading-restore', event => reading.apply(event.detail));
 window.addEventListener('cpn-reading-reference', () => {
   closeMenu();
+  reading.close();
   reading.cancelJump();
   workspaceFeatures()?.layoutAction('reading', reading.preferences);
 });
