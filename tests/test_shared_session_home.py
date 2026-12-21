@@ -108,6 +108,32 @@ class SharedSessionHomeTests(unittest.TestCase):
             self.assertTrue(sharing.prepare(self.cli, self.private, self.desktop))
         self.assertTrue(alias.samefile(self.cli / "sessions"))
 
+    def test_shared_startup_removes_only_archived_local_catalog_rows(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.execute("ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            connection.executemany("INSERT INTO threads VALUES (?, ?, ?)", [
+                ("archived", str(self.cli / "archived_sessions/rollout-archived.jsonl"), 1),
+                ("active", str(self.cli / "sessions/rollout-active.jsonl"), 0),
+            ])
+        catalog = self.private / "sqlite/codex.db"
+        catalog.parent.mkdir()
+        with sqlite3.connect(catalog) as connection:
+            connection.execute("CREATE TABLE local_thread_catalog (host_id TEXT, thread_id TEXT)")
+            connection.execute("CREATE TABLE local_thread_catalog_metadata (id INTEGER, catalog_revision INTEGER)")
+            connection.execute("INSERT INTO local_thread_catalog_metadata VALUES (1, 5)")
+            connection.executemany("INSERT INTO local_thread_catalog VALUES (?, ?)", [
+                ("local", "archived"), ("local", "active"), ("local", "uncataloged"), ("chatgpt", "archived"),
+            ])
+        self.assertTrue(sharing.prepare(self.cli, self.private, self.desktop))
+        self.assertTrue(sharing.prepare(self.cli, self.private, self.desktop))
+        with sqlite3.connect(catalog) as connection:
+            self.assertEqual(set(connection.execute("SELECT * FROM local_thread_catalog")), {
+                ("local", "active"), ("local", "uncataloged"), ("chatgpt", "archived"),
+            })
+            self.assertEqual(connection.execute("SELECT catalog_revision FROM local_thread_catalog_metadata").fetchone(), (6,))
+        with sqlite3.connect(self.database) as connection:
+            self.assertEqual(dict(connection.execute("SELECT id, archived FROM threads")), {"archived": 1, "active": 0})
+
     def test_bubblewrap_uses_cli_paths_for_history_and_keeps_credential_files_separate(self):
         bwrap = shutil.which("bwrap")
         if not bwrap:

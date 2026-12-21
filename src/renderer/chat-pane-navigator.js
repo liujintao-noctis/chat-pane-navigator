@@ -8,6 +8,7 @@ import { directoryAppearance } from './directory-appearance.js';
 import { isScrollbarPress, isScrollKey } from './scroll-intent.js';
 import { createReading } from './conversation-reading.js';
 import { enableQuotaLabel } from './quota-label.js';
+import { installEditControl } from './edit-control.js';
 const contentSelector = '[data-thread-user-message-navigation-content], [class*="transcriptContent-"]';
 const promptSelector = '.bg-user-message, [data-message-author-role="user"]';
 const headings = 'h1, h2, h3, h4, h5, h6';
@@ -1855,6 +1856,7 @@ document.addEventListener('transitionend', event => {
 
 usePanes(scheduleInspection, message => (directory ?? codexSplitBar)?.notice(message));
 useWorkspace(createWorkspace());
+installEditControl();
 const hideQuotaTooltip = enableQuotaLabel(control => {
   if (splitMenu.contains(control)) closeMenu();
 });

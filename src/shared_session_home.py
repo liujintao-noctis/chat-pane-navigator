@@ -112,6 +112,24 @@ def restore_shared_paths(primary_home, private_home):
                 )
 
 
+def sync_archived_catalog(primary_home, private_home):
+    """Drop stale desktop catalog rows for sessions archived by the CLI."""
+    catalog = private_home / "sqlite/codex.db"
+    if not catalog.is_file() or catalog.resolve() != catalog or catalog.stat().st_nlink != 1:
+        return 0
+    database = (primary_home / "state_5.sqlite").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(catalog.as_uri() + "?mode=rw", uri=True, timeout=1)) as connection:
+        connection.execute("ATTACH DATABASE ? AS shared", (database,))
+        with connection:
+            removed = connection.execute(
+                "DELETE FROM main.local_thread_catalog WHERE host_id = 'local' AND thread_id IN "
+                "(SELECT id FROM shared.threads WHERE archived = 1)"
+            ).rowcount
+            if removed:
+                connection.execute("UPDATE main.local_thread_catalog_metadata SET catalog_revision = catalog_revision + 1")
+            return removed
+
+
 def prepare(primary_home, private_home, desktop):
     storage = private_home / STORAGE
     lock = os.open(private_home / f"{STORAGE}.lock",
@@ -127,6 +145,10 @@ def prepare(primary_home, private_home, desktop):
         provide_cli_aliases(primary_home)
         preserve_private_sessions(private_home, storage)
         restore_shared_paths(primary_home, private_home)
+        try:
+            sync_archived_catalog(primary_home, private_home)
+        except (OSError, sqlite3.Error) as error:
+            print(f"Chat Pane Navigator: 无法同步桌面会话索引。{error}", file=sys.stderr)
         return True
     finally:
         os.close(lock)

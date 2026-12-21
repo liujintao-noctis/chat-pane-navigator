@@ -1,8 +1,10 @@
 'use strict';
 
 const { execFile } = require('node:child_process');
-const { isAbsolute } = require('node:path');
+const { lstat, readFile, stat } = require('node:fs/promises');
+const { isAbsolute, join } = require('node:path');
 const { promisify } = require('node:util');
+const { sharedSessionHome } = require('./shared-session-home.cjs');
 
 const runGit = promisify(execFile);
 const viewers = new Map();
@@ -34,6 +36,34 @@ function countViews(id) {
 
 function windowShowsTopic(windowId, id, hostId) {
   return viewers.get(windowId)?.has(hostId === CLI_HOST ? CLI_HOST + ':' + id : id) === true;
+}
+
+async function writerReleased(threadId, home = sharedSessionHome(process.env)) {
+  if (process.platform !== 'linux' || !home ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(threadId)) return false;
+  const directory = join(home, 'thread-writer-locks');
+  try {
+    const folder = await stat(directory);
+    if (!folder.isDirectory() || folder.uid !== process.getuid()) return false;
+    const file = await lstat(join(directory, threadId + '.lock'), { bigint: true }).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!file) return true;
+    if (!file.isFile() || file.uid !== BigInt(process.getuid())) return false;
+
+    // Linux encodes device numbers in stat differently from /proc/locks.
+    const major = ((file.dev >> 8n) & 0xfffn) | ((file.dev >> 32n) & 0xfffff000n);
+    const minor = (file.dev & 0xffn) | ((file.dev >> 12n) & 0xffffff00n);
+    const locks = await readFile('/proc/locks', 'utf8');
+    for (const [, deviceMajor, deviceMinor, inode] of locks.matchAll(/\s([\da-f]+):([\da-f]+):(\d+)\s/gi)) {
+      if (BigInt(inode) === file.ino && BigInt('0x' + deviceMajor) === major &&
+          BigInt('0x' + deviceMinor) === minor) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function visibleCliTopics() {
@@ -105,4 +135,5 @@ function updateVisibleTopics(windowId, topics) {
   }
 }
 
-module.exports = { bindConnection, countViews, updateVisibleTopics, visibleCliTopics, windowShowsTopic, workspacePrincipal };
+module.exports = { bindConnection, countViews, updateVisibleTopics, visibleCliTopics, windowShowsTopic, workspacePrincipal,
+  writerReleased };

@@ -16,6 +16,14 @@ const version = process.env.CHAT_PANE_NAVIGATOR_VERSION;
 const handoff = process.env.CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME
   ? require('./chat-pane-navigator-native-handoff.cjs') : null;
 const quota = handoff ? require('./chat-pane-navigator-quota-source.cjs') : null;
+const editor = handoff ? require('./edit-access.cjs').editAccess : null;
+if (quota) {
+  let editBridge;
+  app.whenReady().then(() => quota.openEditBridge()).then(bridge => { editBridge = bridge; }).catch(error => {
+    console.warn('Chat Pane Navigator: CLI 编辑接力入口不可用。', error.message);
+  });
+  app.once('will-quit', () => editBridge?.close());
+}
 const channel = 'chat-pane-navigator-geometry-v1';
 const pairChannel = 'chat-pane-navigator-pair-v1';
 const mainPage = 'app://-/index.html';
@@ -594,6 +602,36 @@ function wireWindows() {
       const windowId = win.id;
       const visibleQuotaTopic = (event, threadId, hostId) => fromNativePage(event) && isViewId(threadId) &&
         (hostId === 'local' || hostId === quota.CLI_HOST) && handoff.windowShowsTopic(windowId, threadId, hostId);
+      let editTopics = new Set();
+      const stopEditUpdates = editor.onChange(threadId => {
+        if (!wc.isDestroyed() && appPages.has(appPage(wc.getURL())) && editTopics.has(threadId)) {
+          wc.send('cpn-edit-state', threadId, editor.status(threadId));
+        }
+      });
+      wc.ipc.handle('cpn-read-edit-state', async (event, threadId, hostId) => {
+        if (!visibleQuotaTopic(event, threadId, hostId)) return null;
+        try {
+          await quota.refreshEditStatus(threadId, hostId);
+        } catch {}
+        return visibleQuotaTopic(event, threadId, hostId) ? editor.status(threadId) : null;
+      });
+      wc.ipc.handle('cpn-writer-released', async (event, threadId, hostId) => {
+        if (!visibleQuotaTopic(event, threadId, hostId) || !await handoff.writerReleased(threadId)) return false;
+        return !wc.isDestroyed() && visibleQuotaTopic(event, threadId, hostId);
+      });
+      wc.ipc.handle('cpn-edit-intent', (event, threadId, hostId, action) => {
+        if (!visibleQuotaTopic(event, threadId, hostId)) return false;
+        if (action === 'edit' || action === 'take') return editor.claim(threadId, 'desktop', action === 'take');
+        if (action === 'release') return editor.release(threadId);
+        return false;
+      });
+      const updateEditTopics = topics => {
+        const previous = editTopics;
+        editTopics = new Set(topics.map(id => id.replace(/^cpn-cli-quota:/, '')));
+        for (const id of previous) {
+          if (!editTopics.has(id) && handoff.countViews(id) === 0) editor.release(id);
+        }
+      };
       wc.ipc.handle('cpn-open-quota-menu', async (event, threadId, hostId, locale) => {
         if (!visibleQuotaTopic(event, threadId, hostId)) return;
         await quota.openQuotaMenu(win, { threadId, hostId, locale: typeof locale === 'string' ? locale : '' }, handoff);
@@ -620,6 +658,7 @@ function wireWindows() {
             !Array.isArray(topics) || topics.length > 12 || !topics.every(topic =>
               typeof topic === 'string' && isViewId(topic.replace(/^cpn-cli-quota:/, '')))) return;
         handoff.updateVisibleTopics(windowId, topics);
+        updateEditTopics(topics);
         const prefix = quota.CLI_HOST + ':';
         const cliTopics = topics.filter(topic => topic.startsWith(prefix)).map(topic => topic.slice(prefix.length));
         if (cliTopics.length) {
@@ -627,10 +666,14 @@ function wireWindows() {
             id => handoff.windowShowsTopic(windowId, id, quota.CLI_HOST)).catch(() => {});
         }
       });
-      const clearTopics = () => handoff.updateVisibleTopics(windowId, []);
+      const clearTopics = () => {
+        handoff.updateVisibleTopics(windowId, []);
+        updateEditTopics([]);
+      };
       wc.on('did-navigate', clearTopics);
       wc.on('render-process-gone', clearTopics);
       win.once('closed', clearTopics);
+      win.once('closed', stopEditUpdates);
     }
     if (!sessions.has(session)) {
       session.registerPreloadScript({

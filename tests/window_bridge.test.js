@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import editing from '../src/electron/edit-access.cjs';
 
 const bridge = readFileSync(new URL('../src/electron/main.cjs', import.meta.url), 'utf8');
 const preload = readFileSync(new URL('../src/electron/preload.cjs', import.meta.url), 'utf8');
@@ -26,6 +27,7 @@ function legacyURL(id, page = mainPage) {
 
 function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }, handoff, quota } = {}) {
   const app = new EventEmitter();
+  app.whenReady = async () => {};
   const sessions = [];
   const placement = [];
   const splitChildren = new WeakMap();
@@ -54,7 +56,8 @@ function loadBridge({ env = {}, spawnMode = '', nativeItem = { id: 'newWindow' }
   const modules = {
     './.vite/build/early-bootstrap.js': {},
     './chat-pane-navigator-native-handoff.cjs': handoff,
-    './chat-pane-navigator-quota-source.cjs': quota,
+    './chat-pane-navigator-quota-source.cjs': quota && { openEditBridge: async () => null, ...quota },
+    './edit-access.cjs': { editAccess: editing.createEditAccess() },
     electron: { app, Menu: { getApplicationMenu: () => ({
       getMenuItemById: id => id === 'file-menu' && { submenu: { items: [item] } },
     }) } },
@@ -246,6 +249,27 @@ test('quota label actions only accept its native main frame, visible conversatio
   assert.deepEqual(await read(sender, pairId, 'local'), { plan: 'local' });
   await open(sender, pairId, 'local', 'zh-CN');
   assert.deepEqual(calls, [[51, pairId, 'local']]);
+});
+
+test('writer checks cover only the visible native topic and discard a result after navigation', async () => {
+  const calls = [];
+  let visible = true;
+  const handoff = {
+    updateVisibleTopics() {},
+    windowShowsTopic: (id, thread, host) => visible && id === 51 && thread === pairId && host === 'local',
+    async writerReleased(thread) { calls.push(thread); visible = false; return true; },
+  };
+  const quota = { CLI_HOST: 'cpn-cli-quota', bindQuotaDialog() {} };
+  const fixture = loadBridge({ env: { CHAT_PANE_NAVIGATOR_CLI_HANDOFF_HOME: '/fixture/cli' }, handoff, quota });
+  const wc = fixture.window(51).webContents;
+  const sender = { sender: wc, senderFrame: wc.mainFrame };
+  const released = wc.ipcHandlers.get('cpn-writer-released');
+  assert.equal(await released({ ...sender, senderFrame: { url: wc.mainFrame.url } }, pairId, 'local'), false);
+  assert.equal(await released(sender, secondId, 'local'), false);
+  assert.equal(await released(sender, pairId, 'cpn-cli-quota'), false);
+  assert.deepEqual(calls, []);
+  assert.equal(await released(sender, pairId, 'local'), false);
+  assert.deepEqual(calls, [pairId]);
 });
 
 test('retiring a split between helper exit and close waits for close and forwards SIGUSR1 if stopping', async () => {

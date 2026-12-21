@@ -17,6 +17,14 @@ if (process.isMainFrame && location.protocol === 'app:' && location.host === '-'
       readAccount: (threadId, hostId) => ipcRenderer.invoke('cpn-read-quota-account', threadId, hostId),
       openMenu: (threadId, hostId, locale) => ipcRenderer.invoke('cpn-open-quota-menu', threadId, hostId, locale),
     });
+    contextBridge.exposeInMainWorld('cpnEditAccess', {
+      read: (threadId, hostId) => ipcRenderer.invoke('cpn-read-edit-state', threadId, hostId),
+      writerReleased: (threadId, hostId) => ipcRenderer.invoke('cpn-writer-released', threadId, hostId),
+      intent: (threadId, hostId, action) => ipcRenderer.invoke('cpn-edit-intent', threadId, hostId, action),
+      onChange: callback => {
+        ipcRenderer.on('cpn-edit-state', (_event, threadId, state) => callback(threadId, state));
+      },
+    });
   }
   const channel = 'chat-pane-navigator-geometry-v1';
   function watchVisibleTopics() {

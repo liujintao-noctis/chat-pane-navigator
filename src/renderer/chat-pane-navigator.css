@@ -1331,3 +1331,24 @@ main .thread-scroll-container [data-wide-markdown-block] {
     margin-block: 3px;
     color: var(--nav-muted);
 }
+.cpn-edit-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--text-secondary, inherit);
+}
+
+.cpn-edit-control button {
+  flex: 0 0 auto;
+  border-radius: 6px;
+  padding: 2px 6px;
+  background: var(--token-bg-secondary, transparent);
+  color: var(--text-primary, inherit);
+}
+
+.cpn-edit-control button:disabled {
+  opacity: .55;
+}

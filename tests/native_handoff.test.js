@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../src/electron/native-handoff.cjs', import.meta.url), 'utf8');
-const nativeRequire = createRequire(import.meta.url);
+const nativeRequire = createRequire(new URL('../src/electron/native-handoff.cjs', import.meta.url));
 
 function fixture() {
   const calls = [];
@@ -126,4 +131,31 @@ test('releases a linked worktree after the last view leaves the configured proje
   f.updateVisibleTopics(2, []);
   await f.fire();
   assert.deepEqual(f.calls, ['linked']);
+});
+
+test('checks a real writer lock and treats the leftover lock file as available', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'cpn-writer-'));
+  t.after(() => rm(home, { recursive: true }));
+  const directory = join(home, 'thread-writer-locks');
+  await mkdir(directory);
+  const id = '01234567-89ab-4abc-9def-0123456789ab';
+  const unheld = '01234567-89ab-4abc-9def-0123456789ac';
+  const linked = '01234567-89ab-4abc-9def-0123456789ad';
+  const file = join(directory, id + '.lock');
+  const { writerReleased } = nativeRequire('./native-handoff.cjs');
+  await writeFile(file, '');
+  await symlink(file, join(directory, linked + '.lock'));
+  const writer = spawn('/usr/bin/flock', ['-x', file, '/bin/sh', '-c', 'printf ready && cat >/dev/null']);
+  const closed = once(writer, 'exit');
+  t.after(() => writer.stdin.end());
+  await once(writer.stdout, 'data');
+  assert.equal(await writerReleased(id, home), false);
+  assert.equal(await writerReleased(unheld, home), true);
+  assert.equal(await writerReleased(linked, home), false);
+  assert.equal(await writerReleased('../invalid', home), false);
+  writer.stdin.end();
+  assert.deepEqual(await closed, [0, null]);
+  assert.equal(await writerReleased(id, home), true);
 });

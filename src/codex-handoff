@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+case ${XDG_DATA_HOME:-} in
+    /*) data_home=$XDG_DATA_HOME ;;
+    *) data_home=$HOME/.local/share ;;
+esac
+profile=${CHAT_PANE_NAVIGATOR_ACCOUNT_ROOT:-${data_home%/}/chatgpt-app-secondary}
+socket=$profile/codex-edit.sock
+if [ ! -S "$socket" ]; then
+    echo '请先打开已启用会话接力的独立 ChatGPT 桌面端。' >&2
+    exit 1
+fi
+exec codex --remote "unix://$socket" "$@"
