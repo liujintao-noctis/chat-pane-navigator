@@ -28,6 +28,7 @@ class SplitView:
         self.layout = self.selected = self.shape = self.surface = None
         self.overlay = ((), False, ())
         self.placed_ticket = None
+        self.focus_request = None
         self.frames = GeometryFrames()
         self.size_timer = None
         self.x11 = self.pane = None
@@ -210,7 +211,7 @@ class SplitView:
         self.restack_timer = None
         if self.layout and not self.clip.is_destroyed():
             self.x11.keep_on_top()
-            self.focus(bool(self.shape[3]))
+            self.focus_selected()
         return False
 
     def resized(self, *_):
@@ -232,7 +233,7 @@ class SplitView:
         size = self.host.get_client_window_geometry()[2:]
         layout = bounds(size, self.shape, scale)
         surface = surface_size(layout)
-        ticket = self.shape[10] if self.workspace and len(self.shape) == 11 else None
+        ticket = self.shape[10] if self.workspace and len(self.shape) >= 11 else None
         acknowledge = bool(layout and ticket and ticket != self.placed_ticket)
         self.display.error_trap_push()
         try:
@@ -277,28 +278,35 @@ class SplitView:
         if acknowledge and not error:
             self.placed_ticket = ticket
             print(json.dumps(["placed", ticket]), flush=True)
-        self.focus(bool(layout and self.shape[3] and not (len(self.shape) >= 9 and self.shape[8][0])))
+        self.focus_selected()
+
+    def focus_selected(self):
+        modal = len(self.shape) >= 9 and self.shape[8][0]
+        self.focus(bool(self.layout and self.shape[3] and not modal))
 
     def focus(self, right):
         # Never raise another application, read editor text or forward keystrokes.
+        request = self.shape[11] if self.workspace and len(self.shape) == 12 else None
         if self.workspace and not right:
             self.selected = False
+            self.focus_request = request
             return
-        if self.selected == right:
+        if self.selected == right and (request is None or request == self.focus_request):
             return
-        if not self.host.is_active():
+        if self.selected is not None or right:
+            wid = self.peer_id if right else self.host_id
             focused = self.x11.focused_window()
             # The focus reply can leave stack replies and events in XCB's queue.
             self.read_stack()
-            if focused not in (self.peer_id, self.host_id):
+            if not self.host.is_active() and not self.pane.contains_window(self.host_id, focused):
                 return
-        if self.selected is not None or right:
-            wid = self.peer_id if right else self.host_id
-            focused = self.x11.focus(wid)
-            self.read_stack()
-            if not focused:
-                return
+            if not self.pane.contains_window(wid, focused):
+                changed = self.x11.focus(wid)
+                self.read_stack()
+                if not changed:
+                    return
         self.selected = right
+        self.focus_request = request
 
     def retire(self):
         self.reveal_on_close = False

@@ -281,7 +281,8 @@ function wireWindows() {
     if (pair.workspace) {
       const clips = [...workspaceLinks].filter(link => link.host === pair.host && link.clip).map(link => link.clip);
       pair.worker.pending = [...pair.shape.slice(0, 7), null, overlay ?? [false, []], clips];
-      if (pair.placement) pair.worker.pending.push(pair.placement);
+      if (pair.focusRequest) pair.worker.pending.push(pair.placement ?? null, pair.focusRequest);
+      else if (pair.placement) pair.worker.pending.push(pair.placement);
     } else if (overlay) pair.worker.pending = [...pair.shape.slice(0, 7), pair.move?.token ?? null, overlay];
     else pair.worker.pending = pair.move ? [...pair.shape, pair.move.token] : pair.shape;
     writeShape(pair);
@@ -526,7 +527,15 @@ function wireWindows() {
       darkTheme: () => nativeTheme?.shouldUseDarkColors ?? true,
       library, fitBounds: bounds => restoreBounds(bounds, screen.getDisplayMatching(bounds).workArea),
       activatePane(host, pane) {
-        if (host.win.isMinimized() || !host.win.isVisible() || pane.wc.isDestroyed() || pane.wc.isFocused()) return;
+        if (host.win.isMinimized() || !host.win.isVisible() || pane.wc.isDestroyed()) return;
+        const link = [...workspaceLinks].find(link => link.host === host && link.child === pane && link.ready);
+        if (link) {
+          // Chromium can report WebContents focus while X11 still delivers IME keys to the host.
+          link.focusRequest = (link.focusRequest ?? 0) + 1;
+          resizePair(link);
+          return;
+        }
+        if (pane.wc.isFocused()) return;
         if (!host.win.isFocused()) host.win.focus();
         if (!pane.wc.isDestroyed() && !pane.wc.isFocused()) pane.wc.focus();
       },

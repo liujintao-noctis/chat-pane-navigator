@@ -99,15 +99,25 @@ class PaneWindows:
         unmap_window(self.xdisplay, self.peer)
         self.display.flush()
 
-    def is_at_root(self):
+    def parent_of(self, window):
         root, parent, count = c_ulong(), c_ulong(), c_uint()
         subtree = POINTER(c_ulong)()
         self.display.error_trap_push()
-        found = window_tree(self.xdisplay, self.peer, root, parent, subtree, count)
+        found = window_tree(self.xdisplay, window, root, parent, subtree, count)
         error = self.display.error_trap_pop()
         if subtree:
             release_tree(subtree)
-        return bool(found and not error and parent.value == self.root)
+        return parent.value if found and not error else 0
+
+    def is_at_root(self):
+        return self.parent_of(self.peer) == self.root
+
+    def contains_window(self, ancestor, window):
+        while window and window != self.root:
+            if window == ancestor:
+                return True
+            window = self.parent_of(window)
+        return False
 
     def reveal_peer(self):
         self.display.error_trap_push()
