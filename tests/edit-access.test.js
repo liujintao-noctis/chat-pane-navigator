@@ -36,17 +36,33 @@ test('reading does not occupy editing, and the other end can take over after wor
   assert.equal(edit.claim(threadId), true);
 });
 
-test('a turn from an existing CLI blocks the desktop and idle turns can transfer with drafts preserved', () => {
+test('unattributed daemon activity allows drafts and rejects edits to the running turn', () => {
   const edit = access.createEditAccess();
   assert.equal(edit.claim(threadId), true);
   edit.observe(host, host, event('thread/status/changed', { status: { type: 'active' } }));
-  assert.deepEqual(edit.status(threadId), { owner: 'cli', mine: false, busy: true });
+  assert.deepEqual(edit.status(threadId), { owner: 'background', mine: false, busy: true });
   assert.equal(edit.claim(threadId, access.DESKTOP, true), false);
   assert.equal(edit.begin('local', 'local', access.DESKTOP, send(1)), false);
   edit.observe(host, host, event('thread/status/changed', { status: { type: 'idle' } }));
   assert.equal(edit.release(threadId), true);
   assert.equal(edit.claim(threadId, cli), true);
   assert.equal(edit.claim(threadId, access.DESKTOP, true), true);
+});
+
+test('disconnecting an editing relay allows drafts before its background turn finishes', () => {
+  const edit = access.createEditAccess();
+  const request = send(1);
+  assert.equal(edit.begin(host, cli, cli, request), true);
+  edit.observe(host, cli, { id: request.id, result: { turn } });
+  assert.deepEqual(edit.status(threadId), { owner: 'cli', mine: false, busy: true });
+  edit.disconnect(cli, cli);
+  assert.deepEqual(edit.status(threadId), { owner: 'background', mine: false, busy: true });
+  assert.equal(edit.begin(host, host, access.DESKTOP, send(2)), false);
+  edit.observe(host, host, event('turn/started', { turn }));
+  assert.deepEqual(edit.status(threadId), { owner: 'background', mine: false, busy: true });
+  edit.observe(host, host, event('turn/completed', { turn: { ...turn, status: 'completed' } }));
+  assert.deepEqual(edit.status(threadId), { owner: null, mine: false, busy: false });
+  assert.equal(edit.begin(host, host, access.DESKTOP, send(3)), true);
 });
 
 test('closing a CLI releases an idle claim and a late response cannot restore a completed turn', () => {
@@ -92,7 +108,7 @@ test('native worker reports desktop submission ownership and completion to the m
   }
   assert.equal(receive({ id: 8, result: { turn } }), undefined);
   receive(event('turn/started', { turn }));
-  assert.deepEqual(edit.status(threadId), { owner: 'cli', mine: false, busy: true });
+  assert.deepEqual(edit.status(threadId), { owner: 'background', mine: false, busy: true });
   assert.equal(edit.begin(host, host, access.DESKTOP, send(9)), false);
   assert.equal(access.desktopWorkerEdits('remote-fixture'), undefined);
 });

@@ -8,6 +8,7 @@ const editMethods = new Set([...workMethods, 'turn/steer', 'turn/interrupt', 'th
   'thread/realtime/start', 'thread/realtime/appendText', 'thread/realtime/appendAudio',
   'thread/realtime/appendSpeech', 'thread/realtime/stop']);
 const DESKTOP = 'desktop';
+const BACKGROUND = 'cli-background';
 const activityMethods = new Set(['turn/started', 'turn/completed', 'thread/closed', 'thread/status/changed']);
 
 function isWorkRequest(message) {
@@ -49,14 +50,17 @@ function createEditAccess() {
   const listeners = new Set();
   let revision = 0;
   const hostKey = (host, id) => `${host}:${id}`;
-  const externalOwner = host => host === 'local' ? DESKTOP : 'cli-background';
-  const side = owner => owner?.startsWith('desktop') ? 'desktop' : owner ? 'cli' : null;
+  const externalOwner = host => host === 'local' ? DESKTOP : BACKGROUND;
+  const side = owner => owner === BACKGROUND ? 'background' : owner?.startsWith('desktop') ? 'desktop' : owner ? 'cli' : null;
 
   function status(id, actor = DESKTOP) {
     const turns = [...activity.values()].filter(entry => entry.id === id);
     const running = turns.find(entry => entry.owner !== actor) ?? turns[0];
     const pending = [...requests.values()].find(entry => entry.id === id);
-    const owner = running?.owner ?? pending?.actor ?? claims.get(id);
+    const claim = claims.get(id);
+    // A live relay can still hold editing rights while the backend is active.
+    const owner = running?.owner === BACKGROUND && claim?.startsWith('cli:')
+      ? claim : running?.owner ?? pending?.actor ?? claim;
     return { owner: side(owner), mine: owner === actor, busy: !!(running || pending) };
   }
 
@@ -151,12 +155,23 @@ function createEditAccess() {
   }
 
   function disconnect(channel, actor) {
+    const detached = new Set();
+    for (const running of activity.values()) {
+      if (running.owner === actor) {
+        // The daemon can finish the turn after the editing client exits.
+        running.owner = BACKGROUND;
+        detached.add(running.id);
+      }
+    }
+    for (const [id, owner] of claims) {
+      if (owner !== actor) continue;
+      claims.delete(id);
+      detached.add(id);
+    }
     for (const [key, pending] of requests) {
       if (pending.channel === channel) finishRequest(key, false);
     }
-    for (const [id, owner] of claims) {
-      if (owner === actor) release(id, actor);
-    }
+    for (const id of detached) changed(id);
   }
 
   async function refresh(host, threadId, readStatus) {

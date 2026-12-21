@@ -65,7 +65,8 @@ export function installEditControl(access = window.cpnEditAccess) {
 
   function render() {
     const editor = selected?.editor;
-    const locked = !!(state?.owner && !state.mine);
+    const draftOnly = state?.owner === 'background';
+    const locked = !!(state?.owner && !state.mine && !draftOnly);
     if (marked && (marked.editor !== editor || !locked)) {
       if (marked.previous == null) marked.editor.removeAttribute('aria-readonly');
       else marked.editor.setAttribute('aria-readonly', marked.previous);
@@ -82,12 +83,13 @@ export function installEditControl(access = window.cpnEditAccess) {
     }
     const cn = document.documentElement.lang.startsWith('zh');
     const message = state.mine ? (cn ? '桌面端持有编辑权' : 'Desktop has editing control') :
-      state.owner === 'cli' ? (cn ? 'CLI 正在编辑 · 只读' : 'CLI is editing · Read-only') :
-        (cn ? '桌面后台正在运行 · 只读' : 'Desktop is running · Read-only');
+      draftOnly ? (cn ? '后台仍在运行 · 可写草稿' : 'Running in the background · You can draft') :
+        (cn ? 'CLI 正在编辑 · 只读' : 'CLI is editing · Read-only');
     const caption = state.mine ? (cn ? '交还编辑权' : 'Release editing') : (cn ? '接手编辑' : 'Take over editing');
     if (label.textContent !== message) label.textContent = message;
     if (action.textContent !== caption) action.textContent = caption;
     action.disabled = state.busy;
+    action.hidden = draftOnly;
     if (banner.parentElement !== dock) dock.prepend(banner);
   }
 
@@ -110,6 +112,8 @@ export function installEditControl(access = window.cpnEditAccess) {
   function edit(event) {
     const ref = track();
     if (!ref?.editor.contains(event.target) || !state?.owner || state.mine) return;
+    if (state.owner === 'background' && !(event.type === 'keydown' && event.key === 'Enter' &&
+        !event.isComposing && event.keyCode !== 229 && !event.shiftKey)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }
@@ -150,6 +154,7 @@ export function installEditControl(access = window.cpnEditAccess) {
         (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey)) edit(event);
   }, true);
   document.addEventListener('click', event => {
+    track();
     if (!state?.owner || state.mine) return;
     const dock = composerDock(selected?.editor);
     const button = event.target?.closest('button');
